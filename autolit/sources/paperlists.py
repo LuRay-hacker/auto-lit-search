@@ -35,7 +35,7 @@ def jobs(ctx: Context) -> dict[str, Job]:
 
 def _fetch(ctx: Context, edition: str) -> Batch:
     batch = parse_list(_download(ctx, edition), edition, TopicFilter(ctx.settings.topics))
-    _fill_from_arxiv(ctx, batch)
+    fill_from_arxiv(ctx, batch)
     return batch
 
 
@@ -114,7 +114,7 @@ def _forum(url: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-def _fill_from_arxiv(ctx: Context, batch: Batch) -> None:
+def fill_from_arxiv(ctx: Context, batch: Batch) -> None:
     """名單沒有作者或摘要時（例如 COLM 2026），用完全相同的標題向 arXiv 補上。"""
     missing = [r.paper for r in batch.records if not r.paper.abstract or not r.paper.authors]
     for start in range(0, len(missing), _TITLES_PER_QUERY):

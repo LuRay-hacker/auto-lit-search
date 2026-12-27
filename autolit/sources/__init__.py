@@ -14,7 +14,7 @@ from autolit.core import (
     get_papers,
     upsert_paper,
 )
-from autolit.sources import acl, arxiv, fulltext, jmlr, openalex, paperlists
+from autolit.sources import acl, arxiv, eccv, fulltext, jmlr, openalex, paperlists
 from autolit.sources.base import Batch, Context, Source
 from autolit.sources.http import Http, SourceError, prune_cache
 
@@ -25,6 +25,7 @@ SOURCES: dict[str, Source] = {
     "paperlists": paperlists.jobs,
     "openalex": openalex.jobs,
     "jmlr": jmlr.jobs,
+    "eccv": eccv.jobs,
 }
 # 與上次抓取重疊的天數，涵蓋較晚才公開的投稿。
 _OVERLAP = timedelta(days=3)

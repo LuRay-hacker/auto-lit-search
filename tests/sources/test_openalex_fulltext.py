@@ -216,3 +216,32 @@ def test_clean_joins_hyphenated_words():
     text = fulltext.clean("retrie\ufffe\nval works\x00" + LONG)
     assert text.startswith("retrieval works")
     assert fulltext.clean("too short") is None
+
+
+def test_eccv_from_crossref(db, settings, web):
+    routes, _ = web
+
+    def item(doi: str, title: str, book: str) -> dict:
+        author = [{"given": "Ann", "family": "Lee"}]
+        published = {"date-parts": [[2026, 9, 8]]}
+        return {
+            "DOI": doi, "title": [title], "author": author, "published": published,
+            "container-title": ["Lecture Notes in Computer Science", book],
+        }  # fmt: skip
+
+    items = [
+        item("10.1007/a", "MG$$^2$$-RAG: Graphs", "Computer Vision – ECCV 2026"),
+        item("10.1007/b", "Image Models", "Computer Vision – ECCV 2026"),
+        item("10.1007/c", "RAG for Vision", "Computer Vision – ECCV 2026 Workshops"),
+        item("10.1007/d", "RAG Elsewhere", "Another Book"),
+    ]
+    routes["api.crossref.org"] = json.dumps({"message": {"items": items}}).encode()
+    routes["export.arxiv.org"] = (
+        b'<feed xmlns="http://www.w3.org/2005/Atom" '
+        b'xmlns:o="http://a9.com/-/spec/opensearch/1.1/"><o:totalResults>0</o:totalResults></feed>'
+    )
+    report = sources.fetch(db, settings, sources=["eccv"])
+    assert report.errors == {}
+    [row] = db.all("SELECT * FROM papers")
+    assert (row["title"], row["venue"]) == ("MG2-RAG: Graphs", "ECCV 2026")
+    assert row["published_at"] == "2026-09-08"
