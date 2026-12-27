@@ -1,0 +1,59 @@
+# 預設設定。個人調整寫在 data/config.local.yaml，該檔不會上傳。
+
+topics:
+  description: >-
+    Retrieval-augmented generation and adjacent topics: retrieval, reranking, agentic search,
+    long context, knowledge graphs for LLMs, memory for LLM agents, grounding, and evaluation.
+  core_terms:
+    - retrieval-augmented
+    - retrieval augmented
+    - RAG
+  adjacent_terms:
+    - agentic search
+    - dense retrieval
+    - passage reranking
+    - long context language model
+    - GraphRAG
+    - knowledge graph question answering
+    - agent memory
+    - deep research agent
+    - query rewriting
+    - citation generation
+
+sources:
+  arxiv_categories: [cs.CL, cs.IR, cs.AI, cs.LG]
+  since_days: 7
+  acl_events: [acl-2026, emnlp-2026, eacl-2026, findings-2026]
+  paperlists: [icml2026, nips2025]
+
+funnel:
+  prefilter: 60
+  abstract_keep: 20
+  abstract_explore: 4
+  deep_keep: 12
+  weekly: 10
+  explore: 2
+  min_relevance: 6
+  max_per_topic: 3
+  max_per_team: 2
+
+llm:
+  # 可用值：codex、antigravity、gemini_api、ollama、fake
+  primary: codex
+  reviewer: antigravity
+  fallback: null
+  timeout_seconds: 600
+  # null 代表使用該工具的預設模型
+  models:
+    codex: null
+    antigravity: gemini-4-carbon-medium
+    gemini_api: null
+    ollama: null
+
+embedding:
+  base_url: http://127.0.0.1:11434
+  model: qwen3-embedding:0.6b
+
+web:
+  host: 127.0.0.1
+  port: 8765

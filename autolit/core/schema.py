@@ -1,0 +1,172 @@
+"""資料庫 migration。只能在最後新增，不可修改已發布的項目。"""
+
+MIGRATIONS: list[str] = [
+    # 1：初始結構
+    """
+    CREATE TABLE papers (
+        id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL,
+        title_key TEXT NOT NULL,
+        abstract TEXT,
+        authors TEXT NOT NULL DEFAULT '[]',
+        first_author_key TEXT NOT NULL DEFAULT '',
+        doi TEXT UNIQUE,
+        arxiv_id TEXT UNIQUE,
+        acl_id TEXT UNIQUE,
+        openalex_id TEXT UNIQUE,
+        venue TEXT,
+        year INTEGER,
+        published_at TEXT,
+        pub_status TEXT NOT NULL CHECK (pub_status IN ('preprint', 'claimed', 'published')),
+        pub_evidence TEXT,
+        landing_url TEXT,
+        pdf_url TEXT,
+        code_url TEXT,
+        citations INTEGER,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE INDEX papers_title ON papers (title_key, first_author_key);
+
+    CREATE TABLE paper_sources (
+        source TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        raw TEXT,
+        fetched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        PRIMARY KEY (source, external_id)
+    );
+    CREATE INDEX paper_sources_paper ON paper_sources (paper_id);
+
+    CREATE TABLE embeddings (
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        vector BLOB NOT NULL,
+        PRIMARY KEY (paper_id, model)
+    );
+
+    CREATE TABLE ranker_versions (
+        id INTEGER PRIMARY KEY,
+        parent_id INTEGER REFERENCES ranker_versions (id),
+        params TEXT NOT NULL DEFAULT '{}',
+        note TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active', 'candidate', 'retired')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE UNIQUE INDEX one_active_ranker ON ranker_versions (status) WHERE status = 'active';
+    INSERT INTO ranker_versions (note, status) VALUES ('冷啟動：主題描述與固定權重', 'active');
+
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        depth TEXT,
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'failed')),
+        ranker_version_id INTEGER REFERENCES ranker_versions (id),
+        stats TEXT NOT NULL DEFAULT '{}',
+        error TEXT,
+        started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        finished_at TEXT
+    );
+
+    CREATE TABLE run_candidates (
+        run_id INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        stage TEXT NOT NULL,
+        score REAL,
+        kept INTEGER NOT NULL CHECK (kept IN (0, 1)),
+        reason TEXT,
+        PRIMARY KEY (run_id, paper_id, stage)
+    );
+
+    CREATE TABLE evaluations (
+        id INTEGER PRIMARY KEY,
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        stage TEXT NOT NULL CHECK (stage IN ('abstract', 'deep', 'review')),
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        result TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        UNIQUE (paper_id, stage, provider, model, prompt_version)
+    );
+
+    CREATE TABLE recommendations (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        slot TEXT NOT NULL CHECK (slot IN ('ranked', 'explore')),
+        score REAL,
+        reason_zh TEXT NOT NULL,
+        evidence TEXT NOT NULL DEFAULT '[]',
+        ranker_version_id INTEGER REFERENCES ranker_versions (id),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        UNIQUE (run_id, paper_id),
+        UNIQUE (run_id, position)
+    );
+
+    CREATE TABLE feedback (
+        id INTEGER PRIMARY KEY,
+        paper_id INTEGER NOT NULL REFERENCES papers (id) ON DELETE CASCADE,
+        run_id INTEGER REFERENCES runs (id) ON DELETE SET NULL,
+        context TEXT NOT NULL CHECK (context IN ('calibration', 'weekly')),
+        worth_reading INTEGER CHECK (worth_reading IN (0, 1)),
+        novelty INTEGER CHECK (novelty BETWEEN 0 AND 2),
+        extension INTEGER CHECK (extension BETWEEN 0 AND 2),
+        reading_state TEXT CHECK (reading_state IN ('later', 'read')),
+        reason TEXT,
+        note TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+    CREATE INDEX feedback_paper ON feedback (paper_id, id);
+    CREATE VIEW latest_feedback AS
+        SELECT * FROM feedback WHERE id IN (SELECT max(id) FROM feedback GROUP BY paper_id);
+
+    CREATE TABLE calibration_items (
+        paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        stratum TEXT NOT NULL CHECK (stratum IN ('high', 'boundary', 'general'))
+    );
+
+    CREATE TABLE proposals (
+        id INTEGER PRIMARY KEY,
+        run_id INTEGER REFERENCES runs (id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending', 'adopted', 'kept', 'rejected')),
+        user_note TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        decided_at TEXT
+    );
+
+    CREATE TABLE llm_calls (
+        id INTEGER PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT,
+        purpose TEXT NOT NULL,
+        ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+        seconds REAL NOT NULL,
+        input_tokens INTEGER,
+        output_tokens INTEGER,
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+
+    CREATE VIRTUAL TABLE papers_fts USING fts5 (
+        title, abstract, content='papers', content_rowid='id', tokenize='porter unicode61'
+    );
+    CREATE TRIGGER papers_ai AFTER INSERT ON papers BEGIN
+        INSERT INTO papers_fts (rowid, title, abstract) VALUES (new.id, new.title, new.abstract);
+    END;
+    CREATE TRIGGER papers_ad AFTER DELETE ON papers BEGIN
+        INSERT INTO papers_fts (papers_fts, rowid, title, abstract)
+        VALUES ('delete', old.id, old.title, old.abstract);
+    END;
+    CREATE TRIGGER papers_au AFTER UPDATE OF title, abstract ON papers BEGIN
+        INSERT INTO papers_fts (papers_fts, rowid, title, abstract)
+        VALUES ('delete', old.id, old.title, old.abstract);
+        INSERT INTO papers_fts (rowid, title, abstract) VALUES (new.id, new.title, new.abstract);
+    END;
+    """,
+]

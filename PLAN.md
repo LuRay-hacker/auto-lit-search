@@ -174,6 +174,24 @@ autolit.iterate.evaluate(db, settings) -> dict                    # 指標與信
 autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
 ```
 
+### 資料表約定
+
+資料表定義在 `autolit/core/schema.py`。讀取不限模組，寫入依下表：
+
+| 資料表 | 寫入者 | 約定 |
+|---|---|---|
+| `papers`、`paper_sources` | M1，只透過 `upsert_paper` | 不直接寫 SQL，避免繞過去重 |
+| `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
+| `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
+| `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence` |
+| `calibration_items` | M2 | 介面依 `position` 顯示，標記完成前不顯示分數與 `stratum` |
+| `feedback` | M4 | 只新增不修改；每次寫入該論文的完整狀態，因為 `latest_feedback` 只看最後一筆 |
+| `proposals` | M5 新增，M4 更新 `status`、`user_note`、`decided_at` | 新增時一律是 `pending` |
+| `ranker_versions` | M5 | 同時只有一個 `active` |
+| `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
+
+`evidence` 在 `evaluations` 和 `recommendations` 中格式相同：`[{"quote": "原文引句", "source": "abstract" 或 "fulltext"}]`。引句用 `quote_in_text` 核對。
+
 ### 各模組驗收
 
 - **M0**：空白資料夾可執行 `uv sync`、`uv run autolit init`、`uv run pytest`；同一篇預印本和會議版寫入兩次只留一筆，且狀態由 `preprint` 升為 `published`。
@@ -188,12 +206,14 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | 里程碑 | 完成條件 | 狀態 |
 |---|---|---|
 | A 規劃 | 本文件、CLAUDE.md、.gitignore 已推送 | 完成 |
-| B 共用部分 | M0 通過驗收 | 進行中 |
-| C 第一份推薦 | 使用者能在網頁看到 10 篇依摘要推薦的論文 | 未開始 |
+| B 共用部分 | M0 通過驗收 | 完成 |
+| C 第一份推薦 | 使用者能在網頁看到 10 篇依摘要推薦的論文 | 進行中 |
 | D 校準 | 50 篇標記頁可用；標記後盲測 Codex 與 Antigravity | 未開始 |
 | E 深讀與 Zotero | 深讀推薦、複查、存入 Zotero | 未開始 |
 | F 迭代 | 跑完一次完整循環，產出研究提案 | 未開始 |
 | G 交付 | 全部測試通過、使用說明、憑證檢查 | 未開始 |
+
+里程碑 C 需要 M1、M2、M3 和 M4 的最小版本，因此各模組先做到 C，再補完整功能。
 
 ## 8. 尚未確認
 
