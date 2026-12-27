@@ -7,7 +7,7 @@
     <h2 lang="en">{{ c.paper.title }}</h2>
     {{ p.meta(c.paper) }}
     <section class="reason">
-      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="slot">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
+      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="basis {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
       {% if c.reason %}
       <p>{{ c.reason[0] }}</p>
       <h4>論文做了什麼</h4><p>{{ c.reason[1] }}</p>
@@ -53,7 +53,7 @@ uv run autolit recommend</pre>
   <div>
     {% if merged %}
     <h1>近 7 天推薦 {{ cards | length }} 篇</h1>
-    <p>每天最多 {{ daily_limit }} 篇，沒有達到門檻就不推薦。</p>
+    <p>達到門檻的新論文都會推薦，另外補幾篇先前收錄的頂會論文。</p>
     {% else %}
     <h1>{{ cards | length }} 篇推薦論文</h1>
     <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>
@@ -65,10 +65,18 @@ uv run autolit recommend</pre>
 {% set recent = others | rejectattr("daily") | first %}
 {% if merged and recent and (today - recent.date).days < 7 %}<p class="notice info">最近一份每週清單有 {{ recent.count }} 篇，<a href="/runs/{{ recent.id }}">在這裡查看</a>。</p>{% endif %}
 {% for section in sections %}
-{% if merged %}<h2 class="day">{{ section.date.month }} 月 {{ section.date.day }} 日{% if section.date == today %}（今天）{% endif %}</h2>{% endif %}
-{% for c in section.cards %}{{ card(c, c.rec.position) }}{% else %}
-<p class="none">{% if not section.ran %}今天的推薦還沒產生。{% elif section.date == today %}今天沒有達到門檻的論文。{% else %}這一天沒有達到門檻的論文。{% endif %}</p>
+{% set day_name = "今天" if section.date == today else "這一天" %}
+{% if merged %}
+{% if section.cards %}<details class="day" data-day{% if section.date == open_date %} open{% endif %}><summary>{% endif %}
+<h2{% if not section.cards %} class="day"{% endif %}>{{ section.date.month }} 月 {{ section.date.day }} 日{% if section.date == today %}（今天）{% endif %}</h2>
+{% if section.cards %}<span>{{ section.cards | length }} 篇，已標記 <span data-marked>{{ section.marked }}</span> 篇</span></summary>{% endif %}
+{% if section.no_new %}<p class="day-note">{{ day_name }}沒有新的 arXiv 論文，以下是先前收錄的論文。</p>{% endif %}
+{% if section.date == run.date and run.new_waiting %}<p class="day-note">還有 {{ run.new_waiting }} 篇新論文排在之後幾天評估。</p>{% endif %}
+{% endif %}
+{% for c in section.cards %}{{ card(c, loop.index) }}{% else %}
+<p class="none">{% if not section.ran %}今天的推薦還沒產生。{% else %}{{ day_name }}沒有達到門檻的論文。{% endif %}</p>
 {% endfor %}
+{% if merged and section.cards %}</details>{% endif %}
 {% endfor %}
 {% if others %}
 <details class="past"><summary>其他清單（{{ others | length }}）</summary><ul>

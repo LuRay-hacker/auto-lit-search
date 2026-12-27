@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -97,7 +97,8 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
         "FROM runs LEFT JOIN ranker_versions v ON v.id = runs.ranker_version_id "
         "WHERE kind = 'recommend' AND runs.status = 'done' ORDER BY runs.id DESC"
     ):
-        daily = json.loads(row["stats"]).get("mode") == "daily"
+        stats = json.loads(row["stats"])
+        daily = stats.get("mode") == "daily"
         if not daily and not row["count"]:
             continue
         finished = row["finished_at"] or row["started_at"]
@@ -105,6 +106,9 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
             {
                 **dict(row),
                 "daily": daily,
+                # 較早的紀錄沒有這兩個數字，保留 None，不當成 0。
+                "new_arxiv": stats.get("new_arxiv"),
+                "new_waiting": stats.get("new_waiting"),
                 "date": _local(finished).date(),
                 # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
                 "label": _ranked_label(row["params"]),
@@ -134,6 +138,19 @@ def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return cards
+
+
+def _section(db: Database, day: date, runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """同一天的推薦。一天可能執行不只一次。"""
+    cards = [card for run in runs for card in _cards(db, run)]
+    return {
+        "date": day,
+        "ran": bool(runs),
+        "cards": cards,
+        "marked": sum(c["state"]["worth_reading"] is not None for c in cards),
+        # 有任何一次沒有紀錄，就不能說這一天沒有新論文。
+        "no_new": bool(cards) and all(run["new_arxiv"] == 0 for run in runs),
+    }
 
 
 def get_db(request: Request) -> Iterator[Database]:
@@ -198,7 +215,7 @@ def create_app(settings: Settings) -> FastAPI:
         if run_id is not None and run is None:
             raise HTTPException(404, "找不到這份推薦清單")
         today = datetime.now().astimezone().date()
-        # 每日清單每次最多兩篇，首頁合併近 7 天；指定某一期時只顯示那一期。
+        # 每日清單在首頁合併近 7 天，只展開最新有論文的一天；指定某一期時只顯示那一期。
         merged = run_id is None and run is not None and run["daily"]
         if merged:
             shown = [r for r in runs if r["daily"] and (today - r["date"]).days < DAILY_WINDOW]
@@ -207,14 +224,7 @@ def create_app(settings: Settings) -> FastAPI:
         else:
             shown = [run] if run else []
             days = [r["date"] for r in shown]
-        sections = [
-            {
-                "date": day,
-                "ran": any(r["date"] == day for r in shown),
-                "cards": [c for r in shown if r["date"] == day for c in _cards(db, r)],
-            }
-            for day in days
-        ]
+        sections = [_section(db, day, [r for r in shown if r["date"] == day]) for day in days]
         cards = [card for section in sections for card in section["cards"]]
         latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         return page(
@@ -223,7 +233,7 @@ def create_app(settings: Settings) -> FastAPI:
             nav="home",
             run=run,
             merged=merged,
-            daily_limit=request.app.state.settings.daily.recommend,
+            open_date=next((s["date"] for s in sections if s["cards"]), None),
             today=today,
             sections=sections,
             cards=cards,

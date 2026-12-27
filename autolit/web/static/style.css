@@ -68,8 +68,8 @@ div.guess { padding: 2px 14px 10px; border: 1px dashed var(--line); border-radiu
 
 summary { padding: 4px 0; cursor: pointer; color: var(--muted); font-size: .92rem; }
 summary:hover { color: var(--ink); }
-details h4 { margin: 10px 0 0; font-size: .9rem; color: var(--accent); }
-details > p { padding: 4px 0 10px; font-size: .95rem; }
+details:not(.day) h4 { margin: 10px 0 0; font-size: .9rem; color: var(--accent); }
+details:not(.day) > p { padding: 4px 0 10px; font-size: .95rem; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; font-size: .92rem; }
 .row > span { width: 5.5em; color: var(--muted); }
 .note { display: block; margin: 10px 0; color: var(--muted); font-size: .92rem; }
@@ -106,7 +106,15 @@ th { color: var(--muted); font-size: .88rem; }
 .dots [aria-current] { outline: 2px solid var(--ink); outline-offset: 1px; }
 .pager { display: flex; justify-content: space-between; }
 
-.day { margin: 32px 0 12px; font-size: 1.1rem; }
+.day { margin: 32px 0 12px; }
+h2.day, .day > summary h2 { display: inline; font-size: 1.1rem; }
+h2.day { display: block; }
+.day > summary { padding: 8px 0; color: var(--ink); font-size: 1rem; }
+.day > summary > span { margin-left: 10px; color: var(--muted); font-size: .92rem; font-variant-numeric: tabular-nums; }
+.day-note { margin-bottom: 10px; color: var(--muted); font-size: .94rem; }
+.basis { display: inline-block; margin-left: 10px; padding: 1px 10px; border: 1px solid currentColor; border-radius: 5px; }
+.basis.full { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.basis.partial { background: var(--warn-bg); color: var(--warn); }
 .none { padding: 14px 18px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; }
 
 .empty { padding: 56px 0; max-width: 620px; }

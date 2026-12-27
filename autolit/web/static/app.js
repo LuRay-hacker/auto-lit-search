@@ -48,9 +48,10 @@ function show(card, state) {
     if (typeof value === "boolean") value = Number(value);
     button.setAttribute("aria-pressed", String(current !== null && current === value));
   }
-  const counter = document.querySelector("[data-marked]");
-  if (counter) {
-    counter.textContent = document.querySelectorAll('.verdict [aria-pressed="true"]').length;
+  // 頁首計算整頁，每一天的標題只計算當天。
+  for (const counter of document.querySelectorAll("[data-marked]")) {
+    const scope = counter.closest("[data-day]") || document;
+    counter.textContent = scope.querySelectorAll('.verdict [aria-pressed="true"]').length;
   }
 }
 
@@ -128,16 +129,20 @@ if (evaluation) {
     .catch(() => (evaluation.textContent = "無法計算回測結果，請重新整理再試一次。"));
 }
 
-// 開啟頁面時向 Zotero 查詢哪些已經存過。Zotero 沒開就略過，不打擾使用者。
-(async () => {
-  for (const button of document.querySelectorAll("[data-zotero]")) {
+// 向 Zotero 查詢哪些已經存過，收合的日期等展開時才查。Zotero 沒開就略過，不打擾使用者。
+async function findSaved() {
+  for (const button of document.querySelectorAll("[data-zotero]:not([data-checked])")) {
+    if (button.closest("details.day:not([open])")) continue;
+    button.dataset.checked = "";
     const id = button.closest("[data-paper]").dataset.paper;
     const response = await fetch(`/api/papers/${id}/zotero`).catch(() => null);
     if (!response?.ok) return;
     const { key } = await response.json();
     if (key && !button.disabled) showSaved(button, key);
   }
-})();
+}
+findSaved();
+for (const day of document.querySelectorAll("details.day")) day.addEventListener("toggle", findSaved);
 
 // 儲存卡片中改過的文字欄位（理由、備註）。
 async function saveText(card) {
