@@ -175,7 +175,7 @@ def fetch_cloud(
     """
     now = now or datetime.now(UTC)
     report = FetchReport()
-    state = _State(settings)
+    imported = _Imported(settings)
     with Http(settings.data_dir / "cache" / "http") as http:
         try:
             manifest = _manifest(http, base_url)
@@ -183,7 +183,7 @@ def fetch_cloud(
             report.errors = dict.fromkeys(SOURCES, str(exc))
             return report
         for file in sorted(manifest.files, key=lambda f: f.generated_at):
-            if file.name in state.files:
+            if file.name in imported.names:
                 continue
             try:
                 lines = _lines(http, base_url, file)
@@ -192,10 +192,10 @@ def fetch_cloud(
                 continue
             _store(db, lines, report)
             # 寫入資料庫後才記錄，中斷時下次會重做這個檔案。
-            state.add(file)
-        state.keep({file.name for file in manifest.files})
+            imported.names.append(file.name)
+            imported.save()
     for source in SOURCES:
-        if problem := state.gap(source, now.date()):
+        if problem := _advance(settings, manifest, imported.names, source, now.date()):
             report.errors[source] = problem
     return report
 
@@ -231,53 +231,48 @@ def _store(db: Database, lines: list[Line], report: FetchReport) -> None:
             report.by_source[source] = report.by_source.get(source, 0) + len(records)
 
 
-class _State:
-    """已匯入的檔案，以及各來源連續涵蓋到哪一天。"""
+def _advance(
+    settings: Settings, manifest: Manifest, imported: list[str], source: str, today: date
+) -> str | None:
+    """依已匯入的檔案推進接續點，回傳仍缺資料的原因。
+
+    與 sources.fetch 共用同一個接續點，而且只推進到沒有遺漏的日期。
+    因此改由電腦直接抓取時，會從缺漏開始的地方補起。
+    """
+    state = sources._State(settings)
+    files = sorted((f for f in manifest.files if _ok(f, source)), key=lambda f: f.generated_at)
+    last = state.last_success(source)
+    if not files and not last:
+        return "雲端還沒有這個來源的結果"
+    # 第一次使用時，以雲端最早的日期為起點，最早的檔案下載失敗也不會漏掉。
+    reached = last or files[0].sources[source].since
+    for file in files:
+        item = file.sources[source]
+        if file.name in imported and item.since <= reached:
+            reached = max(reached, item.until)
+    if reached != last:
+        state.mark(source, reached)
+    if (today - reached).days <= SOURCES[source] + 1:
+        return None
+    if files and files[-1].sources[source].until > reached:
+        return f"雲端結果在 {reached} 之後缺了日期"
+    return f"雲端自 {reached} 起沒有更新，請檢查 GitHub Actions 排程是否停用"
+
+
+class _Imported:
+    """已匯入的檔名。"""
 
     def __init__(self, settings: Settings) -> None:
-        self._path = path = settings.data_dir / "cache" / "cloud_state.json"
-        self._local = sources._State(settings)
+        self._path = settings.data_dir / "cache" / "cloud_files.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            self.names: list[str] = json.loads(self._path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
-            data = {}
-        self.files: list[str] = data.get("files", [])
-        self._until: dict[str, str] = data.get("until", {})
-        # 缺了日期的來源與發現日。電腦之後直接抓取成功，才算補齊。
-        self._broken: dict[str, str] = data.get("broken", {})
+            self.names = []
 
-    def add(self, file: DataFile) -> None:
-        for source, item in file.sources.items():
-            if not item.ok:
-                continue
-            last = self._until.get(source)
-            if last and item.since > date.fromisoformat(last):
-                self._broken[source] = item.until.isoformat()
-            self._until[source] = max(last or "", item.until.isoformat())
-        self.files.append(file.name)
-        self._save()
-
-    def keep(self, names: set[str]) -> None:
-        self.files = [name for name in self.files if name in names]
-        self._save()
-
-    def gap(self, source: str, today: date) -> str | None:
-        last = self._until.get(source)
-        if not last:
-            return "雲端還沒有這個來源的結果"
-        if found := self._broken.get(source):
-            direct = self._local.last_success(source)
-            if not direct or direct < date.fromisoformat(found):
-                return "雲端結果中間缺了日期"
-        if (today - date.fromisoformat(last)).days > SOURCES[source] + 1:
-            return f"雲端自 {last} 起沒有更新，請檢查 GitHub Actions 排程是否停用"
-        return None
-
-    def _save(self) -> None:
+    def save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         temp = self._path.with_suffix(".tmp")
-        data = {"files": self.files, "until": self._until, "broken": self._broken}
-        temp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        temp.write_text(json.dumps(self.names, indent=1), encoding="utf-8")
         temp.replace(self._path)
 
 

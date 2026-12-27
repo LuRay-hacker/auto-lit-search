@@ -146,8 +146,24 @@ def test_gap_is_reported_until_direct_fetch_succeeds(db, settings, net):
     cloud.export(net.folder, now=later)
     assert "缺了日期" in pull(db, settings, later).errors["arxiv"]
     assert "缺了日期" in pull(db, settings, later).errors["arxiv"]
+    # 直接抓取會從缺漏開始的地方補起，不是只抓最近幾天。
+    assert sources._State(settings).last_success("arxiv") == NOW.date()
     sources._State(settings).mark("arxiv", later.date())
     assert "arxiv" not in pull(db, settings, later).errors
+
+
+def test_failed_first_file_is_a_gap_until_it_is_imported(db, settings, net):
+    name = cloud.export(net.folder, now=NOW).files[0].name
+    good = (net.folder / name).read_bytes()
+    (net.folder / name).write_bytes(b"")
+    later = NOW + timedelta(days=1)
+    cloud.export(net.folder, now=later)
+    assert set(pull(db, settings, later).errors) == {name, "arxiv", "openalex"}
+    start = NOW.date() - cloud.FIRST_RUN
+    assert sources._State(settings).last_success("arxiv") == start
+    (net.folder / name).write_bytes(good)
+    assert pull(db, settings, later).errors == {}
+    assert sources._State(settings).last_success("arxiv") == later.date()
 
 
 def test_tampered_or_invalid_content_is_rejected(db, settings, net):
