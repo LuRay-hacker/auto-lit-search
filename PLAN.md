@@ -1,0 +1,209 @@
+# 系統規劃
+
+更新日期：2026-12-28
+
+## 1. 目標
+
+| 項目 | 決定 |
+|---|---|
+| 用途 | 優先找新的研究方向，其次選實驗室報告用的論文 |
+| 主題 | RAG 加相鄰主題（檢索、重排序、代理、長上下文、知識圖譜、記憶、評估等） |
+| 來源 | AI 頂會頂刊加 arXiv，並標示發表狀態 |
+| 「值得讀」 | 延伸研究空間與方法新穎，兩者權重相同；主題相關只當門檻 |
+| 產出 | 每週 10 篇，附繁體中文理由與原文依據 |
+| 介面 | 本機網頁，可標記「值得讀／不值得讀」並存進 Zotero |
+| 迭代 | 依回饋改進推薦，並提出研究方向；採用與否由使用者決定 |
+| 第一版不做 | 自動執行實驗、多人使用、雲端部署、付費 API |
+
+**開發順序的原則：先讓使用者看到第一份推薦，再加深讀、學習和自動化。**
+
+## 2. 架構
+
+```
+來源（arXiv／ACL Anthology／paperlists／OpenAlex）
+        │ Paper
+        ▼
+   SQLite（data/autolit.sqlite） ◀──────── 標記、回饋、決定
+        │                                      ▲
+        ▼                                      │
+篩選漏斗：本地初篩 → 摘要評估 → 深讀 → 選 10 篇 ──▶ 本機網頁 ──▶ Zotero
+        │                                      ▲
+        ▼                                      │
+   模型層（Codex／Antigravity／備援）    迭代：學習偏好、比較版本、研究提案
+```
+
+### 技術選擇
+
+| 部分 | 選擇 | 理由 |
+|---|---|---|
+| 語言 | Python 3.12、uv | 所需套件都支援 |
+| 資料庫 | SQLite（標準函式庫、FTS5） | 單人使用，不用另架服務，內建 BM25 |
+| 向量 | Ollama 的 `qwen3-embedding:0.6b` | 本地免費，不必安裝 PyTorch |
+| 偏好學習 | scikit-learn 邏輯迴歸 | 50 筆標記不適合微調大模型 |
+| 網頁 | FastAPI、Jinja2、少量原生 JavaScript | 不需要前端建置流程 |
+| PDF 文字 | pypdfium2；版面複雜時才考慮 Docling | 授權寬鬆、安裝輕量 |
+| 排程 | Windows 工作排程器，錯過時在下次開機補跑 | 電腦不一定整天開著 |
+
+### 模型分工
+
+| 角色 | 預設 | 說明 |
+|---|---|---|
+| 主分析 | Codex CLI（ChatGPT Plus） | 摘要評估、深讀、最後排序、研究提案 |
+| 複查 | Antigravity CLI（Google AI Pro） | 只複查最後的候選論文 |
+| 備援 | Gemini 免費 API、較大的本地模型 | 訂閱額度不足時才啟用，需先通過標記集測試 |
+
+這是起始設定，由 `config/default.yaml` 切換。50 篇標記完成後，用同一批論文盲測再決定主力。
+
+初步實測（12 篇摘要、每個模型一次，樣本很小）：
+
+- Codex 用時 37 秒，Antigravity 用時 83 秒，兩者都能分辨離題論文。
+- `qwen3:8b` 把 3D 物件偵測、影像生成等離題論文評為高度相關，因此不用它做整批評分。
+- 測試期間 Antigravity 的每週剩餘額度由 97% 變為 94%，因此只用於複查。Codex 用量尚未量到。
+
+已知風險：OpenAI 文件支援以 `codex exec` 執行排程工作，但一般條款禁止「以程式擷取輸出」，尚未找到官方說明兩者如何適用。因此只低量呼叫官方 CLI，並保持模型層可替換。
+
+## 3. 資料來源
+
+| 用途 | 來源 | 備援 |
+|---|---|---|
+| 每週新論文 | arXiv API | arXiv OAI-PMH |
+| ACL、EMNLP、NAACL、EACL、Findings | ACL Anthology 的 GitHub XML | OpenAlex |
+| ICML、NeurIPS、ICLR、COLM | paperlists（只留本機，未標示授權） | OpenAlex |
+| SIGIR、KDD、CIKM、WWW、AAAI、TOIS、TKDE 等 | OpenAlex，限定刊物來源 | Semantic Scholar |
+| 引用數、發表狀態 | OpenAlex | Semantic Scholar |
+
+調研實測：arXiv 每週約 126 篇符合主題，2026 年 ACL 系列約 796 篇提到 RAG。
+
+**發表狀態**
+
+| 值 | 顯示 | 依據 |
+|---|---|---|
+| `published` | 已正式發表 | 官方論文集、錄取名單，或 OpenAlex 的會議／期刊來源 |
+| `claimed` | 作者自稱已錄取 | 只有 arXiv 的 comment 或 journal_ref 提到 |
+| `preprint` | 僅預印本 | 以上都沒有 |
+
+paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
+
+**去重順序**：DOI、去掉版本號的 arXiv ID、ACL ID、正規化標題加第一作者。標題只是相近時不自動合併。
+
+**禮貌限制**：arXiv 每 3 秒 1 次、單一連線、同一查詢每天只送一次。其他來源遇到 429 要依 `Retry-After` 等待。
+
+## 4. 篩選漏斗
+
+推薦機制調研以每週 1,000 篇估算，但來源實測每週新論文約 126 篇。因此候選池改為「本週新論文加上尚未推薦的頂會論文」，並縮小每層數量：
+
+| 層 | 數量 | 方法 |
+|---|---|---|
+| 候選池 | 每週新增約 126 篇，加頂會存量約 1,000 篇 | 關鍵字與分類 |
+| 本地初篩後留下 | 60 篇 | BM25、向量相似度、偏好分數，以倒數排名融合（RRF） |
+| 摘要評估後留下 | 20 篇 | 主分析模型，每批 10 篇；其中 4 個名額留給主題較遠者 |
+| 深讀後留下 | 12 篇 | 對 20 篇讀全文，並與資料庫中相近的既有論文比較 |
+| 推薦 | 10 篇 | 新穎與延伸空間各自排名後等權合併，再套用多樣性限制 |
+
+估計每週主分析約 30 次呼叫：摘要評估 6 次、深讀 20 次、排序 3 次、其他 1 次。複查把最後 12 篇分成 2 批。已評估過且提示版本相同的論文不重算。
+
+**第一份清單**只做到摘要評估，不等深讀，畫面標示「依摘要推薦」。
+
+**評分欄位**
+
+- `relevance`：0–10，低於門檻就淘汰。
+- `novelty`：與最接近的既有論文相比，差在目的、機制、評估或應用領域；分成新機制、新組合、新場景、參數調整。
+- `extension`：五項各 0–2 分，分別是明確限制、可驗證的下一步、尚未看到直接解法、資源可取得、個人或實驗室可執行。
+- 每項都附原文引句。程式確認引句存在，找不到就重做一次，再失敗則標示「依據不足」。
+- 引用數只顯示，不加分。
+
+**多樣性**：8 篇依排序，2 篇探索；同一主題群最多 3 篇，同一團隊最多 2 篇；避開與近 8 週推薦過度相似者。每篇標明「符合偏好」或「刻意探索」。
+
+## 5. 迭代機制
+
+1. **校準**：使用者標記 50 篇，20 篇高分、15 篇門檻附近、15 篇一般候選。標記前不顯示系統分數。
+2. **每週**：抓取、評估、推薦、收集回饋。沒有標記不算負評。
+3. **每月**：最多提出一項修改，例如檢索詞、權重或提示，存成新的 `ranker_version`。
+4. **回測**：重複五折交叉驗證，與隨機、BM25、純向量三個基準比較。
+5. **線上比較**：新舊版本交錯提供論文，畫面不顯示來源。至少 60 組有勝負的比較，且雙尾符號檢定 p < 0.05 才切換。每週 10 篇，所以至少需要 6 週。
+6. **還原**：舊版本保留，可一鍵切回。
+
+50 筆標記只能找出明顯失敗，無法證明兩個接近的版本誰比較好，介面要如實顯示。
+
+**研究提案**每月 3 個，每個都包含：
+
+- 至少 3 篇支持論文和限制原文。
+- 專門尋找反證與既有解法的一輪檢索。
+- 最接近的研究與差異。
+- 最小可行實驗、所需資源、可能失敗的原因。
+- 使用者決定：採用、保留或否決，並可寫理由。
+
+模型不能自行判定提案「新穎」並直接通過。
+
+## 6. 模組與分工
+
+共用部分完成後，M1 到 M4 可以同時進行。M5 需要 M2 的評分格式，但可以先用假資料開發。
+
+| 模組 | 路徑 | 負責內容 | 依賴 |
+|---|---|---|---|
+| M0 共用 | `autolit/core/`、`autolit/cli.py`、`config/`、`pyproject.toml`、`tests/core/` | 資料模型、資料庫、設定、去重寫入、模型介面、假模型、指令入口 | 無 |
+| M1 來源 | `autolit/sources/`、`tests/sources/` | 抓取、解析、發表狀態、OpenAlex 補資料、全文取得 | M0 |
+| M2 篩選 | `autolit/ranking/`、`tests/ranking/` | 向量、初篩、摘要評估、深讀、選文 | M0 |
+| M3 模型 | `autolit/llm/`、`tests/llm/` | Codex、Antigravity、備援、逾時、額度與用量紀錄 | M0 |
+| M4 介面 | `autolit/web/`、`tests/web/` | 推薦、標記、紀錄、提案頁面，Zotero 寫入與 RIS 匯出 | M0 |
+| M5 迭代 | `autolit/iterate/`、`tests/iterate/` | 偏好學習、回測、版本比較、研究提案、每週流程與排程 | M0、M2 |
+
+### 入口函式
+
+模組之間只透過資料庫和下列函式互動。型別定義在 `autolit/core/`。
+
+```python
+# M1
+autolit.sources.fetch(db, settings, *, since: date | None, sources: list[str] | None) -> FetchReport
+autolit.sources.enrich(db, settings, paper_ids: list[int]) -> int
+autolit.sources.get_fulltext(db, settings, paper_id: int) -> str | None
+
+# M2
+autolit.ranking.recommend(db, settings, llm, *, depth: Literal["abstract", "deep"], limit: int = 10) -> int  # run_id
+autolit.ranking.calibration_sample(db, settings, n: int = 50) -> list[int]                         # paper_id
+
+# M3
+autolit.llm.get_llm(settings, role: Literal["primary", "reviewer", "fallback"]) -> LLMProvider
+
+# M4
+autolit.web.create_app(settings) -> FastAPI
+
+# M5
+autolit.iterate.run_weekly(settings) -> int                       # run_id
+autolit.iterate.evaluate(db, settings) -> dict                    # 指標與信賴區間
+autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
+```
+
+### 各模組驗收
+
+- **M0**：空白資料夾可執行 `uv sync`、`uv run autolit init`、`uv run pytest`；同一篇預印本和會議版寫入兩次只留一筆，且狀態由 `preprint` 升為 `published`。
+- **M1**：實際抓到最近 7 天 arXiv 論文和一屆 ACL、一屆 paperlists 會議；重跑不增加重複；被拒絕的投稿不標為已發表。
+- **M2**：用真實資料產出 10 篇，每篇都有理由和可核對的引句；中斷後可續跑且不重複呼叫模型；離題論文不進前 10。
+- **M3**：兩個 CLI 各完成一次真實的結構化輸出；逾時、額度用完、JSON 不合格都轉成明確錯誤；環境中的 API 金鑰不傳給 Codex。
+- **M4**：在瀏覽器看得到 10 篇推薦，標記後重新整理仍存在；只監聽 `127.0.0.1`；Zotero 可用時一鍵存入，不可用時改提供 RIS。
+- **M5**：用真實標記跑完一次「抓取、推薦、回饋、更新、再推薦」；標記不足時明確顯示證據不足，不切換版本。
+
+## 7. 里程碑
+
+| 里程碑 | 完成條件 | 狀態 |
+|---|---|---|
+| A 規劃 | 本文件、CLAUDE.md、.gitignore 已推送 | 完成 |
+| B 共用部分 | M0 通過驗收 | 進行中 |
+| C 第一份推薦 | 使用者能在網頁看到 10 篇依摘要推薦的論文 | 未開始 |
+| D 校準 | 50 篇標記頁可用；標記後盲測 Codex 與 Antigravity | 未開始 |
+| E 深讀與 Zotero | 深讀推薦、複查、存入 Zotero | 未開始 |
+| F 迭代 | 跑完一次完整循環，產出研究提案 | 未開始 |
+| G 交付 | 全部測試通過、使用說明、憑證檢查 | 未開始 |
+
+## 8. 尚未確認
+
+- ChatGPT Plus 與 Google AI Pro 的每週額度沒有公布固定數字，先記錄實際用量，再調整深讀篇數。
+- 60、20、12 這些數量是起始值，要依回饋與額度調整。
+- paperlists 部分大檔需改由 Hugging Face 下載，尚未測試。
+- Docling 與其他 PDF 工具尚未在 Windows 上實測。
+- 透過 Zotero 10 的本機寫入功能存檔，尚未實測。
+
+## 調研報告
+
+- [免費論文來源與工具調研](https://claude.ai/artifact/MEDzxPsaAnooe15RjKg1zE)（私人連結）
+- [論文推薦與迭代機制調研](https://claude.ai/artifact/EhQCmgjhrDErPtMwY84QPm)（私人連結）
