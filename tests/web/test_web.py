@@ -124,3 +124,13 @@ def test_history_groups(client, db):
 def test_calibration_explains_when_there_are_too_few_papers(client):
     response = client.post("/api/calibration", json={})
     assert response.status_code == 503 and "請先抓取更多論文" in response.json()["detail"]
+
+
+def test_preference_label_needs_a_trained_preference(client, db):
+    seed_demo(db)
+    db.execute("UPDATE runs SET ranker_version_id = 1")
+    html = client.get("/").text
+    assert html.count("依評分推薦") == 8 and "符合偏好" not in html
+    db.execute("""UPDATE ranker_versions SET params = '{"preference": {"coef": [1.0]}}'""")
+    html = client.get("/").text
+    assert html.count("符合偏好") == 8 and html.count("刻意探索") == 2

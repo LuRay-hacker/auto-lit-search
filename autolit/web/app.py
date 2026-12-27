@@ -120,6 +120,11 @@ def create_app(settings: Settings) -> FastAPI:
                     "state": feedback.state(db, paper.id),
                 }
             )
+        # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
+        version = db.one(
+            "SELECT params FROM ranker_versions WHERE id = ?",
+            (run["ranker_version_id"] if run else None,),
+        )
         latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         return page(
             request,
@@ -128,6 +133,7 @@ def create_app(settings: Settings) -> FastAPI:
             run=run,
             runs=runs,
             cards=cards,
+            personalized=bool(version and json.loads(version["params"]).get("preference")),
             marked=sum(c["state"]["worth_reading"] is not None for c in cards),
             # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
             unfinished=latest if latest and latest["status"] != "done" else None,

@@ -26,7 +26,7 @@ uv run autolit recommend</pre>
     <h2 lang="en">{{ c.paper.title }}</h2>
     {{ p.meta(c.paper) }}
     <section class="reason">
-      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else "符合偏好" }}</span></h3>
+      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else ("符合偏好" if personalized else "依評分推薦") }}</span></h3>
       <p>{{ c.rec.reason_zh }}</p>
       {% for e in c.evidence %}
       <blockquote><span lang="en">{{ e.quote }}</span><cite>{{ e.source }}原文{% if not e.ok %}，無法核對{% endif %}</cite></blockquote>
