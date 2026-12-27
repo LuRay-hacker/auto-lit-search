@@ -1,32 +1,13 @@
 {% extends "base.html" %}
 {% import "_paper.html" as p %}
-{% block main %}
-{% if unfinished %}
-<p class="notice">{% if unfinished.status == "failed" %}最近一次推薦沒有完成{% if unfinished.error %}：{{ unfinished.error }}{% endif %}。{% else %}新的推薦正在產生，或上次執行中斷。{% endif %}{% if run %}以下是較早完成的清單。{% endif %}</p>
-{% endif %}
-{% if not run %}
-<section class="empty">
-  <h1>還沒有推薦清單</h1>
-  <p>先抓取論文，再產生推薦。完成後重新整理這一頁。</p>
-  <pre>uv run autolit fetch
-uv run autolit recommend</pre>
-</section>
-{% else %}
-<div class="heading">
-  <div>
-    <h1>{{ cards | length }} 篇推薦論文</h1>
-    <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>
-  </div>
-  <p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>
-</div>
-{% for c in cards %}
-<article class="paper" data-paper="{{ c.paper.id }}" data-endpoint="/api/papers/{{ c.paper.id }}/feedback" data-context="weekly" data-run="{{ run.id }}">
-  <div class="number" aria-hidden="true">{{ c.rec.position }}</div>
+{% macro card(c, number) %}
+<article class="paper" data-paper="{{ c.paper.id }}" data-endpoint="/api/papers/{{ c.paper.id }}/feedback" data-context="weekly" data-run="{{ c.run.id }}">
+  <div class="number" aria-hidden="true">{{ number }}</div>
   <div class="body">
     <h2 lang="en">{{ c.paper.title }}</h2>
     {{ p.meta(c.paper) }}
     <section class="reason">
-      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else ranked_label }}</span>{% if run.depth == "deep" %}<span class="slot">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
+      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="slot">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
       <p>{{ c.rec.reason_zh }}</p>
       {% for e in c.evidence %}
       <blockquote><span lang="en">{{ e.quote }}</span><cite>{{ e.source }}原文{% if not e.ok %}，無法核對{% endif %}</cite></blockquote>
@@ -48,11 +29,43 @@ uv run autolit recommend</pre>
     <div class="actions">{{ p.verdict(c.state) }}<div class="links">{{ p.links(c.paper) }}</div></div>
   </div>
 </article>
+{% endmacro %}
+{% block main %}
+{% if unfinished %}
+<p class="notice">{% if unfinished.status == "failed" %}最近一次推薦沒有完成{% if unfinished.error %}：{{ unfinished.error }}{% endif %}。{% else %}新的推薦正在產生，或上次執行中斷。{% endif %}{% if run %}以下是較早完成的清單。{% endif %}</p>
+{% endif %}
+{% if not run %}
+<section class="empty">
+  <h1>還沒有推薦清單</h1>
+  <p>先抓取論文，再產生推薦。完成後重新整理這一頁。</p>
+  <pre>uv run autolit fetch
+uv run autolit recommend</pre>
+</section>
+{% else %}
+<div class="heading">
+  <div>
+    {% if merged %}
+    <h1>近 7 天推薦 {{ cards | length }} 篇</h1>
+    <p>每天最多 {{ daily_limit }} 篇，沒有達到門檻就不推薦。</p>
+    {% else %}
+    <h1>{{ cards | length }} 篇推薦論文</h1>
+    <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>
+    {% endif %}
+  </div>
+  {% if cards %}<p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>{% endif %}
+</div>
+{% set recent = others | rejectattr("daily") | first %}
+{% if merged and recent and (today - recent.date).days < 7 %}<p class="notice info">最近一份每週清單有 {{ recent.count }} 篇，<a href="/runs/{{ recent.id }}">在這裡查看</a>。</p>{% endif %}
+{% for section in sections %}
+{% if merged %}<h2 class="day">{{ section.date.month }} 月 {{ section.date.day }} 日{% if section.date == today %}（今天）{% endif %}</h2>{% endif %}
+{% for c in section.cards %}{{ card(c, c.rec.position) }}{% else %}
+<p class="none">{% if not section.ran %}今天的推薦還沒產生。{% elif section.date == today %}今天沒有達到門檻的論文。{% else %}這一天沒有達到門檻的論文。{% endif %}</p>
 {% endfor %}
-{% if runs | length > 1 %}
-<section class="past"><h2>各期清單</h2><ul>
-{% for r in runs %}<li>{% if r.id == run.id %}{{ (r.finished_at or r.started_at) | local_time }}（目前顯示）{% else %}<a href="/runs/{{ r.id }}">{{ (r.finished_at or r.started_at) | local_time }}</a>{% endif %}</li>{% endfor %}
-</ul></section>
+{% endfor %}
+{% if others %}
+<details class="past"><summary>其他清單（{{ others | length }}）</summary><ul>
+{% for r in others %}<li><a href="/runs/{{ r.id }}">{{ (r.finished_at or r.started_at) | local_time }}</a> · {{ "每日" if r.daily else "每週" }} · {{ r.count }} 篇</li>{% endfor %}
+</ul></details>
 {% endif %}
 {% endif %}
 {% endblock %}

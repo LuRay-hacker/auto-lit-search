@@ -20,6 +20,8 @@ from autolit.web import feedback, iteration, zotero
 from autolit.web.ris import to_ris
 
 HERE = Path(__file__).parent
+# 首頁合併顯示幾天的每日推薦，包含今天。
+DAILY_WINDOW = 7
 LOOPBACK = ("127.0.0.1", "localhost")
 CSP = (
     "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -27,10 +29,14 @@ CSP = (
 )
 
 
+def _local(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+
+
 def _local_time(value: str | None) -> str:
     if not value:
         return ""
-    moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    moment = _local(value)
     return f"{moment.year} 年 {moment.month} 月 {moment.day} 日 {moment:%H:%M}"
 
 
@@ -80,6 +86,51 @@ def _ranked_label(params: str | None) -> str:
     if "expert" not in raters:
         return "符合偏好"
     return "符合你和專家的標記" if "user" in raters else "符合專家標記"
+
+
+def _finished_runs(db: Database) -> list[dict[str, Any]]:
+    """完成的推薦，由新到舊。每日清單可以是 0 篇，每週清單沒有論文就不列。"""
+    runs = []
+    for row in db.all(
+        "SELECT runs.*, v.params, "
+        "(SELECT count(*) FROM recommendations r WHERE r.run_id = runs.id) AS count "
+        "FROM runs LEFT JOIN ranker_versions v ON v.id = runs.ranker_version_id "
+        "WHERE kind = 'recommend' AND runs.status = 'done' ORDER BY runs.id DESC"
+    ):
+        daily = json.loads(row["stats"]).get("mode") == "daily"
+        if not daily and not row["count"]:
+            continue
+        finished = row["finished_at"] or row["started_at"]
+        runs.append(
+            {
+                **dict(row),
+                "daily": daily,
+                "date": _local(finished).date(),
+                # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
+                "label": _ranked_label(row["params"]),
+            }
+        )
+    return runs
+
+
+def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
+    cards = []
+    for row in db.all(
+        "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],)
+    ):
+        paper = get_paper(db, row["paper_id"])
+        cards.append(
+            {
+                "paper": paper,
+                "run": run,
+                "rec": row,
+                "evidence": _evidence(row["evidence"], paper),
+                "state": feedback.state(db, paper.id),
+                "expert": feedback.state(db, paper.id, "expert"),
+                "reading": _reading(db, run, row),
+            }
+        )
+    return cards
 
 
 def get_db(request: Request) -> Iterator[Database]:
@@ -139,43 +190,41 @@ def create_app(settings: Settings) -> FastAPI:
         return show_run(request, db, run_id)
 
     def show_run(request: Request, db: Database, run_id: int | None):
-        runs = db.all(
-            "SELECT * FROM runs WHERE status = 'done' AND id IN "
-            "(SELECT run_id FROM recommendations) ORDER BY id DESC"
-        )
+        runs = _finished_runs(db)
         run = next((r for r in runs if run_id in (None, r["id"])), None)
         if run_id is not None and run is None:
             raise HTTPException(404, "找不到這份推薦清單")
-        cards = []
-        for row in db.all(
-            "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position",
-            (run["id"] if run else None,),
-        ):
-            paper = get_paper(db, row["paper_id"])
-            cards.append(
-                {
-                    "paper": paper,
-                    "rec": row,
-                    "evidence": _evidence(row["evidence"], paper),
-                    "state": feedback.state(db, paper.id),
-                    "expert": feedback.state(db, paper.id, "expert"),
-                    "reading": _reading(db, run, row),
-                }
-            )
-        # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
-        version = db.one(
-            "SELECT params FROM ranker_versions WHERE id = ?",
-            (run["ranker_version_id"] if run else None,),
-        )
+        today = datetime.now().astimezone().date()
+        # 每日清單每次最多兩篇，首頁合併近 7 天；指定某一期時只顯示那一期。
+        merged = run_id is None and run is not None and run["daily"]
+        if merged:
+            shown = [r for r in runs if r["daily"] and (today - r["date"]).days < DAILY_WINDOW]
+            # 今天還沒有結果時也要說明，避免把昨天的推薦當成今天的。
+            days = sorted({today, *(r["date"] for r in shown)}, reverse=True)
+        else:
+            shown = [run] if run else []
+            days = [r["date"] for r in shown]
+        sections = [
+            {
+                "date": day,
+                "ran": any(r["date"] == day for r in shown),
+                "cards": [c for r in shown if r["date"] == day for c in _cards(db, r)],
+            }
+            for day in days
+        ]
+        cards = [card for section in sections for card in section["cards"]]
         latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         return page(
             request,
             "recommendations.html",
             nav="home",
             run=run,
-            runs=runs,
+            merged=merged,
+            daily_limit=request.app.state.settings.daily.recommend,
+            today=today,
+            sections=sections,
             cards=cards,
-            ranked_label=_ranked_label(version["params"] if version else None),
+            others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
             marked=sum(c["state"]["worth_reading"] is not None for c in cards),
             # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
