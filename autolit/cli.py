@@ -169,7 +169,7 @@ def compare_models() -> None:
     from autolit import iterate
 
     settings = load_settings()
-    with open_db(settings) as db:
+    with iterate.exclusive(settings), open_db(settings) as db:
         for name, value in iterate.compare_models(db, settings).items():
             typer.echo(f"{name}: {value}")
 

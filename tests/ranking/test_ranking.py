@@ -588,6 +588,42 @@ def test_repeatedly_unreachable_papers_are_given_up(db, settings, monkeypatch):
     assert tried.count(broken) == 3
 
 
+def test_unreachable_papers_are_replaced_the_same_day(db, settings, monkeypatch):
+    for i in range(12):
+        add(db, i)
+    monkeypatch.setattr(settings.daily, "min_quality", 0)
+    calls = []
+
+    def get(db, settings, paper_id):
+        calls.append(paper_id)
+        if len(calls) <= 2:
+            raise sources.SourceError("連線逾時")
+        return FULLTEXT.format(id=paper_id)
+
+    monkeypatch.setattr(sources, "get_fulltext", get)
+    run = ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=2, daily=True)
+    assert len(calls) == 4 and len(recs(db, run)) == 2
+
+
+def test_merging_into_a_recommended_paper_does_not_recommend_it_again(db, settings, monkeypatch):
+    ids = [add(db, i) for i in range(6)]
+    old = db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
+
+    def get(db, settings, paper_id):
+        # 併入這篇的另一筆紀錄，以前已經推薦過。
+        if paper_id == ids[0]:
+            db.execute(
+                "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+                "VALUES (?, ?, 1, 'ranked', '')",
+                (old, paper_id),
+            )
+        return FULLTEXT.format(id=paper_id)
+
+    monkeypatch.setattr(sources, "get_fulltext", get)
+    run = ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=6)
+    assert ids[0] not in [row["paper_id"] for row in recs(db, run)] and recs(db, run)
+
+
 def test_daily_recommends_nothing_when_quality_is_low(db, settings, monkeypatch, no_fulltext):
     for i in range(20):
         add(db, i)

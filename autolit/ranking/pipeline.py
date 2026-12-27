@@ -39,6 +39,8 @@ _NEIGHBORS = 8
 _UNFINISHED = "模型未完成評估"
 _UNREACHABLE = "全文來源暫時無法連線，之後再試"
 _MAX_TRIES = 3
+# 來源連不上時，最多改讀幾篇後面的論文。
+_SPARE = 4
 
 Results = dict[int, dict[str, Any]]
 # （階段, 論文, 分數, 淘汰原因）
@@ -204,17 +206,32 @@ def _deep_stage(
     # 以前讀過、或已知沒有全文的論文直接沿用結果，不佔這次的名額。
     known = _evaluated(run, "deep", list(ranking.candidates))
     tried = _tried_before(run)
-    queue = _reading_queue(run, ranking, {*known, *tried})
-    items, without, unreachable = _collect_fulltext(run, queue)
-    # 取全文時會補資料，可能把兩筆合併成一筆。被併掉的編號已不存在，不能再寫入紀錄。
+    queue, spare = _reading_queue(run, ranking, {*known, *tried})
+    items, without, unreachable = _collect_fulltext(run, queue, spare)
+    # 取全文時會補資料，可能把兩筆合併成一筆。被併掉的編號已不存在，不能再寫入紀錄；
+    # 保留的那筆則可能帶來以前的推薦或標記，要再排除一次。
     alive = {p.id for p in get_papers(run.db, [pid for _, pid, _, _ in rows])}
-    rows[:] = [row for row in rows if row[1] in alive]
+    allowed = set(candidate_pool(run.db, run.settings))
+    rows[:] = [
+        (stage, pid, score, reason or (None if pid in allowed else "已推薦過或已標記"))
+        for stage, pid, score, reason in rows
+        if pid in alive
+    ]
+    items = [item for item in items if item.paper.id in allowed]
+    without = [p for p in without if p.id in allowed]
     run.stats |= {"no_fulltext": len(without), "deep_read": len(items) + _read_so_far(run)}
-    kept = get_papers(run.db, [pid for pid in ranking.candidates if pid in known or pid in tried])
+    kept = get_papers(
+        run.db,
+        [pid for pid in ranking.candidates if pid in allowed and (pid in known or pid in tried)],
+    )
     without += [p for p in kept if p.id not in known]
     chosen = [item.paper for item in items] + [p for p in kept if p.id in known] + without
     if not chosen:
-        raise RankingError("候選論文都無法取得全文")
+        # 先記下連不上的論文，累計次數才算得到這次。
+        with run.db.tx():
+            missed = [("abstract", pid, None, _UNREACHABLE) for pid in unreachable]
+            _record(run.db, run.id, missed)
+        raise RankingError("候選論文都無法取得全文，稍後再執行會重試")
     reading = {p.id for p in chosen}
     for index, (stage, pid, score, reason) in enumerate(rows):
         if reason is None and pid not in reading:
@@ -274,23 +291,26 @@ def _read_so_far(run: _Run) -> int:
     )[0]
 
 
-def _reading_queue(run: _Run, ranking: _Ranking, skip: set[int]) -> list[int]:
-    """這次要新讀的論文。多數依排名，並保留名額給離主題較遠者。"""
+def _reading_queue(run: _Run, ranking: _Ranking, skip: set[int]) -> tuple[list[int], list[int]]:
+    """這次要新讀的論文，以及連不上來源時的替補。多數依排名，並保留名額給離主題較遠者。"""
     funnel, candidates = run.settings.funnel, ranking.candidates
     order = [pid for pid in ranking.merged(run.id) if pid not in skip]
     count = funnel.abstract_keep - _read_so_far(run)
     if count <= 0 or not order:
-        return []
+        return [], []
     explore = min(funnel.abstract_explore, count - 1)
     main = shortlist(candidates, order, funnel, count - explore, scale=2)
     middle = np.median([c.topic_similarity for c in candidates.values()])
     rest = [pid for pid in order if pid not in main]
     far = [pid for pid in rest if candidates[pid].topic_similarity <= middle][:explore]
     # 離主題較遠者不足時，依排名補滿。
-    return (main + far + [pid for pid in rest if pid not in far])[:count]
+    queue = main + far + [pid for pid in rest if pid not in far]
+    return queue[:count], queue[count : count + _SPARE]
 
 
-def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list[Paper], set[int]]:
+def _collect_fulltext(
+    run: _Run, queue: list[int], spare: list[int]
+) -> tuple[list[DeepItem], list[Paper], set[int]]:
     """依序取得全文，回傳可深讀的、沒有全文的，以及暫時連不上來源的論文。
 
     來源有連線間隔限制，不平行處理。
@@ -303,7 +323,9 @@ def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list
     if not queue:
         return items, without, unreachable
     corpus = _Corpus(run)
-    for pid in queue:
+    for pid in [*queue, *spare]:
+        if len(items) + len(without) == len(queue):
+            break
         if get_paper(run.db, pid) is None:  # 前面的論文補資料時，把這筆併掉了。
             continue
         try:
@@ -319,7 +341,7 @@ def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list
         else:
             without.append(paper)
     # 先收集的論文也可能在後面被併掉。
-    alive = {p.id for p in get_papers(run.db, queue)}
+    alive = {p.id for p in get_papers(run.db, [*queue, *spare])}
     items = [item for item in items if item.paper.id in alive]
     return items, [p for p in without if p.id in alive], unreachable & alive
 

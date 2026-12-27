@@ -96,7 +96,7 @@
 
 paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
-**去重順序**：DOI、去掉版本號的 arXiv ID、ACL ID、正規化標題加第一作者。標題只是相近時不自動合併。
+**去重順序**：DOI、去掉版本號的 arXiv ID、ACL ID、正規化標題加第一作者。標題只是相近時不自動合併。識別碼相同但標題不同、其他識別碼又矛盾時，視為來源標錯，不合併。
 
 **禮貌限制**：arXiv 每 3 秒 1 次、單一連線、同一查詢每天只送一次。其他來源遇到 429 要依 `Retry-After` 等待。
 
@@ -167,7 +167,8 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 **研究提案**每月 3 個，每個都包含：
 
 - 至少 3 篇支持論文和限制原文。
-- 專門尋找反證與既有解法的一輪檢索。
+- 兩輪反證檢索：第一輪用不同說法、任務名稱和語意相近度，第二輪依第一輪最強的反對理由再查。arXiv 查詢失敗會補查，仍失敗就標明範圍較小。
+- 讀過依據論文和最接近 3 篇的全文摘錄後改寫。假設由定義就能推出、無法從可得資料判斷、已有解法，或沒有任何一篇直接支持時，都不顯示。
 - 最接近的研究與差異。
 - 最小可行實驗、所需資源、可能失敗的原因。
 - 使用者決定：採用、保留或否決，並可寫理由。
@@ -248,9 +249,9 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 
 - `basis`：`feedback`（使用者標記為值得讀的論文）、`expert`（專家代評為值得讀的論文）或 `recommendations`（標記太少，改用推薦過的論文，介面要說明）。
 - `gap`、`hypothesis`、`counter_evidence`、`experiment`、`resources`、`risks`：文字。
-- `support`：`[{paper_id, title, quote, why}]`，至少 3 篇，引句已核對。
+- `support`：`[{paper_id, title, quote, why, level, fulltext}]`，至少 3 篇，引句已核對。`level` 是 `direct` 或 `indirect`，至少一篇 `direct`；`fulltext` 表示是否讀過全文摘錄。舊提案沒有這兩個欄位。
 - `status`：`partial`（已有部分解法）或 `not_found`（本次檢索範圍內未找到直接解法）。
-- `prior`：`[{title, url, difference}]`，`url` 可能是 `null`。
+- `prior`：`[{title, url, difference, fulltext}]`，`url` 可能是 `null`。
 - `search`：`{date, queries, found, scope}`。
 
 ### 各模組驗收

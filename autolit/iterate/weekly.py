@@ -94,9 +94,9 @@ def due(db: Database, settings: Settings, mode: Mode = "weekly") -> bool:
     last = db.one("SELECT max(started_at) FROM runs WHERE kind = 'weekly' AND status = 'done'")[0]
     if not last:
         return True
-    # 提早半天，避免每週的執行時間越拖越晚。
-    wait = timedelta(days=settings.sources.since_days) - timedelta(hours=12)
-    return datetime.now(UTC) - datetime.fromisoformat(last) >= wait
+    # 以日期計算，每週固定在同一天，不會隨執行時刻越來越早或越來越晚。
+    passed = datetime.now().astimezone().date() - datetime.fromisoformat(last).astimezone().date()
+    return passed.days >= settings.sources.since_days
 
 
 def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:

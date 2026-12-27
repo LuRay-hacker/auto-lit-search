@@ -70,6 +70,12 @@ def _same_paper(a: Paper, b: Paper) -> bool:
     return title_key(a.title) == title_key(b.title) or (authors[0] == authors[1] != "")
 
 
+def _without_ids_of(paper: Paper, others: list[Paper]) -> Paper:
+    """拿掉已屬於另一篇論文的識別碼。"""
+    taken = {n: None for n in _IDS for m in others if getattr(paper, n) == getattr(m, n)}
+    return paper.model_copy(update=taken)
+
+
 def _combine(old: Paper, new: Paper) -> Paper:
     """補上缺少的欄位；發表狀態只升不降，會議資訊跟著較可信的一方。"""
     merged = old.model_copy()
@@ -118,11 +124,21 @@ def upsert_paper(
             "SELECT paper_id FROM paper_sources WHERE source = ? AND external_id = ?",
             (source, external_id),
         )
+        # 識別碼相同，但標題不同、其他識別碼又互相矛盾，視為來源標錯，不當成同一篇。
+        wrong = [
+            m
+            for m in matches
+            if _conflicts(paper, m)
+            and title_key(paper.title) != title_key(m.title)
+            and not (known and m.id == known["paper_id"])
+        ]
+        matches = [m for m in matches if m not in wrong]
         if known and all(m.id != known["paper_id"] for m in matches):
             matches.append(get_paper(db, known["paper_id"]))
             matches.sort(key=lambda m: m.id)
 
         if not matches:
+            paper = _without_ids_of(paper, wrong)
             values = _values(paper)
             columns = ", ".join(values)
             marks = ", ".join(f":{name}" for name in values)
@@ -139,9 +155,7 @@ def upsert_paper(
             # 保留編號最小的一筆，既有的連結才不會變動。
             original, *duplicates = sorted([matches[0], *duplicates], key=lambda m: m.id)
             paper_id = original.id
-            # 識別碼已屬於另一篇論文時，視為來源標錯，不採用。
-            taken = {n: None for n in _IDS for m in others if getattr(paper, n) == getattr(m, n)}
-            paper = paper.model_copy(update=taken)
+            paper = _without_ids_of(paper, [*others, *wrong])
             merged = original
             for duplicate in duplicates:
                 merged = _combine(merged, duplicate)

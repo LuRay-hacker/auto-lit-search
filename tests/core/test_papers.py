@@ -164,3 +164,15 @@ def test_wrong_identifier_is_not_adopted_when_the_field_is_empty(db):
     b, _ = upsert_paper(db, other, source="arxiv", external_id="b")
     upsert_paper(db, conference(arxiv_id="2401.00002"), source="openalex", external_id="W2")
     assert get_paper(db, a).arxiv_id is None and get_paper(db, b)
+
+
+def test_new_paper_with_someone_elses_doi_is_kept(db):
+    a, _ = upsert_paper(db, preprint(doi="10.1/a"), source="arxiv", external_id="a")
+    new = Paper(title="Another Paper", authors=["B. Lee"], arxiv_id="2401.00002", doi="10.1/a")
+    b, outcome = upsert_paper(db, new, source="openalex", external_id="W2")
+    assert outcome == "inserted" and b != a
+    assert (get_paper(db, a).title, get_paper(db, b).doi) == (
+        "Self-RAG: Learning to Retrieve",
+        None,
+    )
+    assert upsert_paper(db, new, source="openalex", external_id="W2") == (b, "unchanged")

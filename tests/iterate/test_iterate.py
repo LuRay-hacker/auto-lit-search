@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ from autolit import iterate, llm, ranking, sources
 from autolit.core import FetchReport, LLMError, Paper, open_db, ranker_version, upsert_paper
 from autolit.core.llm import FakeProvider
 from autolit.iterate import learning, proposals, versions, weekly
-from autolit.sources import cloud
+from autolit.sources import SourceError, cloud
 
 ABSTRACT = "Our method fails when the retrieved passages contradict each other in long documents."
 
@@ -180,33 +181,123 @@ def directions(ids, bad_quote=False):
     return {"directions": [{"title": t, **base} for t in ("A", "B")]}
 
 
-def check(index, status, ref="0-1"):
-    return {
-        "index": index,
-        "status": status,
-        "prior": [{"ref": ref, "difference": "d"}, {"ref": "made-up", "difference": "d"}],
+def check(index, status):
+    found = {"closest": ["0-1", "made-up"], "objection": "c", "queries": ["second round"]}
+    return {"index": index, "status": status, **found}
+
+
+def verified(prompt, **override):
+    ids = [int(i) for i in re.findall(r'"id": (\d+)', prompt)]
+    base = {
+        "title": "改寫後",
+        "gap": "g2",
+        "hypothesis": "h2",
+        "true_by_definition": False,
+        "undecidable": False,
+        "status": "partial",
+        "support": [
+            {"id": i, "level": "indirect" if n else "direct", "why": "w2"}
+            for n, i in enumerate(ids)
+        ],
+        "prior": [{"ref": "0-1", "difference": "d"}, {"ref": "made-up", "difference": "d"}],
         "counter_evidence": "c",
         "experiment": "e",
         "resources": "r",
         "risks": "k",
     }
+    return base | override
 
 
-def test_proposals_drop_solved_and_invented_references(db, settings, monkeypatch):
+@pytest.fixture
+def research(db, monkeypatch):
+    """三篇有標記的論文，以及假的檢索、向量與全文。"""
     ids = add_papers(db, 3)
     for pid in ids:
         label(db, pid, 1)
+    state = {"ids": ids, "queries": [], "verify": {}, "prompts": []}
     hit = Paper(title="Existing work", arxiv_id="2401.00009", landing_url="https://arxiv.org/x")
-    monkeypatch.setattr(proposals, "_arxiv", lambda http, words: [hit])
-    checks = {"checks": [check(0, "not_found"), check(1, "solved")]}
-    model = FakeProvider(lambda p: directions(ids) if "hypothesis：" in p else checks)
-    created = iterate.propose_directions(db, settings, model)
-    assert len(created) == 1
+
+    def arxiv(http, words):
+        state["queries"].append(" ".join(words))
+        if state.get("offline"):
+            raise SourceError("連線逾時")
+        return [hit]
+
+    def reply(prompt):
+        if "hypothesis：可以被實驗推翻的一句假設。\n- support：至少" in prompt:
+            return directions(ids)
+        if "objection：" in prompt:
+            return {"checks": [check(0, "not_found"), check(1, "solved")]}
+        state["prompts"].append(prompt)
+        return verified(prompt, **state["verify"])
+
+    monkeypatch.setattr(proposals, "_arxiv", arxiv)
+    monkeypatch.setattr(proposals.embedding, "embed", lambda s, texts: np.ones((len(texts), 4)))
+    monkeypatch.setattr(proposals.embedding, "paper_vectors", lambda *a: {})
+    monkeypatch.setattr(sources.fulltext, "read", lambda http, s, urls: "FULL " * 200)
+    db.execute("DELETE FROM embeddings")
+    state["model"] = FakeProvider(reply)
+    return state
+
+
+def test_proposals_are_rewritten_after_reading_and_checked_twice(db, settings, research):
+    created = iterate.propose_directions(db, settings, research["model"])
+    assert len(created) == 1  # 已有解法的方向不再花額度讀全文。
+    assert len(research["prompts"]) == 1 and '"excerpt"' in research["prompts"][0]
     row = db.one("SELECT * FROM proposals")
     body = json.loads(row["body"])
     assert row["status"] == "pending" and body["basis"] == "feedback"
+    assert (row["title"], body["hypothesis"]) == ("改寫後", "h2")
     assert [p["title"] for p in body["prior"]] == ["Existing work"]
+    assert (
+        body["prior"][0]["fulltext"] and [s["level"] for s in body["support"]].count("direct") == 1
+    )
     assert body["search"]["scope"] == "本機資料庫與 arXiv"
+    assert "second round" in research["queries"] and "second round" in body["search"]["queries"]
+
+
+@pytest.mark.parametrize(
+    "flaw",
+    [
+        {"true_by_definition": True},
+        {"undecidable": True},
+        {"status": "solved"},
+        {"support": []},
+    ],
+)
+def test_unsound_proposals_are_not_shown(db, settings, research, flaw):
+    research["verify"] = flaw
+    with pytest.raises(LLMError, match="無法成立"):
+        iterate.propose_directions(db, settings, research["model"])
+    assert db.one("SELECT count(*) FROM proposals")[0] == 0
+
+
+def test_indirect_support_alone_is_not_enough(db, settings, research):
+    weak = [{"id": i, "level": "indirect", "why": "w"} for i in research["ids"]]
+    research["verify"] = {"support": weak}
+    with pytest.raises(LLMError, match="無法成立"):
+        iterate.propose_directions(db, settings, research["model"])
+
+
+def test_failed_searches_are_retried_and_disclosed(db, settings, research):
+    research["offline"] = True
+    iterate.propose_directions(db, settings, research["model"])
+    assert research["queries"].count("passage conflict") == 3  # 兩個方向各一次，加上補查。
+    body = json.loads(db.one("SELECT body FROM proposals")[0])
+    assert "只有本機資料庫" in body["search"]["scope"]
+
+
+def test_outline_covers_every_section():
+    text = "Intro text. " * 900
+    for title in ("3 Method", "5 Analysis", "5.3 Effect of History", "6 Limitations"):
+        text += f"\n{title}\nSTART {title} " + "word " * 1500
+    text += "\nA Prompts\n" + "prompt " * 1500
+    short = proposals.outline(text)
+    assert len(short) < 13_000
+    assert all(
+        f"START {t}" in short for t in ("3 Method", "5.3 Effect of History", "6 Limitations")
+    )
+    assert short.count("prompt ") < short.count("word ") / 5
 
 
 def test_proposals_without_real_quotes_are_rejected(db, settings):
@@ -274,6 +365,17 @@ def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
         assert iterate.due(db, settings, "weekly")
         db.execute("UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')")
         assert iterate.due(db, settings, "daily")
+        # 每週模式滿七個日期才到期，不會因為多次檢查而提早。
+        db.execute("INSERT INTO runs (kind, status) VALUES ('weekly', 'done')")
+        for days, expected in ((6, False), (7, True)):
+            ago = f"-{days} days"
+            db.execute(
+                "UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) "
+                "WHERE kind = 'weekly'",
+                (ago,),
+            )
+            assert iterate.due(db, settings, "weekly") is expected
+        db.execute("DELETE FROM runs WHERE kind = 'weekly'")
     flow["cloud_errors"] = {"arxiv": "雲端還沒有這個來源的結果"}
     iterate.run_weekly(settings, "daily")
     # 隔天只補抓雲端缺少的 arXiv，失敗過的研究提案也不會天天重試。

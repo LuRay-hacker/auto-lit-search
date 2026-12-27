@@ -1,13 +1,45 @@
 # auto-lit-search
 
-在自己電腦上執行的 AI 論文搜索與推薦系統，開發中。
+在自己電腦上執行的 AI 論文搜索與推薦系統：每天找論文、讀全文、附理由推薦，並依你的標記改進。
 
 - [系統規劃與進度](PLAN.md)
 - [專案規範](CLAUDE.md)
 
-## 使用
+## 安裝
 
-雙擊 `start.cmd` 開啟網頁。也可以使用指令：
+需要 Windows 11、Python 3.12、[uv](https://docs.astral.sh/uv/)、Node.js 和 [Ollama](https://ollama.com/)。
+
+1. 在專案資料夾安裝程式與本地向量模型：
+
+   ```powershell
+   uv sync
+   npm install --prefix data/tools @openai/codex@0.180.0
+   ollama pull qwen3-embedding:0.6b
+   uv run autolit init
+   ```
+
+2. 登入 Codex，選擇用 ChatGPT 帳號登入。不要使用 API 金鑰，系統會拒絕按量計費的登入方式：
+
+   ```powershell
+   & (Get-ChildItem data/tools -Recurse -Filter codex.exe | Select-Object -First 1).FullName login
+   ```
+
+3. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。這是複查用的，不安裝也能推薦，但要在 `data/config.local.yaml` 把 `llm.reviewer` 設為 `null`。
+4. 確認兩個模型都已登入、還有額度：
+
+   ```powershell
+   uv run autolit doctor
+   ```
+
+## 第一次使用
+
+1. 執行 `uv run autolit weekly`，抓取論文並產生第一份推薦，約 15 分鐘。
+2. 雙擊 `start.cmd` 開啟網頁，標記「值得讀」或「不值得讀」。
+3. 執行 `uv run autolit schedule on --mode daily`，之後每天自動推薦。
+
+關閉 `start.cmd` 開啟的視窗，網頁就會停止，不影響自動推薦。
+
+## 指令
 
 | 指令 | 用途 |
 |---|---|
@@ -15,24 +47,27 @@
 | `uv run autolit daily` | 立即執行一次每日流程：少量分析，最多推薦 2 篇 |
 | `uv run autolit weekly` | 立即執行一次每週流程：完整分析，推薦 10 篇 |
 | `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週，`--at 21:00` 改時間 |
+| `uv run autolit schedule status` | 查看自動執行的模式與下次時間 |
 | `uv run autolit schedule off` | 關閉自動執行 |
 | `uv run autolit evaluate` | 用標記回測推薦準度 |
 | `uv run autolit propose` | 產生研究方向提案 |
+| `uv run autolit restore 1` | 切回指定的排序版本，編號在「推薦成效」頁 |
 | `uv run autolit doctor` | 檢查模型工具與剩餘額度 |
 
 個人設定寫在 `data/config.local.yaml`，格式與 `config/default.yaml` 相同，只需寫要改的項目。`data/` 不會上傳。
 
-## 安裝
+## 額度與費用
 
-需要 Python 3.12、[uv](https://docs.astral.sh/uv/)、Node.js 和 Ollama。
+每週流程約需 10 到 15 分鐘，實測最多會用掉 ChatGPT 約六成的 5 小時額度和一成的每週額度，建議避開你正要大量使用 ChatGPT 的時段。想減少用量，可調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
 
-```powershell
-uv sync
-npm install --prefix data/tools @openai/codex@0.180.0
-uv run autolit init
-uv run autolit doctor
-```
+額度剩 10% 以下，或無法確認額度時會自動停止，不會動用付費點數，下次執行會從中斷處繼續。自動執行時，當天每 3 小時會再檢查一次，還沒完成就接著做。
 
-每週流程約需 10 到 15 分鐘，實測最多會用掉 ChatGPT 約六成的 5 小時額度和一成的每週額度，建議避開你正要大量使用 ChatGPT 的時段。額度剩 10% 以下，或無法確認額度時會自動停止，不會動用付費點數，下次執行會從中斷處繼續。想減少用量，可在 `data/config.local.yaml` 調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
+## 備份與還原
 
-`doctor` 會檢查模型工具與剩餘額度。Codex 和 Antigravity 都使用你自己的訂閱帳號登入，不需要 API 金鑰。
+標記、偏好和推薦紀錄都只在 `data/`，沒有其他備份。
+
+1. 執行 `uv run autolit schedule off`，並關閉網頁視窗。
+2. 複製整個 `data/` 資料夾到其他地方。不要只複製資料庫檔。
+3. 再開啟自動執行。
+
+還原時同樣先關閉兩者，再把整個 `data/` 換回備份的版本。換電腦時，先完成安裝步驟，再放入備份的 `data/`。
