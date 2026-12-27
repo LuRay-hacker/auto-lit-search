@@ -388,6 +388,12 @@ def _apply_review(
         # 已完成的部分有存檔，下次不必重做。
         run.stats |= {"reviewed": 0, "review_error": str(exc)[:200]}
         return results
+    if len(opinions) < len(papers):
+        run.stats |= {
+            "reviewed": 0,
+            "review_error": f"複查只回傳 {len(opinions)}/{len(papers)} 篇，這次不採用",
+        }
+        return results
     run.stats["reviewed"] = len(opinions)
     return _averaged(results, opinions)
 

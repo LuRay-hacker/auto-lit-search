@@ -482,6 +482,23 @@ def test_deep_continues_when_review_fails(db, settings, monkeypatch, no_fulltext
     assert stats["reviewed"] == 0 and "額度" in stats["review_error"]
 
 
+def test_incomplete_review_is_not_applied(db, settings, monkeypatch, no_fulltext):
+    for i in range(30):
+        add(db, i)
+
+    def half(prompt):
+        reply = second_opinion(prompt)
+        return {"papers": reply["papers"][::2]}
+
+    reviewer = FakeProvider(half)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
+    run_id = ranking.recommend(db, settings, FakeProvider(read), depth="deep")
+    assert len(recs(db, run_id)) == 10
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    assert stats["reviewed"] == 0 and "6/12" in stats["review_error"]
+
+
 def test_deep_resumes_after_quota(db, settings, monkeypatch, no_fulltext):
     for i in range(30):
         add(db, i)
