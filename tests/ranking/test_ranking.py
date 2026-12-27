@@ -768,3 +768,17 @@ def test_daily_reads_less_when_quota_is_low(
     run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
     assert sum('"fulltext"' in p for p in llm.prompts) == expected
     assert {r["paper_id"] for r in recs(db, run)} == set(new)
+
+
+def test_older_waiting_papers_are_read_by_relevance(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "evaluate", 3)
+    off = [preprint(db, i, days=10, off_topic=True) for i in range(3)]
+    related = [preprint(db, i, days=12) for i in range(3, 6)]
+    just_out = preprint(db, 6)
+    llm = FakeProvider(same_score)
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    asked = {p["id"] for x in llm.prompts if '"fulltext"' not in x for p in papers_in(x)}
+    assert just_out in asked and asked.isdisjoint(off) and len(asked & set(related)) == 2
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])
+    assert stats["new_waiting"] == 4

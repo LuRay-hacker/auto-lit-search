@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import random
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -53,6 +53,8 @@ _SPARE = 4
 
 # 每日模式每天最多補評估幾篇較早發表的論文。
 _BACKLOG_EVALUATE = 8
+# 幾天內發布的論文算剛發布，涵蓋週末與審核延遲。
+_JUST_OUT = 4
 # 實測每篇全文約用掉的額度，取較高的估計。
 _DEEP_COST = {"5 小時": 0.03, "每週": 0.005}
 # 每日模式至少留這麼多額度給使用者自己用。
@@ -153,7 +155,7 @@ def _daily_settings(settings: Settings, run_id: int) -> Settings:
             "prefilter": daily.evaluate,
             "abstract_keep": daily.deep,
             "abstract_explore": 0,
-            "deep_keep": daily.backlog_quiet * 2,
+            "deep_keep": daily.backlog_quiet + 1,
             "explore": int(random.Random(run_id).random() < daily.backlog / 5),
         }
     )
@@ -239,9 +241,8 @@ def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
     db, settings = run.db, run.settings
     # 新舊版本各自初篩，只評估一次聯集。
-    run.pools = {
-        name: _prefilter(run, version.params, name) for name, version in run.versions.items()
-    }
+    for name, version in run.versions.items():
+        run.pools[name] = _prefilter(run, version.params, name)
     papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
     results = evaluate_abstracts(db, settings, llm, papers)
     run.vectors = paper_vectors(db, settings, [p.id for p in papers])
@@ -641,8 +642,16 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
 
 
 def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
-    """新論文由新到舊都評估，超過一天的上限才留到隔天；有剩的名額評估較早發表的。"""
+    """新論文優先評估，超過一天的上限才留到隔天；有剩的名額評估較早發表的。"""
     limit = run.settings.funnel.prefilter
+    if "active" not in run.pools:
+        # 近幾天發布的由新到舊；更早、還在等待的依初篩分數，過期前先看最相關的。
+        rank = {r.paper_id: index for index, r in enumerate(todo)}
+        since = datetime.now(UTC).date() - timedelta(days=_JUST_OUT)
+        dates = {p.id: p.published_at or date.min for p in get_papers(run.db, run.new)}
+        latest = [pid for pid in run.new if dates[pid] >= since]
+        waiting = [pid for pid in run.new if dates[pid] < since]
+        run.new = latest + sorted(waiting, key=lambda pid: rank.get(pid, len(rank)))
     unread = {r.paper_id for r in todo}
     new = [pid for pid in run.new if pid in unread]
     run.stats["new_waiting"] = len(new[limit:])

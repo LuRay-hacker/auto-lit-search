@@ -48,7 +48,7 @@ def test_checks_that_are_not_due_leave_no_log(tmp_path, monkeypatch):
 
     monkeypatch.setenv("AUTOLIT_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(sys, "argv", ["autolit", "daily", "--if-due"])
-    monkeypatch.setattr(iterate, "online", lambda: False)
+    monkeypatch.setattr(iterate, "ready", lambda settings: False)
     monkeypatch.setattr(iterate, "run_weekly", lambda *a: pytest.fail("沒有網路時不該執行"))
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)

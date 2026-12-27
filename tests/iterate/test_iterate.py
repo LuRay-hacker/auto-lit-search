@@ -460,6 +460,18 @@ def test_daily_day_starts_at_five_and_failures_wait_an_hour(db, settings):
     assert iterate.due(db, settings, "daily", now=at(29, 9))
 
 
+def test_waits_for_network_and_ollama_after_boot(settings, monkeypatch):
+    up = {"github.com": 3, "127.0.0.1": 5}  # 第幾次檢查後才連得上
+    waited = []
+    monkeypatch.setattr(weekly, "_reachable", lambda host, port: len(waited) >= up.get(host, 5))
+    assert iterate.ready(settings, sleep=waited.append) and len(waited) == 5
+    # 一直沒有網路就等下次；只有 Ollama 沒開則照常執行，留下看得到的錯誤。
+    monkeypatch.setattr(weekly, "_reachable", lambda host, port: False)
+    assert not iterate.ready(settings, sleep=waited.append)
+    monkeypatch.setattr(weekly, "_reachable", lambda host, port: port == 443)
+    assert iterate.ready(settings, sleep=waited.append)
+
+
 def test_interruption_after_saving_does_not_make_a_second_list(settings, flow):
     flow["fail"] = False
     first = iterate.run_weekly(settings)

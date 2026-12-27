@@ -53,7 +53,7 @@
 
 1. 執行 `uv run autolit weekly`，抓取論文並產生第一份推薦，約 15 到 20 分鐘。
 2. 雙擊 `start.cmd` 開啟網頁，標記「值得讀」或「不值得讀」。
-3. 執行 `uv run autolit schedule on --mode daily`，之後每天自動推薦。
+3. 執行 `uv run autolit schedule on --mode daily`，之後每天開機登入就會自動分析並推薦，不必固定時間。
 
 關閉 `start.cmd` 開啟的視窗，網頁就會停止，不影響自動推薦。
 
@@ -62,10 +62,10 @@
 | 指令 | 用途 |
 |---|---|
 | `uv run autolit serve --open` | 開啟網頁 |
-| `uv run autolit daily` | 立即執行一次每日流程：少量分析，最多推薦 2 篇 |
+| `uv run autolit daily` | 立即執行一次每日流程：看過新論文的摘要，推薦所有達到門檻的，最多 15 篇 |
 | `uv run autolit weekly` | 立即執行一次每週流程：完整分析，推薦 10 篇 |
-| `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週，`--at 21:00` 改時間 |
-| `uv run autolit schedule status` | 查看自動執行的模式與下次時間 |
+| `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週 |
+| `uv run autolit schedule status` | 查看自動執行的模式與下次檢查時間 |
 | `uv run autolit schedule off` | 關閉自動執行 |
 | `uv run autolit evaluate` | 用標記回測推薦準度 |
 | `uv run autolit propose` | 產生研究方向提案 |
@@ -80,12 +80,14 @@ ChatGPT Plus 實測（2026-12-28）：
 
 | 流程 | 時間 | 5 小時額度 | 每週額度 |
 |---|---|---|---|
-| 每日 | 約 2.5 分鐘 | 約 5% | 每次不到 1% |
+| 每日 | 約 5 分鐘 | 約 13% | 約 2% |
 | 每週（含研究方向） | 約 17 分鐘 | 約 46% | 約 7% |
 
-每週流程用量較大，建議避開你正要大量使用 ChatGPT 的時段。想減少用量，可調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
+每週流程用量較大，建議避開你正要大量使用 ChatGPT 的時段。想減少用量，可調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）；每日流程則調低 `daily.deep`（預設 5）或 `daily.evaluate`（預設 30）。
 
-額度剩 10% 以下，或無法確認額度時會自動停止，不會動用付費點數，下次執行會從中斷處繼續。自動執行時，當天每 3 小時會再檢查一次，還沒完成就接著做。
+額度剩 10% 以下，或無法確認額度時會自動停止，不會動用付費點數，下次執行會從中斷處繼續。自動執行時，失敗後隔一小時會再試，從中斷處接著做。
+
+每日流程一天執行一次，一天從清晨 5 點算起。電腦開著時約 5 點開始；當時關機或睡眠，就在開機登入或喚醒後 15 分鐘內開始。
 
 ## 備份與還原
 

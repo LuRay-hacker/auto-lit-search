@@ -119,7 +119,7 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     if if_due:
         with open_db(settings) as db:
             # 排程一天會檢查很多次，不執行時不留紀錄。
-            if not iterate.due(db, settings, mode) or not iterate.online():
+            if not iterate.due(db, settings, mode) or not iterate.ready(settings):
                 return
         typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {MODES[mode]}流程開始")
     try:

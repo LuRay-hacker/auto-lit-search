@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from autolit.core import Database, Settings, open_db
 from autolit.core.day import day_of, day_start
@@ -21,6 +23,7 @@ _PROPOSAL_RETRY = timedelta(days=6, hours=12)
 _FULL_FETCH = timedelta(days=6, hours=12)
 # 失敗後隔多久才讓排程再試，避免一直重複連線。
 _RETRY = timedelta(hours=1)
+_READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
 
@@ -108,10 +111,23 @@ def due(
     return passed.days >= (1 if mode == "daily" else settings.sources.since_days)
 
 
-def online() -> bool:
-    """剛開機或喚醒時，網路可能還沒連上。"""
+def ready(settings: Settings, *, sleep: Callable[[float], None] = time.sleep) -> bool:
+    """剛開機或喚醒時，等網路與 Ollama 就緒，最多等五分鐘。
+
+    沒有網路就等下次檢查。只有 Ollama 沒開時照常執行，讓錯誤顯示在網頁上，使用者才知道要處理。
+    """
+    ollama = urlsplit(settings.embedding.base_url)
+    for _ in range(_READY_TRIES):
+        online = _reachable("github.com", 443)
+        if online and _reachable(ollama.hostname or "127.0.0.1", ollama.port or 80):
+            return True
+        sleep(_READY_SECONDS)
+    return online
+
+
+def _reachable(host: str, port: int) -> bool:
     try:
-        socket.create_connection(("github.com", 443), timeout=10).close()
+        socket.create_connection((host, port), timeout=5).close()
     except OSError:
         return False
     return True
