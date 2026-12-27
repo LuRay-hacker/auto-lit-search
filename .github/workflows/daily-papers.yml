@@ -1,0 +1,97 @@
+# 每天抓取公開的論文書目資料，放到 GitHub Release「cloud-data」，供電腦開機後取回。
+# 不使用任何金鑰、帳號或個人偏好。檔案格式見 autolit/sources/cloud.py。
+name: 每日抓論文
+
+on:
+  schedule:
+    # 台灣時間 13:37；後兩次是備援，當天已成功就直接結束。
+    - cron: "37 5,9,13 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/daily-papers.yml
+      - autolit/sources/**
+      - autolit/core/**
+      - config/default.yaml
+      - uv.lock
+  pull_request:
+    paths: *paths
+
+permissions: {}
+
+env:
+  PYTHONUTF8: "1"
+  UV_VERSION: "0.11.32"
+
+jobs:
+  check:
+    name: 測試與試抓（不發布）
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx install "uv==$UV_VERSION"
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest tests/sources tests/core
+      - run: |
+          mkdir out
+          uv run --no-sync python -m autolit.sources.cloud out
+
+  publish:
+    name: 抓取並發布
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    concurrency:
+      group: cloud-data
+      cancel-in-progress: false
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: cloud-data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pipx install "uv==$UV_VERSION"
+      - run: uv sync --locked --no-dev
+
+      - name: 取回上次的紀錄
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out
+          if ! gh release view "$TAG" > /dev/null; then
+            gh release create "$TAG" --target main --prerelease --title "雲端每日論文資料" \
+              --notes "由 GitHub Actions 自動更新的 arXiv 與 OpenAlex 書目資料，供本機程式取回。"
+          fi
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qx manifest.json <<< "$assets"; then
+            gh release download "$TAG" --pattern manifest.json --dir out
+          fi
+
+      - name: 抓取論文
+        run: uv run --no-sync python -m autolit.sources.cloud out
+
+      - name: 發布並清除過期檔案
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(out/papers-*.jsonl)
+          if [ ${#files[@]} -eq 0 ]; then exit 0; fi
+          # 先傳資料再傳 manifest，中途失敗時舊的 manifest 仍然正確。
+          gh release upload "$TAG" "${files[@]}"
+          gh release upload "$TAG" out/manifest.json --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name' | grep '^papers-' \
+            | while read -r name; do
+                jq -e --arg n "$name" 'any(.files[]; .name == $n)' out/manifest.json > /dev/null \
+                  || gh release delete-asset "$TAG" "$name" --yes
+              done

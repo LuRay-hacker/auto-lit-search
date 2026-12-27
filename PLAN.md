@@ -100,6 +100,16 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 **禮貌限制**：arXiv 每 3 秒 1 次、單一連線、同一查詢每天只送一次。其他來源遇到 429 要依 `Retry-After` 等待。
 
+**雲端每日抓取**
+
+`.github/workflows/daily-papers.yml` 每天在 GitHub Actions 重用 `sources.fetch`，把結果放到公開的 Release `cloud-data`；電腦端用 `autolit.sources.cloud.fetch_cloud(db, settings) -> FetchReport` 取回。格式寫在 `autolit/sources/cloud.py`。
+
+- 只公開 arXiv（每天）和 OpenAlex（每 7 天）的書目資料，只用 `config/default.yaml` 的主題詞。沒有授權標示的名單、標記、偏好和提案一律不放。
+- 雲端不呼叫模型，也不放 ChatGPT 登入或任何金鑰。
+- 每次重看前 7 天，漏跑時從上次成功的日期補起。檔案保留 60 天。
+- `fetch_cloud` 的 `errors` 有 `arxiv` 時，代表雲端缺日期或超過 2 天沒更新，改由電腦直接抓 arXiv。
+- 公開專案 60 天沒有活動時，GitHub 會停用排程。官方沒有說明更新 Release 算不算活動，因此不假設會自動延續；停用後到 Actions 頁面按「Enable workflow」即可恢復，期間由電腦直接抓取。
+
 ## 4. 篩選漏斗
 
 推薦機制調研以每週 1,000 篇估算，但來源實測每週新論文約 126 篇。因此候選池改為「本週新論文加上尚未推薦的頂會論文」，並縮小每層數量：
