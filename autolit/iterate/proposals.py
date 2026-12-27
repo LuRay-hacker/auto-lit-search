@@ -14,6 +14,7 @@ from autolit.core import (
     LLMError,
     LLMProvider,
     Paper,
+    QuotaExhausted,
     Settings,
     complete_and_log,
     get_papers,
@@ -185,6 +186,7 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
             search.run(draft["queries"][:5])
         checks = _check(db, llm, drafts, searches)
         ids: list[int] = []
+        error: LLMError | None = None
         # 已有解法的不必再花額度讀全文。沒有找到解法的先處理。
         order = [i for i in checks if i < len(drafts) and checks[i]["status"] != "solved"]
         for index in sorted(order, key=lambda i: checks[i]["status"] != "not_found"):
@@ -194,7 +196,13 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
             # 用第一輪的反對理由再查一輪，並補查先前失敗的。
             search.run(checks[index]["queries"][:4])
             search.retry()
-            body = _verify(db, settings, http, llm, drafts[index], checks[index], search, by_id)
+            try:
+                body = _verify(db, settings, http, llm, drafts[index], checks[index], search, by_id)
+            except QuotaExhausted:
+                raise
+            except LLMError as exc:  # 只放棄這個方向，其他方向照常查核。
+                error = exc
+                continue
             if body is None:
                 continue
             title = body.pop("title")
@@ -206,7 +214,7 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
                 ).lastrowid
             )
     if not ids:
-        raise LLMError("提出的方向都已有解法或無法成立，這次不產生提案")
+        raise error or LLMError("提出的方向都已有解法或無法成立，這次不產生提案")
     return ids
 
 

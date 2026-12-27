@@ -9,7 +9,17 @@
 
 需要 Windows 11、Python 3.12、[uv](https://docs.astral.sh/uv/)、Node.js 和 [Ollama](https://ollama.com/)。
 
-1. 在專案資料夾安裝程式與本地向量模型：
+1. 下載專案，在該資料夾開啟 PowerShell，後面的指令都在這裡執行。沒有 Git 時，也可以在 GitHub 頁面按「Code」再按「Download ZIP」：
+
+   ```powershell
+   git clone https://github.com/LuRay-hacker/auto-lit-search.git
+   ```
+
+   ```powershell
+   cd auto-lit-search
+   ```
+
+2. 安裝程式與本地向量模型：
 
    ```powershell
    uv sync
@@ -18,20 +28,28 @@
    uv run autolit init
    ```
 
-2. 登入 Codex，選擇用 ChatGPT 帳號登入。不要使用 API 金鑰，系統會拒絕按量計費的登入方式：
+3. 登入 Codex，選擇用 ChatGPT 帳號登入。不要使用 API 金鑰，系統會拒絕按量計費的登入方式：
 
    ```powershell
    & (Get-ChildItem data/tools -Recurse -Filter codex.exe | Select-Object -First 1).FullName login
    ```
 
-3. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。這是複查用的，不安裝也能推薦，但要在 `data/config.local.yaml` 把 `llm.reviewer` 設為 `null`。
-4. 確認兩個模型都已登入、還有額度：
+4. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。這是複查用的，不安裝也能推薦，但要在 `data/config.local.yaml` 寫入：
+
+   ```yaml
+   llm:
+     reviewer: null
+   ```
+
+5. 確認兩個模型都已登入、還有額度：
 
    ```powershell
    uv run autolit doctor
    ```
 
 ## 第一次使用
+
+產生推薦時 Ollama 要保持開啟，自動執行時也一樣。
 
 1. 執行 `uv run autolit weekly`，抓取論文並產生第一份推薦，約 15 分鐘。
 2. 雙擊 `start.cmd` 開啟網頁，標記「值得讀」或「不值得讀」。

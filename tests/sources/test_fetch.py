@@ -263,3 +263,32 @@ def test_http_errors_hide_secrets(tmp_path, web):
         with pytest.raises(NotFound):
             http.get("https://missing.org/a")
     assert not any(b"s3cret" in p.read_bytes() for p in tmp_path.iterdir())
+
+
+def test_unreachable_host_is_paused_instead_of_retried_for_hours(tmp_path, monkeypatch):
+    from autolit.sources import http as module
+
+    sent, online = [], []
+
+    def reply(request):
+        sent.append(request.url.host)
+        return httpx.Response(200 if online else 429, content=b"ok")
+
+    def ask(path):
+        # 每次都新開連線，像逐篇取全文時一樣。
+        with Http(tmp_path, transport=httpx.MockTransport(reply), sleep=lambda _: None) as client:
+            return client.get(f"https://a.test/{path}")
+
+    for i in range(10):
+        with pytest.raises(SourceError):
+            ask(i)
+    assert len(sent) == 2 * module._MAX_TRIES
+    # 暫停結束後只試一次；成功就恢復正常。
+    later = module.time.monotonic() + module._PAUSE_SECONDS + 1
+    monkeypatch.setattr(module.time, "monotonic", lambda: later)
+    with pytest.raises(SourceError):
+        ask("x")
+    assert len(sent) == 2 * module._MAX_TRIES + 1
+    module._failures["a.test"] = (3, 0.0)
+    online.append(True)
+    assert ask("y") == b"ok" and "a.test" not in module._failures

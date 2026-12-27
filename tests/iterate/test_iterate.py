@@ -7,7 +7,15 @@ import numpy as np
 import pytest
 
 from autolit import iterate, llm, ranking, sources
-from autolit.core import FetchReport, LLMError, Paper, open_db, ranker_version, upsert_paper
+from autolit.core import (
+    FetchReport,
+    LLMError,
+    LLMResult,
+    Paper,
+    open_db,
+    ranker_version,
+    upsert_paper,
+)
 from autolit.core.llm import FakeProvider
 from autolit.iterate import learning, proposals, versions, weekly
 from autolit.sources import SourceError, cloud
@@ -277,6 +285,23 @@ def test_indirect_support_alone_is_not_enough(db, settings, research):
     research["verify"] = {"support": weak}
     with pytest.raises(LLMError, match="無法成立"):
         iterate.propose_directions(db, settings, research["model"])
+
+
+def test_one_failed_check_does_not_stop_the_others(db, settings, research, monkeypatch):
+    both = {"checks": [check(0, "not_found"), check(1, "partial")]}
+    real, calls = proposals.complete_and_log, []
+
+    def call(db, llm, prompt, schema, *, purpose):
+        if purpose == "propose_check":
+            return LLMResult(data=both, provider="x", model="x", seconds=0)
+        if purpose == "propose_verify":
+            calls.append(purpose)
+            if len(calls) == 1:
+                raise LLMError("模型逾時")
+        return real(db, llm, prompt, schema, purpose=purpose)
+
+    monkeypatch.setattr(proposals, "complete_and_log", call)
+    assert len(iterate.propose_directions(db, settings, research["model"])) == 1
 
 
 def test_failed_searches_are_retried_and_disclosed(db, settings, research):

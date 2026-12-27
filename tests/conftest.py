@@ -15,3 +15,10 @@ def settings(tmp_path):
 def db(settings):
     with open_db(settings) as database:
         yield database
+
+
+@pytest.fixture(autouse=True)
+def _forget_failed_hosts():
+    from autolit.sources import http
+
+    http._failures.clear()

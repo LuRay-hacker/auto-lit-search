@@ -26,6 +26,11 @@ _INTERVALS = {
     "api.openalex.org": 1.1,
 }
 _DEFAULT_INTERVAL = 0.2
+# 同一網站連續幾次重試到底仍失敗，就暫停一段時間不再連線，避免整個流程卡住數小時。
+_MAX_FAILURES = 2
+_PAUSE_SECONDS = 1800.0
+# 網站 → （連續失敗次數, 最近失敗時間）。所有連線共用，因為每篇全文會各開一個 Http。
+_failures: dict[str, tuple[int, float]] = {}
 
 
 class SourceError(RuntimeError):
@@ -108,8 +113,13 @@ class Http:
 
     def _send(self, url: str, params: dict[str, str], headers: dict[str, str]) -> httpx.Response:
         host = urlsplit(url).netloc
+        failures, failed_at = _failures.get(host, (0, 0.0))
+        if failures >= _MAX_FAILURES and time.monotonic() - failed_at < _PAUSE_SECONDS:
+            raise SourceError(f"{host} 連續連線失敗，暫停連線")
         problem = ""
-        for attempt in range(_MAX_TRIES):
+        # 暫停結束後先試一次，還是不行就繼續暫停。
+        tries = 1 if failures >= _MAX_FAILURES else _MAX_TRIES
+        for attempt in range(tries):
             gap = _INTERVALS.get(host, _DEFAULT_INTERVAL)
             wait = self._last.get(host, -gap) + gap - time.monotonic()
             if wait > 0:
@@ -122,6 +132,8 @@ class Http:
                 problem = type(exc).__name__
             else:
                 status = response.status_code
+                if status != 429 and status < 500 and status != 403:
+                    _failures.pop(host, None)
                 if status in (200, 304):
                     return response
                 if status in (404, 410):
@@ -130,16 +142,19 @@ class Http:
                 if status in (401, 402, 403, 451) and not host.endswith("arxiv.org"):
                     raise Denied(f"{host} 拒絕存取（{status}）")
                 problem = f"HTTP {status}"
-                if status != 429 and status < 500:
+                if status == 403:
                     break
+                if status != 429 and status < 500:
+                    raise SourceError(f"{host} 連線失敗：{problem}")
                 delay = _retry_after(response) or delay
                 if delay > _MAX_WAIT:
                     problem += f"，需等待 {delay:.0f} 秒"
                     break
             finally:
                 self._last[host] = time.monotonic()
-            if attempt < _MAX_TRIES - 1:
+            if attempt < tries - 1:
                 self._sleep(delay)
+        _failures[host] = (failures + 1, time.monotonic())
         raise SourceError(f"{host} 連線失敗：{problem}")
 
 
