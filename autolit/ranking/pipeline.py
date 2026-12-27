@@ -141,18 +141,22 @@ def _deep_stage(
     rows: list[Row],
 ) -> tuple[_Ranking, Results, list[Row]]:
     funnel = run.settings.funnel
-    items, unavailable = _collect_fulltext(run, _reading_queue(run, ranking))
-    run.stats |= {"no_fulltext": len(unavailable), "deep_read": len(items)}
+    items, without = _collect_fulltext(run, _reading_queue(run, ranking))
+    run.stats |= {"no_fulltext": len(without), "deep_read": len(items)}
     if not items:
         raise RankingError("候選論文都無法取得全文")
-    reading = {item.paper.id for item in items}
+    chosen = [item.paper for item in items] + without
+    reading = {p.id for p in chosen}
     for index, (stage, pid, score, reason) in enumerate(rows):
         if reason is None and pid not in reading:
-            rows[index] = (stage, pid, score, unavailable.get(pid, "摘要排名未進深讀名單"))
+            rows[index] = (stage, pid, score, "摘要排名未進深讀名單")
 
+    # 沒有免費全文的論文（多半是付費會議）沿用摘要評估，否則永遠不會被推薦。
+    # 引句的 source 是 abstract，介面可據此標示。
     results = evaluate_deep(run.db, run.settings, llm, items)
+    results |= {p.id: abstracts[p.id] for p in without}
     failed = _failures(run.settings, list(reading), results)
-    passed = [item.paper for item in items if item.paper.id not in failed]
+    passed = [p for p in chosen if p.id not in failed]
     if not passed:
         raise RankingError("沒有論文通過深讀評估")
     ranking = _rank(run, passed, results)
@@ -174,7 +178,7 @@ def _deep_stage(
 
 
 def _reading_queue(run: _Run, ranking: _Ranking) -> list[int]:
-    """深讀順序。前段依排名並保留名額給離主題較遠者，其餘是拿不到全文時的遞補。"""
+    """要深讀的論文。多數依排名，並保留名額給離主題較遠者。"""
     funnel, candidates = run.settings.funnel, ranking.candidates
     order = ranking.merged(run.id)
     explore = min(funnel.abstract_explore, funnel.abstract_keep - 1)
@@ -182,32 +186,31 @@ def _reading_queue(run: _Run, ranking: _Ranking) -> list[int]:
     middle = np.median([c.topic_similarity for c in candidates.values()])
     rest = [pid for pid in order if pid not in main]
     far = [pid for pid in rest if candidates[pid].topic_similarity <= middle][:explore]
-    return main + far + [pid for pid in rest if pid not in far]
+    # 離主題較遠者不足時，依排名補滿。
+    return (main + far + [pid for pid in rest if pid not in far])[: funnel.abstract_keep]
 
 
-def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], dict[int, str]]:
-    """依序取得全文。來源有連線間隔限制，因此不平行處理。"""
+def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list[Paper]]:
+    """依序取得全文，回傳可深讀的論文與沒有全文的論文。來源有連線間隔限制，不平行處理。"""
     from autolit import sources
 
-    keep = run.settings.funnel.abstract_keep
     items: list[DeepItem] = []
-    unavailable: dict[int, str] = {}
+    without: list[Paper] = []
     corpus = _Corpus(run)
-    for pid in queue[: keep * 2]:
-        if len(items) >= keep:
-            break
+    for pid in queue:
         try:
             text = sources.get_fulltext(run.db, run.settings, pid)
         except sources.SourceError:
-            unavailable[pid] = "暫時無法取得全文"
-            continue
+            text = None
         # 補資料時可能併入另一筆重複論文。
         paper = get_paper(run.db, pid)
-        if text and paper:
+        if paper is None:
+            continue
+        if text:
             items.append(DeepItem(paper, text, corpus.neighbors(paper)))
         else:
-            unavailable[pid] = "沒有可合法取得的免費全文"
-    return items, unavailable
+            without.append(paper)
+    return items, without
 
 
 class _Corpus:

@@ -79,7 +79,7 @@ _PROMPT = (
 )
 
 _REVIEW_PROMPT = (
-    """你是獨立複查的論文審查員。另一位審查員已讀過全文並留下筆記。請依摘要與筆記自行判斷，不要假設對方是對的；筆記誇大或與摘要不符時，請降低分數。
+    """你是獨立複查的論文審查員。另一位審查員已讀過全文（少數只有摘要）並留下筆記。請依摘要與筆記自行判斷，不要假設對方是對的；筆記誇大或與摘要不符時，請降低分數。
 
 研究主題：
 {topic}
@@ -268,8 +268,9 @@ def review(
     ids = [p.id for p in papers]
     done = evaluations.load(db, "review", llm, version, ids)
     todo = [p for p in papers if p.id not in done]
-    for start in range(0, len(todo), _REVIEW_BATCH):
-        batch = {p.id: p for p in todo[start : start + _REVIEW_BATCH]}
+
+    def work(conn: Database, group: list[Paper]) -> None:
+        batch = {p.id: p for p in group}
         data = [
             {
                 "id": p.id,
@@ -278,15 +279,16 @@ def review(
                 "notes": {
                     key: notes[p.id][key]
                     for key in ("reason_zh", "limitation_zh", "next_step_zh", "evidence")
+                    if key in notes[p.id]
                 }
-                | {"differences": [c["difference_zh"] for c in notes[p.id]["closest"]]},
+                | {"differences": [c["difference_zh"] for c in notes[p.id].get("closest", [])]},
             }
             for p in batch.values()
         ]
         prompt = _REVIEW_PROMPT.format(
             topic=topic_text(settings), papers=json.dumps(data, ensure_ascii=False, indent=1)
         )
-        reply = complete_and_log(db, llm, prompt, REVIEW_SCHEMA, purpose="review").data
+        reply = complete_and_log(conn, llm, prompt, REVIEW_SCHEMA, purpose="review").data
         for item in reply["papers"]:
             if batch.pop(item["id"], None) is None:
                 continue
@@ -298,5 +300,8 @@ def review(
                 "reason_zh": item["reason_zh"].strip(),
                 "evidence": [],
             }
-            evaluations.store(db, "review", llm, version, item["id"], result)
+            evaluations.store(conn, "review", llm, version, item["id"], result)
+
+    groups = [todo[i : i + _REVIEW_BATCH] for i in range(0, len(todo), _REVIEW_BATCH)]
+    evaluations.run_parallel(settings, groups, work)
     return evaluations.load(db, "review", llm, version, ids)

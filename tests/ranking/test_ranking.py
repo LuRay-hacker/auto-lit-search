@@ -20,7 +20,14 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.ranking import RankingError, abstract_eval, deep_eval, embedding, prefilter
+from autolit.ranking import (
+    RankingError,
+    abstract_eval,
+    deep_eval,
+    embedding,
+    evaluations,
+    prefilter,
+)
 from autolit.ranking.select import Candidate, select
 
 TOPICS = [t for t in abstract_eval.TOPICS if t != "other"]
@@ -409,11 +416,14 @@ def test_deep_reads_fulltext_and_averages_review(db, settings, monkeypatch, no_f
 
     rows = recs(db, run_id)
     assert len(rows) == 10
-    assert not no_fulltext & {r["paper_id"] for r in rows}
-    assert all(r["reason_zh"] == "讀過全文的理由。" for r in rows)
-    assert all(e["source"] == "fulltext" for r in rows for e in json.loads(r["evidence"]))
+    # 沒有全文的論文仍可入選，但依據要如實標示為摘要。
+    for row in rows:
+        source = "abstract" if row["paper_id"] in no_fulltext else "fulltext"
+        assert {e["source"] for e in json.loads(row["evidence"])} == {source}
+        assert (row["reason_zh"] == "讀過全文的理由。") == (source == "fulltext")
     stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
-    assert stats["deep_read"] == 20 and stats["reviewed"] == 12
+    assert stats["deep_read"] + stats["no_fulltext"] == 20 and stats["reviewed"] == 12
+    assert stats["no_fulltext"] > 0
     assert len(reviewer.prompts) == 2
     deep = json.loads(db.one("SELECT result FROM evaluations WHERE stage = 'deep'")[0])
     assert len(deep["closest"]) == 1  # 不在清單上的編號會被丟掉
@@ -458,3 +468,14 @@ def test_condense_drops_references_and_keeps_ends():
     short = deep_eval.condense("start " + "x" * 200_000 + " end")
     assert short.startswith("start") and short.endswith("end")
     assert len(short) <= deep_eval.MAX_CHARS + 20
+
+
+def test_quotes_with_pdf_line_breaks_are_cleaned():
+    text = "We show that long repre-\nsentations of\nqueries still fail often."
+    evidence, ok = evaluations.check_quotes(
+        ["long repre-\nsentations of\nqueries still fail"], {"fulltext": text}
+    )
+    assert ok
+    assert evidence == [
+        {"quote": "long representations of queries still fail", "source": "fulltext"}
+    ]

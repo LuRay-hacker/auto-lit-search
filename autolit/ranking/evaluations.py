@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -45,7 +46,7 @@ def check_quotes(
     quotes: list[str], sources: dict[str, str | None]
 ) -> tuple[list[dict[str, str]], bool]:
     """核對引句。回傳找得到的依據，以及是否全部找到。sources 依序是名稱與原文。"""
-    unique = list(dict.fromkeys(q.strip() for q in quotes))
+    unique = list(dict.fromkeys(_one_line(q) for q in quotes))
     evidence = []
     for quote in unique:
         for name, text in sources.items():
@@ -53,6 +54,11 @@ def check_quotes(
                 evidence.append({"quote": quote, "source": name})
                 break
     return evidence, len(evidence) == len(unique)
+
+
+def _one_line(quote: str) -> str:
+    """接回 PDF 換行造成的斷字，並把換行改成空白。"""
+    return " ".join(re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", quote).split())
 
 
 def run_parallel[Item, Out](
