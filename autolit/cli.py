@@ -51,10 +51,10 @@ def recommend(
     deep: Annotated[bool, typer.Option("--deep", help="讀全文後再推薦")] = False,
 ) -> None:
     """產生推薦清單。"""
-    from autolit import llm, ranking
+    from autolit import iterate, llm, ranking
 
     settings = load_settings()
-    with open_db(settings) as db:
+    with iterate.exclusive(settings), open_db(settings) as db:
         run_id = ranking.recommend(
             db,
             settings,
@@ -193,7 +193,7 @@ def propose(count: Annotated[int, typer.Option(min=1, help="提案數量")] = 3)
     from autolit import iterate, llm
 
     settings = load_settings()
-    with open_db(settings) as db:
+    with iterate.exclusive(settings), open_db(settings) as db:
         ids = iterate.propose_directions(db, settings, llm.get_llm(settings, "primary"), count)
     typer.echo(f"已新增 {len(ids)} 個提案，等待你決定。")
 

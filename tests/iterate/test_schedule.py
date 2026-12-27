@@ -19,7 +19,7 @@ def test_task_can_be_created_and_removed(monkeypatch):
         schedule.enable("03:17", "daily")
         state = schedule.status()
         assert state["state"] == "Ready" and "17" in state["next"]
-        assert state["mode"] == "daily"
+        assert state["mode"] == "daily" and state["repeat"] == "PT3H"
         schedule.enable("03:17", "weekly")
         assert schedule.status()["mode"] == "weekly"
         assert state["folder"] == str(ROOT)  # 中文路徑要完整保留

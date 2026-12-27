@@ -4,6 +4,7 @@ import itertools
 import json
 import re
 import zlib
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -16,6 +17,7 @@ from autolit.core import (
     PubStatus,
     QuotaExhausted,
     RankerParams,
+    get_paper,
     quote_in_text,
     upsert_paper,
 )
@@ -45,6 +47,10 @@ def fake_embed(settings, texts):
 @pytest.fixture(autouse=True)
 def _embed(monkeypatch):
     monkeypatch.setattr(embedding, "embed", fake_embed)
+    # 複查預設用假模型，單元測試不可以碰到真實模型。
+    reviewer = FakeProvider(second_opinion)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
 
 
 def add(db, i, *, off_topic=False, **fields):
@@ -224,8 +230,17 @@ def test_pool_rules(db, settings):
         "VALUES (?, 'calibration', 1, 'expert')",
         (published,),
     )
+    # 取消標記後恢復成候選；來源中斷、較晚補抓到的預印本也算新論文。
+    unmarked = add(db, 7)
+    for worth in (1, None):
+        db.execute(
+            "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', ?)",
+            (unmarked, worth),
+        )
+    ago = (datetime.now(UTC) - timedelta(days=9)).date().isoformat()
+    late = add(db, 8, pub_status=PubStatus.PREPRINT, published_at=ago)
     pool = prefilter.candidate_pool(db, settings)
-    assert pool == [published, fresh]
+    assert pool == [published, fresh, unmarked, late]
     assert old not in pool
 
 
@@ -515,6 +530,62 @@ def test_papers_lowered_by_review_do_not_block_later_days(db, settings, monkeypa
         ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=2, daily=True)
         assert len(seen) > before  # 每天都有新的論文進入複查
     assert len(set(seen)) == len(seen)
+
+
+def test_papers_merged_while_fetching_do_not_break_the_run(db, settings, monkeypatch):
+    ids = [add(db, i) for i in range(40)]
+    calls = []
+
+    def get(db, settings, paper_id):
+        assert get_paper(db, paper_id), "不該再處理已併掉的論文"
+        calls.append(paper_id)
+        if len(calls) == 3:
+            # 前面讀過的、正在讀的和還沒讀的，都可能被併掉。
+            for drop in {calls[0], paper_id, *ids[-15:]} - {ids[0]}:
+                db.execute("DELETE FROM papers WHERE id = ?", (drop,))
+        return FULLTEXT.format(id=paper_id)
+
+    monkeypatch.setattr(sources, "get_fulltext", get)
+    run = ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=5)
+    assert len(recs(db, run)) == 5
+
+
+def test_temporary_failures_are_retried_but_not_forever(db, settings, monkeypatch):
+    for i in range(6):
+        add(db, i)
+    ranking.recommend(db, settings, FakeProvider(judge), depth="abstract", limit=1)
+    calls = []
+
+    def offline(db, settings, paper_id):
+        calls.append(paper_id)
+        raise sources.SourceError("連線逾時")
+
+    monkeypatch.setattr(sources, "get_fulltext", offline)
+    for _ in range(3):
+        calls.clear()
+        with pytest.raises(ranking.RankingError):
+            ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=1)
+        assert calls  # 連不上不等於沒有全文，下次還要再試。
+
+    monkeypatch.setattr(sources, "get_fulltext", lambda db, s, pid: FULLTEXT.format(id=pid))
+    ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=1)
+    assert db.one("SELECT count(*) FROM evaluations WHERE stage = 'deep'")[0] > 0
+
+
+def test_repeatedly_unreachable_papers_are_given_up(db, settings, monkeypatch):
+    broken, *_ = [add(db, i) for i in range(8)]
+    tried = []
+
+    def get(db, settings, paper_id):
+        tried.append(paper_id)
+        if paper_id == broken:
+            raise sources.SourceError("PDF 無法開啟")
+        return FULLTEXT.format(id=paper_id)
+
+    monkeypatch.setattr(sources, "get_fulltext", get)
+    for _ in range(5):
+        ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=1)
+    assert tried.count(broken) == 3
 
 
 def test_daily_recommends_nothing_when_quality_is_low(db, settings, monkeypatch, no_fulltext):

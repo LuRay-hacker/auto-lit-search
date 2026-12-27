@@ -4,7 +4,7 @@ from autolit.iterate.blindtest import compare_models
 from autolit.iterate.learning import evaluate
 from autolit.iterate.proposals import propose_directions
 from autolit.iterate.versions import activate, comparison
-from autolit.iterate.weekly import AlreadyRunning, due, run_weekly
+from autolit.iterate.weekly import AlreadyRunning, due, exclusive, run_weekly
 
 __all__ = [
     "AlreadyRunning",
@@ -12,6 +12,7 @@ __all__ = [
     "compare_models",
     "comparison",
     "due",
+    "exclusive",
     "evaluate",
     "propose_directions",
     "run_weekly",

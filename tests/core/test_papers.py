@@ -134,3 +134,33 @@ def test_old_feedback_belongs_to_the_user(tmp_path, monkeypatch):
     with module.Database(path) as new:
         row = new.one("SELECT * FROM latest_feedback")
         assert (row["rater"], row["worth_reading"]) == ("user", 1)
+
+
+def test_wrong_identifier_does_not_merge_different_papers(db):
+    a, _ = upsert_paper(db, preprint(doi="10.1/a"), source="arxiv", external_id="a")
+    other = Paper(title="Another Paper", authors=["B. Lee"], arxiv_id="2401.00002")
+    b, _ = upsert_paper(db, other, source="arxiv", external_id="b")
+    for pid, worth in ((a, 1), (b, 0)):
+        db.execute(
+            "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', ?)",
+            (pid, worth),
+        )
+    # 來源把甲的 DOI 配上乙的 arXiv 編號。
+    wrong = Paper(
+        title="Self-RAG: Learning to Retrieve",
+        authors=["Akari Asai"],
+        doi="10.1/a",
+        arxiv_id="2401.00002",
+    )
+    assert upsert_paper(db, wrong, source="openalex", external_id="W2")[0] == a
+    assert (get_paper(db, a).arxiv_id, get_paper(db, b).arxiv_id) == ("2310.11511", "2401.00002")
+    marks = db.all("SELECT paper_id, worth_reading FROM feedback ORDER BY paper_id")
+    assert [tuple(row) for row in marks] == [(a, 1), (b, 0)]
+
+
+def test_wrong_identifier_is_not_adopted_when_the_field_is_empty(db):
+    a, _ = upsert_paper(db, conference(), source="acl", external_id="a")
+    other = Paper(title="Another Paper", authors=["B. Lee"], arxiv_id="2401.00002")
+    b, _ = upsert_paper(db, other, source="arxiv", external_id="b")
+    upsert_paper(db, conference(arxiv_id="2401.00002"), source="openalex", external_id="W2")
+    assert get_paper(db, a).arxiv_id is None and get_paper(db, b)

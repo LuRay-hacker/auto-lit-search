@@ -175,7 +175,7 @@ def fetch_cloud(
     """
     now = now or datetime.now(UTC)
     report = FetchReport()
-    imported = _Imported(settings)
+    imported = {row["name"] for row in db.all("SELECT name FROM imported_files")}
     with Http(settings.data_dir / "cache" / "http") as http:
         try:
             manifest = _manifest(http, base_url)
@@ -183,7 +183,7 @@ def fetch_cloud(
             report.errors = dict.fromkeys(SOURCES, str(exc))
             return report
         for file in sorted(manifest.files, key=lambda f: f.generated_at):
-            if file.name in imported.names:
+            if file.name in imported:
                 continue
             try:
                 lines = _lines(http, base_url, file)
@@ -191,11 +191,11 @@ def fetch_cloud(
                 report.errors[file.name] = str(exc)
                 continue
             _store(db, lines, report)
-            # 寫入資料庫後才記錄，中斷時下次會重做這個檔案。
-            imported.names.append(file.name)
-            imported.save()
+            # 寫入論文後才記錄，中斷時下次會重做這個檔案。
+            db.execute("INSERT OR IGNORE INTO imported_files (name) VALUES (?)", (file.name,))
+            imported.add(file.name)
     for source in SOURCES:
-        if problem := _advance(settings, manifest, imported.names, source, now.date()):
+        if problem := _advance(settings, manifest, imported, source, now.date()):
             report.errors[source] = problem
     return report
 
@@ -232,7 +232,7 @@ def _store(db: Database, lines: list[Line], report: FetchReport) -> None:
 
 
 def _advance(
-    settings: Settings, manifest: Manifest, imported: list[str], source: str, today: date
+    settings: Settings, manifest: Manifest, imported: set[str], source: str, today: date
 ) -> str | None:
     """依已匯入的檔案推進接續點，回傳仍缺資料的原因。
 
@@ -257,23 +257,6 @@ def _advance(
     if files and files[-1].sources[source].until > reached:
         return f"雲端結果在 {reached} 之後缺了日期"
     return f"雲端自 {reached} 起沒有更新，請檢查 GitHub Actions 排程是否停用"
-
-
-class _Imported:
-    """已匯入的檔名。"""
-
-    def __init__(self, settings: Settings) -> None:
-        self._path = settings.data_dir / "cache" / "cloud_files.json"
-        try:
-            self.names: list[str] = json.loads(self._path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            self.names = []
-
-    def save(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self._path.with_suffix(".tmp")
-        temp.write_text(json.dumps(self.names, indent=1), encoding="utf-8")
-        temp.replace(self._path)
 
 
 def main() -> int:

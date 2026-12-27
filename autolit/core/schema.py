@@ -190,4 +190,11 @@ MIGRATIONS: list[str] = [
         WHERE own.id IS NULL
             OR (own.worth_reading IS NULL AND expert.worth_reading IS NOT NULL);
     """,
+    # 3：已匯入的雲端檔案。跟資料庫存在一起，只還原資料庫時才會重新匯入
+    """
+    CREATE TABLE imported_files (
+        name TEXT PRIMARY KEY,
+        imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    """,
 ]

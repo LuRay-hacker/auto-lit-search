@@ -200,3 +200,12 @@ def test_export_ignores_personal_settings(net, monkeypatch, tmp_path):
     )
     cloud.export(net.folder, now=NOW)
     assert all("secretterm" not in s.topics.core_terms and not s.secrets for s in seen)
+
+
+def test_restored_database_is_filled_again(db, settings, net):
+    cloud.export(net.folder, now=NOW)
+    assert pull(db, settings).inserted == 1
+    # 只換回空白資料庫，data/cache 還是舊的。
+    db.execute("DELETE FROM papers")
+    db.execute("DELETE FROM imported_files")
+    assert pull(db, settings).inserted == 1

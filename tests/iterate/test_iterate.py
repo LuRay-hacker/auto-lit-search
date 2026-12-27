@@ -233,7 +233,9 @@ def flow(monkeypatch):
         calls["recommend"] += 1
         if calls["fail"]:
             raise LLMError("額度用完")
-        return db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
+        return db.execute(
+            "INSERT INTO runs (kind, depth, status) VALUES ('recommend', 'deep', 'done')"
+        ).lastrowid
 
     monkeypatch.setattr(sources, "fetch", fetch)
     monkeypatch.setattr(
@@ -281,8 +283,25 @@ def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
         assert ["proposals" in json.loads(r["stats"])["steps"] for r in rows] == [True, False]
 
 
+def test_interruption_after_saving_does_not_make_a_second_list(settings, flow):
+    flow["fail"] = False
+    first = iterate.run_weekly(settings)
+    with open_db(settings) as db:
+        # 推薦已存檔，但步驟還沒記錄就中斷。
+        db.execute(
+            "UPDATE runs SET status = 'failed', stats = json_remove(stats, '$.steps.recommend') "
+            "WHERE kind = 'weekly'"
+        )
+    assert iterate.run_weekly(settings) == first
+    assert flow["recommend"] == 1
+
+
 def test_only_one_weekly_run_at_a_time(settings):
-    with weekly._lock(settings), pytest.raises(iterate.AlreadyRunning), weekly._lock(settings):
+    with (
+        iterate.exclusive(settings),
+        pytest.raises(iterate.AlreadyRunning),
+        iterate.exclusive(settings),
+    ):
         pass
 
 

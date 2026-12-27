@@ -62,6 +62,14 @@ def _conflicts(a: Paper, b: Paper) -> bool:
     )
 
 
+def _same_paper(a: Paper, b: Paper) -> bool:
+    """兩筆既有論文能否合併。來源偶爾會標錯識別碼，所以還要標題或第一作者相符。"""
+    if _conflicts(a, b):
+        return False
+    authors = [author_key(p.authors[0]) if p.authors else "" for p in (a, b)]
+    return title_key(a.title) == title_key(b.title) or (authors[0] == authors[1] != "")
+
+
 def _combine(old: Paper, new: Paper) -> Paper:
     """補上缺少的欄位；發表狀態只升不降，會議資訊跟著較可信的一方。"""
     merged = old.model_copy()
@@ -123,8 +131,17 @@ def upsert_paper(
             ).lastrowid
             outcome = "inserted"
         else:
-            original, *duplicates = matches
+            # 標題相同的優先，其餘依編號。
+            key = title_key(paper.title)
+            matches.sort(key=lambda m: (title_key(m.title) != key, m.id))
+            duplicates = [m for m in matches[1:] if _same_paper(matches[0], m)]
+            others = [m for m in matches[1:] if m not in duplicates]
+            # 保留編號最小的一筆，既有的連結才不會變動。
+            original, *duplicates = sorted([matches[0], *duplicates], key=lambda m: m.id)
             paper_id = original.id
+            # 識別碼已屬於另一篇論文時，視為來源標錯，不採用。
+            taken = {n: None for n in _IDS for m in others if getattr(paper, n) == getattr(m, n)}
+            paper = paper.model_copy(update=taken)
             merged = original
             for duplicate in duplicates:
                 merged = _combine(merged, duplicate)

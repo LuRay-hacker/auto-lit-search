@@ -143,3 +143,41 @@ def test_real_long_prompt(db, settings, role, monkeypatch):
     assert result.data["count"] == 3
     row = db.one("SELECT ok, input_tokens FROM llm_calls")
     assert row["ok"] == 1 and row["input_tokens"] > 10000
+
+
+WINDOW = {"usedPercent": 20, "windowDurationMins": 10080}
+NO_CREDITS = {"hasCredits": False}
+
+
+@pytest.mark.parametrize(
+    ("reply", "count"),
+    [
+        ({"rateLimits": {"primary": WINDOW, "secondary": WINDOW}}, 2),
+        # 方案只有一個時段：官方說可用、也沒有點數可扣，就能繼續。
+        (
+            {
+                "ordinaryUsageAllowed": True,
+                "rateLimits": {"primary": None, "secondary": WINDOW, "credits": NO_CREDITS},
+            },
+            1,
+        ),
+        ({"rateLimits": {"primary": None, "secondary": WINDOW, "credits": NO_CREDITS}}, None),
+        ({"ordinaryUsageAllowed": True, "rateLimits": {"secondary": WINDOW}}, None),
+        (
+            {
+                "ordinaryUsageAllowed": False,
+                "rateLimits": {"primary": WINDOW, "secondary": WINDOW},
+            },
+            None,
+        ),
+    ],
+)
+def test_codex_incomplete_quota_stops(settings, monkeypatch, tmp_path, reply, count):
+    monkeypatch.setattr(codex, "find_codex", lambda _: tmp_path / "codex")
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: reply)
+    llm = codex.CodexProvider(settings)
+    if count is None:
+        with pytest.raises(QuotaExhausted):
+            QuotaGuard(llm.quota).check()
+    else:
+        assert len(llm.quota()) == count

@@ -29,7 +29,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
     """執行一次流程，回傳推薦的 run_id。漏跑幾天時也只做一次的量，不會補跑多次。"""
     from autolit import llm, sources
 
-    with _lock(settings), open_db(settings) as db:
+    with exclusive(settings), open_db(settings) as db:
         run_id, steps = _open(db, settings, mode)
 
         def step(name: str, action: Callable[[], Any], *, required: bool = False) -> Any:
@@ -55,7 +55,10 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             step("versions", lambda: versions.advance(db, settings))
             recommended = step(
                 "recommend",
-                lambda: _recommend(db, settings, llm.get_llm(settings, "primary"), mode),
+                lambda: (
+                    _finished(db, run_id, mode)
+                    or _recommend(db, settings, llm.get_llm(settings, "primary"), mode)
+                ),
                 required=True,
             )
             step("enrich", lambda: sources.enrich(db, settings, _papers(db, recommended)))
@@ -141,6 +144,15 @@ def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
     return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily)
 
 
+def _finished(db: Database, run_id: int, mode: Mode) -> int | None:
+    """推薦已存檔、還沒記錄步驟就中斷時，沿用那份清單，不再產生第二份。"""
+    return db.one(
+        "SELECT max(id) FROM runs WHERE kind = 'recommend' AND depth = 'deep' "
+        "AND status = 'done' AND id > ? AND coalesce(json_extract(stats, '$.mode'), 'weekly') = ?",
+        (run_id, mode),
+    )[0]
+
+
 def _open(db: Database, settings: Settings, mode: Mode) -> tuple[int, dict[str, Any]]:
     """續跑近期未完成的流程；太舊的重新開始，才會抓到新論文。"""
     with db.tx():
@@ -184,8 +196,8 @@ def _proposal_due(db: Database) -> bool:
 
 
 @contextmanager
-def _lock(settings: Settings) -> Iterator[None]:
-    """同一時間只執行一個。使用系統檔案鎖，程式當掉時會自動釋放。"""
+def exclusive(settings: Settings) -> Iterator[None]:
+    """會使用模型的流程同一時間只執行一個。使用系統檔案鎖，程式當掉時會自動釋放。"""
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     with open(settings.data_dir / "weekly.lock", "a+b") as handle:
         try:

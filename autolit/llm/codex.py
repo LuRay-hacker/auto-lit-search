@@ -88,6 +88,8 @@ class CodexProvider:
     def quota(self) -> list[QuotaWindow]:
         reply = _rpc(self._exe, "account/rateLimits/read")
         limits = reply.get("rateLimits") or {}
+        if reply.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType"):
+            raise QuotaExhausted("ChatGPT 方案內的額度已用完")
         windows = []
         for key, name in (("primary", "ChatGPT 5 小時"), ("secondary", "ChatGPT 每週")):
             if window := limits.get(key):
@@ -98,6 +100,11 @@ class CodexProvider:
                         resets_at=from_timestamp(window.get("resetsAt")),
                     )
                 )
+        # 兩個時段都可能是空值。少一個時，只有官方明確表示方案內仍可用、
+        # 而且帳號沒有付費點數可扣，才繼續。
+        no_credits = (limits.get("credits") or {}).get("hasCredits") is False
+        if len(windows) < 2 and not (reply.get("ordinaryUsageAllowed") is True and no_credits):
+            raise LLMError("ChatGPT 回傳的額度不完整")
         return windows
 
 

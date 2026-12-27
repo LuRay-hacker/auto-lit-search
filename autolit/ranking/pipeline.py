@@ -35,6 +35,10 @@ _RECENT_DAYS = 56
 # qwen3-embedding:0.6b 實測：初篩前 200 名的兩兩相似度，99.9% 低於 0.83。
 _RECENT_SIMILARITY = 0.85
 _NEIGHBORS = 8
+# 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
+_UNFINISHED = "模型未完成評估"
+_UNREACHABLE = "全文來源暫時無法連線，之後再試"
+_MAX_TRIES = 3
 
 Results = dict[int, dict[str, Any]]
 # （階段, 論文, 分數, 淘汰原因）
@@ -200,7 +204,11 @@ def _deep_stage(
     # 以前讀過、或已知沒有全文的論文直接沿用結果，不佔這次的名額。
     known = _evaluated(run, "deep", list(ranking.candidates))
     tried = _tried_before(run)
-    items, without = _collect_fulltext(run, _reading_queue(run, ranking, {*known, *tried}))
+    queue = _reading_queue(run, ranking, {*known, *tried})
+    items, without, unreachable = _collect_fulltext(run, queue)
+    # 取全文時會補資料，可能把兩筆合併成一筆。被併掉的編號已不存在，不能再寫入紀錄。
+    alive = {p.id for p in get_papers(run.db, [pid for _, pid, _, _ in rows])}
+    rows[:] = [row for row in rows if row[1] in alive]
     run.stats |= {"no_fulltext": len(without), "deep_read": len(items) + _read_so_far(run)}
     kept = get_papers(run.db, [pid for pid in ranking.candidates if pid in known or pid in tried])
     without += [p for p in kept if p.id not in known]
@@ -210,7 +218,8 @@ def _deep_stage(
     reading = {p.id for p in chosen}
     for index, (stage, pid, score, reason) in enumerate(rows):
         if reason is None and pid not in reading:
-            rows[index] = (stage, pid, score, "摘要排名未進深讀名單")
+            why = _UNREACHABLE if pid in unreachable else "摘要排名未進深讀名單"
+            rows[index] = (stage, pid, score, why)
 
     # 沒有免費全文的論文（多半是付費會議）沿用摘要評估，否則永遠不會被推薦。
     # 引句的 source 是 abstract，介面可據此標示。
@@ -244,10 +253,12 @@ def _deep_stage(
 
 
 def _tried_before(run: _Run) -> set[int]:
-    """以前的執行已進到深讀階段的論文。"""
+    """以前的執行已進到深讀階段的論文。只是暫時失敗的不算，除非已失敗多次。"""
     rows = run.db.all(
-        "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'deep' AND run_id <> ?",
-        (run.id,),
+        "SELECT paper_id FROM run_candidates WHERE run_id <> ? GROUP BY paper_id "
+        "HAVING sum(stage = 'deep' AND coalesce(reason, '') <> ?) > 0 "
+        "OR sum((stage = 'deep' AND reason = ?) OR reason = ?) >= ?",
+        (run.id, _UNFINISHED, _UNFINISHED, _UNREACHABLE, _MAX_TRIES),
     )
     return {row["paper_id"] for row in rows}
 
@@ -257,8 +268,9 @@ def _read_so_far(run: _Run) -> int:
     return run.db.one(
         "SELECT count(*) FROM evaluations WHERE stage = 'deep' AND provider = ? AND model = ? "
         "AND created_at >= (SELECT started_at FROM runs WHERE id = ?) "
-        "AND paper_id NOT IN (SELECT paper_id FROM run_candidates WHERE stage = 'deep' AND run_id <> ?)",
-        (run.llm.name, run.llm.model, run.id, run.id),
+        "AND paper_id NOT IN (SELECT paper_id FROM run_candidates "
+        "WHERE stage = 'deep' AND run_id <> ? AND coalesce(reason, '') <> ?)",
+        (run.llm.name, run.llm.model, run.id, run.id, _UNFINISHED),
     )[0]
 
 
@@ -278,21 +290,27 @@ def _reading_queue(run: _Run, ranking: _Ranking, skip: set[int]) -> list[int]:
     return (main + far + [pid for pid in rest if pid not in far])[:count]
 
 
-def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list[Paper]]:
-    """依序取得全文，回傳可深讀的論文與沒有全文的論文。來源有連線間隔限制，不平行處理。"""
+def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list[Paper], set[int]]:
+    """依序取得全文，回傳可深讀的、沒有全文的，以及暫時連不上來源的論文。
+
+    來源有連線間隔限制，不平行處理。
+    """
     from autolit import sources
 
     items: list[DeepItem] = []
     without: list[Paper] = []
+    unreachable: set[int] = set()
     if not queue:
-        return items, without
+        return items, without, unreachable
     corpus = _Corpus(run)
     for pid in queue:
+        if get_paper(run.db, pid) is None:  # 前面的論文補資料時，把這筆併掉了。
+            continue
         try:
             text = sources.get_fulltext(run.db, run.settings, pid)
         except sources.SourceError:
-            text = None
-        # 補資料時可能併入另一筆重複論文。
+            unreachable.add(pid)
+            continue
         paper = get_paper(run.db, pid)
         if paper is None:
             continue
@@ -300,7 +318,10 @@ def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list
             items.append(DeepItem(paper, text, corpus.neighbors(paper)))
         else:
             without.append(paper)
-    return items, without
+    # 先收集的論文也可能在後面被併掉。
+    alive = {p.id for p in get_papers(run.db, queue)}
+    items = [item for item in items if item.paper.id in alive]
+    return items, [p for p in without if p.id in alive], unreachable & alive
 
 
 class _Corpus:
@@ -452,7 +473,7 @@ def _failures(settings: Settings, paper_ids: list[int], results: Results) -> dic
     for pid in paper_ids:
         result = results.get(pid)
         if result is None:
-            failed[pid] = "模型未完成評估"
+            failed[pid] = _UNFINISHED
         elif result["relevance"] < settings.funnel.min_relevance:
             failed[pid] = f"主題相關度 {result['relevance']:g}，低於門檻"
         elif not result["grounded"]:
