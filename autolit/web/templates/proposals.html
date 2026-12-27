@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "_paper.html" as p %}
+{% block title %}研究方向{% endblock %}
+{% block main %}
+<div class="heading"><div><h1>研究方向</h1><p>系統從論文整理出的提案，是否採用由你決定。</p></div></div>
+{% if not items %}
+<section class="empty">
+  <h2>還沒有研究提案</h2>
+  <p>先標記幾篇「值得讀」的論文，再執行下面的指令。每個提案都會附上論文依據，並另外尋找反證。</p>
+  <pre>uv run autolit propose</pre>
+</section>
+{% endif %}
+{% for item in items %}
+{% set b = item.body %}
+<article class="paper proposal" data-endpoint="/api/proposals/{{ item.id }}">
+  <div class="body">
+    <h2>{{ item.title }}</h2>
+    <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
+    {% if b.basis == "recommendations" %}<p class="weak">「值得讀」的標記還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
+    <h3>共同缺口</h3><p>{{ b.gap }}</p>
+    <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>
+    <h3>最強的反對理由</h3><p>{{ b.counter_evidence }}</p>
+    <details><summary>論文依據（{{ b.support | length }} 篇）</summary>
+      {% for s in b.support %}<div class="source"><strong lang="en">{{ s.title }}</strong><blockquote><span lang="en">{{ s.quote }}</span></blockquote><p>{{ s.why }}</p></div>{% endfor %}
+    </details>
+    <details><summary>最接近的既有研究（{{ b.prior | length }} 篇）</summary>
+      {% for r in b.prior %}<div class="source">{% if r.url and r.url.startswith(("https://", "http://")) %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.title }}</a>{% else %}<strong lang="en">{{ r.title }}</strong>{% endif %}<p>{{ r.difference }}</p></div>{% else %}<p>這次檢索沒有找到相近的論文。</p>{% endfor %}
+    </details>
+    <details><summary>最小可行實驗、資源與風險</summary>
+      <h3>實驗</h3><p>{{ b.experiment }}</p>
+      <h3>所需資源</h3><p>{{ b.resources }}</p>
+      <h3>可能失敗的原因</h3><p>{{ b.risks }}</p>
+    </details>
+    <p class="scope">檢索範圍：{{ b.search.scope }}，{{ b.search.date }}，找到 {{ b.search.found }} 篇。檢索詞：<span lang="en">{{ b.search["queries"] | join("; ") }}</span></p>
+    <label class="note">理由（可不填，離開欄位時自動儲存）
+      <textarea data-note rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
+    </label>
+    <div class="actions"><div class="verdict" role="group" aria-label="你的決定">
+      {{ p.choice("status", "adopted", "採用", item, "yes") }}
+      {{ p.choice("status", "kept", "保留", item) }}
+      {{ p.choice("status", "rejected", "否決", item, "no") }}
+    </div></div>
+  </div>
+</article>
+{% endfor %}
+{% endblock %}

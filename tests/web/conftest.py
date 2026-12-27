@@ -71,6 +71,46 @@ def seed_demo(db: Database, *, depth: str = "abstract") -> int:
     return run_id
 
 
+def seed_proposal(db: Database, **changes) -> int:
+    body = {
+        "basis": "recommendations",
+        "gap": "示範：這些論文都沒有說明來源互相矛盾時該相信誰。",
+        "hypothesis": "示範：先估計來源可信度，再生成回答，可以降低矛盾時的錯誤率。",
+        "support": [
+            {
+                "paper_id": i,
+                "title": f"[示範] {TOPICS[i - 1]}",
+                "quote": "The method fails when retrieved passages contradict each other",
+                "why": "示範：直接指出這個限制。",
+            }
+            for i in (1, 2, 3)
+        ],
+        "status": "not_found",
+        "prior": [
+            {
+                "title": "[示範] Prior Work",
+                "url": "https://example.org/prior",
+                "difference": "示範：只處理單一來源。",
+            }
+        ],
+        "counter_evidence": "示範：較大的模型可能已經能自行判斷矛盾。",
+        "experiment": "示範：在公開問答資料集比較兩種做法。",
+        "resources": "示範：單張顯示卡，約兩週。",
+        "risks": "示範：可信度估計本身不準。",
+        "search": {
+            "date": "2026-12-28",
+            "queries": ["conflicting evidence RAG"],
+            "found": 6,
+            "scope": "本機資料庫",
+        },
+        **changes,
+    }
+    return db.execute(
+        "INSERT INTO proposals (title, body) VALUES (?, ?)",
+        ("[示範] 來源互相矛盾時的可信度估計", json.dumps(body, ensure_ascii=False)),
+    ).lastrowid
+
+
 @pytest.fixture
 def client(settings, db):
     return TestClient(create_app(settings), base_url="http://127.0.0.1:8765")

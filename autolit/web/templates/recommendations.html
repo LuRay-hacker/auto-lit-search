@@ -20,7 +20,7 @@ uv run autolit recommend</pre>
   <p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>
 </div>
 {% for c in cards %}
-<article class="paper" data-paper="{{ c.paper.id }}" data-context="weekly" data-run="{{ run.id }}">
+<article class="paper" data-paper="{{ c.paper.id }}" data-endpoint="/api/papers/{{ c.paper.id }}/feedback" data-context="weekly" data-run="{{ run.id }}">
   <div class="number" aria-hidden="true">{{ c.rec.position }}</div>
   <div class="body">
     <h2 lang="en">{{ c.paper.title }}</h2>

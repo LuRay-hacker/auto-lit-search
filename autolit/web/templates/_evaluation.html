@@ -1,0 +1,12 @@
+{% if error %}<p class="weak">無法計算：{{ error }}</p>
+{% elif not report.sufficient %}<p>{{ report.message }}</p><p class="scope">目前標記 {{ report.labels }} 篇，其中「值得讀」{{ report.worth_reading }} 篇。</p>
+{% else %}
+<div class="scroll"><table>
+  <thead><tr><th>排序方法</th><th>排序準度（AUC）</th><th>95% 信賴區間</th></tr></thead>
+  <tbody>
+  {% for name, result in rows %}<tr><td>{{ name }}</td>{% if result %}<td>{{ "%.2f" | format(result.auc) }}</td><td>{{ "%.2f" | format(result.low) }} 到 {{ "%.2f" | format(result.high) }}</td>{% else %}<td colspan="2">資料不足</td>{% endif %}</tr>{% endfor %}
+  <tr><td>隨機排序</td><td>0.50</td><td>比較基準</td></tr>
+  </tbody>
+</table></div>
+<p class="scope">{{ report.message }} 使用 {{ report.compared_on }} 篇標記過的論文。</p>
+{% endif %}

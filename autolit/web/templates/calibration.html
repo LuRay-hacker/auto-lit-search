@@ -17,7 +17,7 @@
 {% for mark in marks %}<a href="/calibration?n={{ loop.index }}" class="{{ '' if mark is none else ('yes' if mark else 'no') }}" {% if loop.index == n %}aria-current="true"{% endif %} aria-label="第 {{ loop.index }} 篇，{{ '未標記' if mark is none else ('值得讀' if mark else '不值得讀') }}">{{ loop.index }}</a>{% endfor %}
 </nav>
 {% if paper %}
-<article class="paper" data-paper="{{ paper.id }}" data-context="calibration">
+<article class="paper" data-paper="{{ paper.id }}" data-endpoint="/api/papers/{{ paper.id }}/feedback" data-context="calibration">
   <div class="number" aria-hidden="true">{{ n }}</div>
   <div class="body">
     <h2 lang="en">{{ paper.title }}</h2>

@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}推薦成效{% endblock %}
+{% block main %}
+<div class="heading"><div><h1>推薦成效</h1><p>用你的標記檢查系統排得準不準。</p></div></div>
+<section class="past"><h2>回測結果</h2><div data-evaluation aria-live="polite"><p>正在計算…</p></div></section>
+<section class="past"><h2>排序版本</h2><ul>
+{% for v in versions %}
+<li class="version">
+  <div><strong>第 {{ v.id }} 版</strong>　{{ v.note }}
+    <small>{{ {"active": "使用中", "candidate": "和目前版本比較中", "retired": "未使用"}[v.status] }} · {{ v.created_at | local_time }}</small>
+    {% if v.progress %}<small>已累積 {{ v.progress }} 次比較，還沒有結論。達到次數後，系統會依檢定結果決定是否切換。</small>{% endif %}
+  </div>
+  {% if v.status == "retired" %}<button type="button" data-activate="{{ v.id }}">改用這一版</button>{% endif %}
+</li>
+{% endfor %}
+</ul></section>
+{% endblock %}

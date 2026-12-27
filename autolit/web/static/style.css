@@ -26,7 +26,7 @@ h1 { font-size: 1.6rem; line-height: 1.35; }
   border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; color: var(--ink); text-decoration: none; }
-.top nav { display: flex; gap: 4px; }
+.top nav { display: flex; flex-wrap: wrap; gap: 4px; }
 .top nav a { padding: 6px 12px; border-radius: 6px; color: var(--muted); text-decoration: none; }
 .top nav a:hover { background: var(--tint); }
 .top nav a[aria-current] { color: var(--accent); background: var(--tint); font-weight: 600; }
@@ -77,6 +77,19 @@ button[aria-pressed="true"], .primary, .primary:hover { background: var(--accent
 .verdict button { min-width: 112px; padding: 8px 18px; font-weight: 600; }
 .verdict .no[aria-pressed="true"] { background: var(--no); border-color: var(--no); color: var(--card); }
 .links { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: .92rem; }
+
+.proposal { grid-template-columns: minmax(0, 1fr); padding-left: 24px; }
+.proposal h3 { margin-top: 14px; font-size: .9rem; color: var(--accent); }
+.proposal details { margin-top: 8px; }
+.source { padding: 8px 0 12px; }
+.source p { margin-top: 6px; }
+.scope { margin-top: 12px; color: var(--muted); font-size: .88rem; }
+.version { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.version button { flex: none; }
+.scroll { overflow-x: auto; }
+table { width: 100%; margin-top: 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 12px 9px 0; text-align: left; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-size: .88rem; }
 
 .dots { display: grid; grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); gap: 5px; margin-bottom: 20px; }
 .dots a { padding: 3px 0; text-align: center; font-size: .82rem; text-decoration: none; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; font-variant-numeric: tabular-nums; }

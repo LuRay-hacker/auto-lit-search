@@ -16,7 +16,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
-from autolit.web import feedback, zotero
+from autolit.web import feedback, iteration, zotero
 from autolit.web.ris import to_ris
 
 HERE = Path(__file__).parent
@@ -166,6 +166,49 @@ def create_app(settings: Settings) -> FastAPI:
             return {"count": len(ranking.calibration_sample(db, settings))}
         except RankingError as exc:
             raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/proposals", response_class=HTMLResponse)
+    def proposals(request: Request, db: Db):
+        return page(request, "proposals.html", nav="proposals", items=iteration.proposals(db))
+
+    @app.post("/api/proposals/{proposal_id}")
+    def decide(db: Db, proposal_id: int, change: iteration.DecisionIn):
+        result = iteration.decide(db, proposal_id, change)
+        if result is None:
+            raise HTTPException(404, "找不到這個提案")
+        return result
+
+    @app.get("/quality", response_class=HTMLResponse)
+    def quality(request: Request, db: Db):
+        return page(request, "quality.html", nav="quality", versions=iteration.versions(db))
+
+    @app.get("/quality/evaluation", response_class=HTMLResponse)
+    def evaluation(request: Request, db: Db):
+        # 回測要算幾秒，所以由網頁另外載入。
+        from autolit import iterate
+        from autolit.ranking.errors import RankingError
+
+        try:
+            report = iterate.evaluate(db, settings)
+        except RankingError as exc:
+            return page(request, "_evaluation.html", error=str(exc))
+        rows = [
+            (iteration.METHODS.get(name, name), result)
+            for name, result in sorted(
+                report["methods"].items(), key=lambda item: item[0] != "current"
+            )
+        ]
+        return page(request, "_evaluation.html", report=report, rows=rows)
+
+    @app.post("/api/ranker-versions/{version_id}/activate")
+    def activate(db: Db, version_id: int):
+        from autolit import iterate
+
+        try:
+            iterate.activate(db, version_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"active": version_id}
 
     @app.get("/history", response_class=HTMLResponse)
     def history(request: Request, db: Db):

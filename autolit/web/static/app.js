@@ -27,14 +27,15 @@ async function post(url, body) {
   return data;
 }
 
-// 同一篇論文依序儲存，連續點擊時以最後一次為準。
+// 同一張卡片依序儲存，連續點擊時以最後一次為準。
 const queues = new WeakMap();
 function save(card, change) {
-  const body = { context: card.dataset.context, ...change };
+  const body = { ...change };
+  if (card.dataset.context) body.context = card.dataset.context;
   if (card.dataset.run) body.run_id = Number(card.dataset.run);
   const job = (queues.get(card) || Promise.resolve())
     .catch(() => {})
-    .then(() => post(`/api/papers/${card.dataset.paper}/feedback`, body));
+    .then(() => post(card.dataset.endpoint, body));
   queues.set(card, job);
   return job;
 }
@@ -57,7 +58,7 @@ document.addEventListener("click", async (event) => {
   if (!button) return;
 
   if (button.dataset.field) {
-    const card = button.closest("[data-paper]");
+    const card = button.closest("[data-endpoint]");
     // 再點一次已選的項目就取消。
     const clear = button.getAttribute("aria-pressed") === "true";
     const value = clear ? null : JSON.parse(button.dataset.value);
@@ -87,6 +88,16 @@ document.addEventListener("click", async (event) => {
       button.textContent = "存進 Zotero";
       say(`${error.message}。也可以下載 RIS 檔再匯入。`, true);
     }
+  } else if (button.dataset.activate) {
+    if (!confirm("改用這一版後，進行中的版本比較會結束。要繼續嗎？")) return;
+    button.disabled = true;
+    try {
+      await post(`/api/ranker-versions/${button.dataset.activate}/activate`, {});
+      location.reload();
+    } catch (error) {
+      button.disabled = false;
+      say(`沒有切換：${error.message}`, true);
+    }
   } else if ("createCalibration" in button.dataset) {
     button.disabled = true;
     button.textContent = "正在產生…";
@@ -106,6 +117,14 @@ function showSaved(button, key) {
   link.href = `zotero://select/library/items/${encodeURIComponent(key)}`;
   link.textContent = "已在 Zotero";
   button.replaceWith(link);
+}
+
+const evaluation = document.querySelector("[data-evaluation]");
+if (evaluation) {
+  fetch("/quality/evaluation")
+    .then((response) => (response.ok ? response.text() : Promise.reject(new Error())))
+    .then((html) => (evaluation.innerHTML = html))
+    .catch(() => (evaluation.textContent = "無法計算回測結果，請重新整理再試一次。"));
 }
 
 // 開啟頁面時向 Zotero 查詢哪些已經存過。Zotero 沒開就略過，不打擾使用者。
@@ -131,7 +150,7 @@ async function saveNote(card) {
 document.addEventListener("focusout", async (event) => {
   if (!event.target.matches("[data-note]")) return;
   try {
-    if (await saveNote(event.target.closest("[data-paper]"))) say("備註已儲存");
+    if (await saveNote(event.target.closest("[data-endpoint]"))) say("備註已儲存");
   } catch (error) {
     say(`備註沒有存成功：${error.message}`, true);
   }
