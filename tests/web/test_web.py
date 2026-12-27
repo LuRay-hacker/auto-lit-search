@@ -119,3 +119,8 @@ def test_history_groups(client, db):
     mark(client, 2, worth_reading=False)
     html = client.get("/history").text
     assert "不值得讀（1）" in html and "重點" in html
+
+
+def test_calibration_explains_when_there_are_too_few_papers(client):
+    response = client.post("/api/calibration", json={})
+    assert response.status_code == 503 and "請先抓取更多論文" in response.json()["detail"]

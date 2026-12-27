@@ -14,6 +14,8 @@
 {% for label, url in [("論文頁面", paper.landing_url), ("PDF", paper.pdf_url), ("程式碼", paper.code_url)] if url %}
 <a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }}</a>
 {% endfor %}
+<a href="/papers/{{ paper.id }}.ris" download>RIS</a>
+<button type="button" data-zotero>存進 Zotero</button>
 {% endmacro %}
 
 {% macro choice(field, value, label, state, kind="") %}

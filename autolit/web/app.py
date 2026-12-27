@@ -10,13 +10,14 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from autolit.core import Database, Paper, Settings, get_paper, open_db, quote_in_text
-from autolit.web import feedback
+from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
+from autolit.web import feedback, zotero
+from autolit.web.ris import to_ris
 
 HERE = Path(__file__).parent
 LOOPBACK = ("127.0.0.1", "localhost")
@@ -69,6 +70,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
 
     app.state.settings = settings
+    app.state.zotero_url = zotero.BASE_URL
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -158,11 +160,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/api/calibration")
     def create_calibration(db: Db):
         from autolit import ranking
+        from autolit.ranking.errors import RankingError
 
         try:
             return {"count": len(ranking.calibration_sample(db, settings))}
-        except NotImplementedError as exc:
-            raise HTTPException(503, "篩選功能尚未完成，還不能產生標記清單") from exc
+        except RankingError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.get("/history", response_class=HTMLResponse)
     def history(request: Request, db: Db):
@@ -182,14 +185,53 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/api/papers/{paper_id}/feedback")
     def mark(db: Db, paper_id: int, change: feedback.FeedbackIn):
-        if get_paper(db, paper_id) is None:
-            raise HTTPException(404, "找不到這篇論文")
+        required_paper(db, paper_id)
         if change.run_id is not None and not db.one(
             "SELECT 1 FROM recommendations WHERE run_id = ? AND paper_id = ?",
             (change.run_id, paper_id),
         ):
             raise HTTPException(404, "這篇論文不在這份推薦清單中")
         return feedback.save(db, paper_id, change)
+
+    def required_paper(db: Database, paper_id: int) -> Paper:
+        paper = get_paper(db, paper_id)
+        if paper is None:
+            raise HTTPException(404, "找不到這篇論文")
+        return paper
+
+    @app.get("/api/papers/{paper_id}/zotero")
+    def zotero_state(db: Db, paper_id: int):
+        paper = required_paper(db, paper_id)
+        with zotero.Zotero(settings.data_dir, app.state.zotero_url) as client:
+            client.server_id()
+            return {"key": client.find(paper)}
+
+    @app.post("/api/papers/{paper_id}/zotero")
+    def zotero_save(db: Db, paper_id: int):
+        paper = required_paper(db, paper_id)
+        with zotero.Zotero(settings.data_dir, app.state.zotero_url) as client:
+            key, created = client.save(paper)
+        return {"key": key, "created": created}
+
+    @app.exception_handler(zotero.ZoteroError)
+    async def zotero_failed(request: Request, exc: zotero.ZoteroError):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
+    def ris_file(papers: list[Paper], name: str) -> Response:
+        return Response(
+            to_ris(papers),
+            media_type="application/x-research-info-systems",
+            headers={"Content-Disposition": f'attachment; filename="{name}.ris"'},
+        )
+
+    @app.get("/papers/{paper_id}.ris")
+    def ris_one(db: Db, paper_id: int):
+        return ris_file([required_paper(db, paper_id)], f"paper-{paper_id}")
+
+    @app.get("/worth-reading.ris")
+    def ris_worth_reading(db: Db):
+        rows = db.all("SELECT paper_id FROM latest_feedback WHERE worth_reading = 1 ORDER BY id")
+        return ris_file(get_papers(db, [r["paper_id"] for r in rows]), "worth-reading")
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc: HTTPException):

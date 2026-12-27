@@ -73,6 +73,20 @@ document.addEventListener("click", async (event) => {
     } catch (error) {
       say(`沒有存成功：${error.message}`, true);
     }
+  } else if ("zotero" in button.dataset) {
+    button.disabled = true;
+    button.textContent = "存入中…";
+    say("如果 Zotero 跳出視窗，請在那裡選擇是否允許");
+    try {
+      const card = button.closest("[data-paper]");
+      const { key, created } = await post(`/api/papers/${card.dataset.paper}/zotero`, {});
+      showSaved(button, key);
+      say(created ? "已存進 Zotero" : "Zotero 裡已經有這篇，沒有重複新增");
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = "存進 Zotero";
+      say(`${error.message}。也可以下載 RIS 檔再匯入。`, true);
+    }
   } else if ("createCalibration" in button.dataset) {
     button.disabled = true;
     button.textContent = "正在產生…";
@@ -86,6 +100,24 @@ document.addEventListener("click", async (event) => {
     }
   }
 });
+
+function showSaved(button, key) {
+  const link = document.createElement("a");
+  link.href = `zotero://select/library/items/${encodeURIComponent(key)}`;
+  link.textContent = "已在 Zotero";
+  button.replaceWith(link);
+}
+
+// 開啟頁面時向 Zotero 查詢哪些已經存過。Zotero 沒開就略過，不打擾使用者。
+(async () => {
+  for (const button of document.querySelectorAll("[data-zotero]")) {
+    const id = button.closest("[data-paper]").dataset.paper;
+    const response = await fetch(`/api/papers/${id}/zotero`).catch(() => null);
+    if (!response?.ok) return;
+    const { key } = await response.json();
+    if (key && !button.disabled) showSaved(button, key);
+  }
+})();
 
 async function saveNote(card) {
   const box = card.querySelector("[data-note]");

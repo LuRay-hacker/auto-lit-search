@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 {% block title %}標記紀錄{% endblock %}
 {% block main %}
-<div class="heading"><div><h1>標記紀錄</h1><p>共 {{ total }} 篇，最近標記的在前面。</p></div></div>
+<div class="heading"><div><h1>標記紀錄</h1><p>共 {{ total }} 篇，最近標記的在前面。</p></div>
+  {% if groups[0][1] %}<a href="/worth-reading.ris" download>匯出值得讀的論文（RIS）</a>{% endif %}
+</div>
 {% if not total %}<section class="empty"><p>還沒有標記。到<a href="/">本期推薦</a>點「值得讀」或「不值得讀」，紀錄會出現在這裡。</p></section>{% endif %}
 {% for name, entries in groups if entries %}
 <section class="past"><h2>{{ name }}（{{ entries | length }}）</h2><ul>
