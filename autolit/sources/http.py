@@ -1,0 +1,161 @@
+"""對外連線：快取、間隔、重試。請求中不放任何個人資料。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+USER_AGENT = "autolit/0.1"
+DAY = timedelta(days=1)
+_MAX_TRIES = 4
+# 等待超過這個秒數通常代表當日額度用完，不在程式中乾等。
+_MAX_WAIT = 120.0
+_INTERVALS = {"export.arxiv.org": 3.1, "arxiv.org": 3.1, "api.dblp.org": 1.1}
+_DEFAULT_INTERVAL = 0.2
+
+
+class SourceError(RuntimeError):
+    """來源暫時無法使用，或回傳的內容不如預期。"""
+
+
+class NotFound(SourceError):
+    """來源明確表示沒有這份資料。"""
+
+
+class Http:
+    """單一連線、依序送出。回應存在 data/cache/，同一查詢在期限內不重送。"""
+
+    def __init__(
+        self,
+        cache_dir: Path,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.cache_dir = cache_dir
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._sleep = sleep
+        self._last: dict[str, float] = {}
+        self._client = httpx.Client(
+            headers={"User-Agent": USER_AGENT},
+            timeout=httpx.Timeout(120, connect=20),
+            follow_redirects=True,
+            transport=transport,
+        )
+
+    def __enter__(self) -> Http:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._client.close()
+
+    def get(
+        self,
+        url: str,
+        params: dict[str, str] | None = None,
+        *,
+        max_age: timedelta | None = DAY,
+        secret_params: dict[str, str] | None = None,
+        check: Callable[[bytes], None] | None = None,
+    ) -> bytes:
+        """取得內容。max_age 為 None 代表內容不會變，永久使用快取。
+
+        secret_params 不寫入快取，也不出現在錯誤訊息。check 不通過時不存快取。
+        """
+        key = hashlib.sha256(json.dumps([url, params or {}], sort_keys=True).encode()).hexdigest()
+        body_path = self.cache_dir / f"{key}.bin"
+        meta_path = self.cache_dir / f"{key}.json"
+        headers: dict[str, str] = {}
+        if body_path.exists() and meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            age = datetime.now(UTC) - datetime.fromisoformat(meta["fetched_at"])
+            if max_age is None or age < max_age:
+                os.utime(body_path)
+                return body_path.read_bytes()
+            if meta.get("etag"):
+                headers["If-None-Match"] = meta["etag"]
+
+        response = self._send(url, {**(params or {}), **(secret_params or {})}, headers)
+        if response.status_code == 304:
+            body = body_path.read_bytes()
+        else:
+            body = response.content
+            if check:
+                check(body)
+            _write(body_path, body)
+        etag = response.headers.get("etag") or headers.get("If-None-Match")
+        meta = {"url": url, "etag": etag, "fetched_at": datetime.now(UTC).isoformat()}
+        _write(meta_path, json.dumps(meta).encode())
+        return body
+
+    def _send(self, url: str, params: dict[str, str], headers: dict[str, str]) -> httpx.Response:
+        host = urlsplit(url).netloc
+        problem = ""
+        for attempt in range(_MAX_TRIES):
+            gap = _INTERVALS.get(host, _DEFAULT_INTERVAL)
+            wait = self._last.get(host, -gap) + gap - time.monotonic()
+            if wait > 0:
+                self._sleep(wait)
+            delay = 3.0 * 2**attempt
+            try:
+                response = self._client.get(url, params=params or None, headers=headers)
+            except httpx.HTTPError as exc:
+                # 例外訊息可能含完整網址，只留類型。
+                problem = type(exc).__name__
+            else:
+                status = response.status_code
+                if status in (200, 304):
+                    return response
+                if status in (404, 410):
+                    raise NotFound(f"{host} 沒有這份資料（{status}）：{url}")
+                problem = f"HTTP {status}"
+                if status != 429 and status < 500:
+                    break
+                delay = _retry_after(response) or delay
+                if delay > _MAX_WAIT:
+                    problem += f"，需等待 {delay:.0f} 秒"
+                    break
+            finally:
+                self._last[host] = time.monotonic()
+            if attempt < _MAX_TRIES - 1:
+                self._sleep(delay)
+        raise SourceError(f"{host} 連線失敗：{problem}")
+
+
+def prune_cache(cache_dir: Path, *, days: int = 30) -> None:
+    """刪除久未使用的快取檔。只處理本模組自己的快取資料夾。"""
+    limit = time.time() - days * 86400
+    for path in cache_dir.glob("*.bin"):
+        if path.stat().st_mtime < limit:
+            path.unlink(missing_ok=True)
+            path.with_suffix(".json").unlink(missing_ok=True)
+
+
+def _write(path: Path, data: bytes) -> None:
+    # 先寫暫存檔再改名，中斷時不會留下半份快取。
+    temp = path.with_suffix(f"{path.suffix}.tmp")
+    temp.write_bytes(data)
+    temp.replace(path)
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except ValueError:
+            return None
+        return max(0.0, (when - datetime.now(UTC)).total_seconds())

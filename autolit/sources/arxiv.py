@@ -1,0 +1,159 @@
+"""arXiv：依分類、主題詞與投稿日期抓取新論文。"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from lxml import etree
+
+from autolit.core import Paper, PubStatus
+from autolit.sources.base import Batch, Context, Job, Record
+from autolit.sources.http import Http, SourceError
+
+API = "https://export.arxiv.org/api/query"
+PAGE_SIZE = 200
+_NS = {
+    "a": "http://www.w3.org/2005/Atom",
+    "x": "http://arxiv.org/schemas/atom",
+    "o": "http://a9.com/-/spec/opensearch/1.1/",
+}
+_PARSER = etree.XMLParser(resolve_entities=False, no_network=True)
+
+_ACCEPTED = re.compile(
+    r"\b(accepted|to appear|to be (?:published|presented)|published (?:in|at|as)"
+    r"|camera[- ]ready|(?:oral|spotlight|poster) (?:at|presentation)|in proceedings)\b",
+    re.I,
+)
+_NOT_ACCEPTED = re.compile(
+    r"\b(submitted|under (?:review|submission)|in submission|not (?:yet )?accepted)\b", re.I
+)
+_VENUES = re.compile(
+    r"\b(NeurIPS|ICML|ICLR|COLM|AAAI|IJCAI|AACL|EACL|NAACL|EMNLP|ACL|TACL|SIGIR|ECIR|ICTIR|CIKM"
+    r"|WSDM|KDD|WWW|TheWebConf|The Web Conference|RecSys|CVPR|ICCV|ECCV|TOIS|TKDE|TMLR|JMLR"
+    r"|COLING|LREC)\b(?:[-\s']{0,2}(20\d\d|\d\d)\b)?",
+)
+
+
+def jobs(ctx: Context) -> dict[str, Job]:
+    return {"arxiv": lambda: _fetch(ctx)}
+
+
+def build_query(ctx: Context, since: date) -> str:
+    topics = ctx.settings.topics
+    # API 把連字號視為空白，兩種寫法只送一次。
+    terms = dict.fromkeys(t.replace("-", " ") for t in topics.core_terms + topics.adjacent_terms)
+    words = " OR ".join(f'ti:"{t}" OR abs:"{t}"' for t in terms)
+    categories = " OR ".join(f"cat:{c}" for c in ctx.settings.sources.arxiv_categories)
+    dates = f"submittedDate:[{since:%Y%m%d}0000 TO {ctx.today:%Y%m%d}2359]"
+    return f"({categories}) AND ({words}) AND {dates}"
+
+
+def _fetch(ctx: Context) -> Batch:
+    return Batch(records=search(ctx.http, build_query(ctx, ctx.since("arxiv"))))
+
+
+def search(http: Http, query: str) -> list[Record]:
+    """取回查詢的全部結果。頁數不齊時視為失敗，不當成「沒有更多論文」。"""
+    records: dict[str, Record] = {}
+    start, total = 0, 1
+    while start < total:
+        params = {
+            "search_query": query,
+            "start": str(start),
+            "max_results": str(PAGE_SIZE),
+            "sortBy": "submittedDate",
+            "sortOrder": "ascending",
+        }
+        total, page, size = parse_feed(http.get(API, params, check=_check_page(start)))
+        records.update((record.external_id, record) for record in page)
+        start += size
+    return list(records.values())
+
+
+def _check_page(start: int):
+    def check(body: bytes) -> None:
+        total, _, size = parse_feed(body)
+        if size == 0 and start < total:
+            raise SourceError(f"arXiv 結果不完整：共 {total} 篇，第 {start} 篇起是空頁")
+
+    return check
+
+
+def parse_feed(body: bytes) -> tuple[int, list[Record], int]:
+    """回傳總筆數、論文，以及這一頁的項目數。"""
+    try:
+        root = etree.fromstring(body, _PARSER)
+    except etree.XMLSyntaxError as exc:
+        raise SourceError("arXiv 回傳的內容不是有效的 XML") from exc
+    total = root.findtext("o:totalResults", namespaces=_NS)
+    if total is None:
+        raise SourceError("arXiv 回傳的格式不如預期")
+    entries = root.findall("a:entry", _NS)
+    for entry in entries:
+        if "/api/errors" in (entry.findtext("a:id", "", _NS)):
+            raise SourceError(f"arXiv 查詢錯誤：{entry.findtext('a:summary', '', _NS)[:200]}")
+    return int(total), [_record(entry) for entry in entries], len(entries)
+
+
+def _record(entry: etree._Element) -> Record:
+    def text(path: str) -> str | None:
+        value = entry.findtext(path, namespaces=_NS)
+        return " ".join(value.split()) or None if value else None
+
+    published = date.fromisoformat(text("a:published")[:10])
+    comment, journal, doi = text("x:comment"), text("x:journal_ref"), text("x:doi")
+    status, venue, evidence = publication_claim(comment, journal)
+    paper = Paper(
+        title=text("a:title"),
+        abstract=text("a:summary"),
+        authors=[" ".join(n.text.split()) for n in entry.findall("a:author/a:name", _NS) if n.text],
+        doi=doi,
+        arxiv_id=text("a:id"),
+        venue=venue,
+        year=published.year,
+        published_at=published,
+        pub_status=status,
+        pub_evidence=evidence,
+        code_url=_code_url(comment, text("a:summary")),
+    )
+    paper.landing_url = f"https://arxiv.org/abs/{paper.arxiv_id}"
+    paper.pdf_url = f"https://arxiv.org/pdf/{paper.arxiv_id}"
+    raw = {
+        "categories": [c.get("term") for c in entry.findall("a:category", _NS)],
+        "comment": comment,
+        "journal_ref": journal,
+        "updated": text("a:updated"),
+    }
+    return Record(paper, paper.arxiv_id, raw)
+
+
+def publication_claim(
+    comment: str | None, journal: str | None
+) -> tuple[PubStatus, str | None, str | None]:
+    """從作者填寫的欄位判斷是否自稱已錄取。回傳狀態、會議、依據。"""
+    if journal:
+        # 有些作者會填整條引用文獻，太長就不當成刊名。
+        venue = _venue(journal) or (journal if len(journal) <= 80 else None)
+        return PubStatus.CLAIMED, venue, f"arXiv journal_ref：{journal}"
+    if comment and _ACCEPTED.search(comment) and not _NOT_ACCEPTED.search(comment):
+        return PubStatus.CLAIMED, _venue(comment), f"arXiv comment：{comment}"
+    return PubStatus.PREPRINT, None, None
+
+
+def _venue(text: str) -> str | None:
+    match = _VENUES.search(text)
+    if not match:
+        return None
+    name, year = match.groups()
+    if year:
+        name += f" {year if len(year) == 4 else '20' + year}"
+    return f"{name} Workshop" if re.search(r"workshop", text, re.I) else name
+
+
+def _code_url(*texts: str | None) -> str | None:
+    for text in texts:
+        match = re.search(r"https?://(?:www\.)?git(?:hub|lab)\.com/[\w.-]+/[\w.-]+", text or "")
+        if match:
+            return match.group().rstrip(".")
+    return None
