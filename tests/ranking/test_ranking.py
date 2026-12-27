@@ -212,7 +212,13 @@ def test_pool_rules(db, settings):
     db.execute(
         "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', 1)", (marked,)
     )
-    # 專家代評過的論文，使用者還沒看過，仍可推薦。
+    # 專家認為值得讀的論文，使用者還沒看過，仍可推薦；不值得讀的則排除。
+    rejected = add(db, 6)
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading, rater) "
+        "VALUES (?, 'calibration', 0, 'expert')",
+        (rejected,),
+    )
     db.execute(
         "INSERT INTO feedback (paper_id, context, worth_reading, rater) "
         "VALUES (?, 'calibration', 1, 'expert')",
@@ -486,6 +492,29 @@ def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
             "daily"
         )
     assert picked and len(set(picked)) == len(picked)
+
+
+def test_papers_lowered_by_review_do_not_block_later_days(db, settings, monkeypatch, no_fulltext):
+    for i in range(60):
+        add(db, i)
+    seen = []
+
+    def harsh(prompt):
+        reply = second_opinion(prompt)
+        for item in reply["papers"]:
+            item["novelty"] = 0
+            seen.append(item["id"])
+        return reply
+
+    reviewer = FakeProvider(harsh)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
+    monkeypatch.setattr(settings.daily, "min_quality", 20)
+    for _ in range(4):
+        before = len(seen)
+        ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=2, daily=True)
+        assert len(seen) > before  # 每天都有新的論文進入複查
+    assert len(set(seen)) == len(seen)
 
 
 def test_daily_recommends_nothing_when_quality_is_low(db, settings, monkeypatch, no_fulltext):

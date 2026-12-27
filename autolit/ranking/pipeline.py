@@ -25,7 +25,7 @@ from autolit.core import (
 )
 from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
-from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review
+from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review, review_version
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
 from autolit.ranking.prefilter import candidate_pool, cut, rank_pool, topic_terms
@@ -220,7 +220,12 @@ def _deep_stage(
     passed = [p for p in chosen if p.id not in failed]
     if not passed:
         raise RankingError("沒有論文通過深讀評估")
-    ranking = _rank(run, passed, results)
+    # 先套用以前的複查結果。否則複查後分數偏低的論文會一再佔住複查名額。
+    opinions = {}
+    if reviewer:
+        version = review_version(run.settings)
+        opinions = evaluations.load(run.db, "review", reviewer, version, [p.id for p in passed])
+    ranking = _rank(run, passed, _averaged(results, opinions))
 
     finalists = shortlist(ranking.candidates, ranking.merged(run.id), funnel, funnel.deep_keep)
     for pid in ranking.candidates:
@@ -338,6 +343,10 @@ def _apply_review(
         run.stats |= {"reviewed": 0, "review_error": str(exc)[:200]}
         return results
     run.stats["reviewed"] = len(opinions)
+    return _averaged(results, opinions)
+
+
+def _averaged(results: Results, opinions: Results) -> Results:
     merged = dict(results)
     for pid, opinion in opinions.items():
         average = {
