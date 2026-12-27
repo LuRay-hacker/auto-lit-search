@@ -28,6 +28,7 @@ def compare_models(
     return {
         "sufficient": learning.enough(scored),
         "compared_on": len(scored),
+        "raters": learning.raters(db),
         "methods": {
             name: learning.auc(
                 final_scores({pid: r[pid] for pid in scored}, RankerParams()), scored

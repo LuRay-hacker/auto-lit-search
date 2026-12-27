@@ -117,7 +117,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 ## 5. 迭代機制
 
-1. **校準**：使用者標記 50 篇，20 篇高分、15 篇門檻附近、15 篇一般候選。標記前不顯示系統分數。
+1. **校準**：標記 50 篇，由使用者本人或專家代評；20 篇高分、15 篇門檻附近、15 篇一般候選。標記前不顯示系統分數。
 2. **每週**：抓取、評估、推薦、收集回饋。沒有標記不算負評。
 3. **每月**：最多提出一項修改，例如檢索詞、權重或提示，存成新的 `ranker_version`。
 4. **回測**：重複五折交叉驗證，與隨機、BM25、純向量三個基準比較。
@@ -133,6 +133,14 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 - 最接近的研究與差異。
 - 最小可行實驗、所需資源、可能失敗的原因。
 - 使用者決定：採用、保留或否決，並可寫理由。
+
+**標記來源**：`feedback.rater` 區分使用者本人（`user`）與專家代評（`expert`，由 Claude 在看不到系統評分的情況下閱讀後標記）。
+
+- `latest_feedback` 每篇只有一列。使用者有判斷時一律以使用者為準，不論先後；使用者沒有判斷時才用專家的。
+- 專家標記可用於學習、回測、盲測和提案，但介面要標明來源，不能稱為使用者的偏好。
+- 線上比較只計使用者本人的標記，因此專家標記不會讓系統自動切換版本。
+- 候選版本只學過專家標記，而使用者的標記已足夠（兩類各 8 篇）時，淘汰該候選並重新學習。
+- 專家代評過的論文仍可推薦給使用者。
 
 模型不能自行判定提案「新穎」並直接通過。
 
@@ -172,7 +180,7 @@ autolit.web.create_app(settings) -> FastAPI
 
 # M5
 autolit.iterate.run_weekly(settings) -> int                       # run_id
-autolit.iterate.evaluate(db, settings) -> dict                    # sufficient、message、methods（AUC 與信賴區間）
+autolit.iterate.evaluate(db, settings) -> dict                    # sufficient、message、raters、methods（AUC 與信賴區間）
 autolit.iterate.comparison(db, candidate_id) -> dict              # comparisons、needed、candidate_wins
 autolit.iterate.activate(db, version_id) -> None                  # 切換或還原排序版本
 autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
@@ -189,7 +197,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
 | `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence` |
 | `calibration_items` | M2 | 介面依 `position` 顯示，標記完成前不顯示分數與 `stratum` |
-| `feedback` | M4 | 只新增不修改；每次寫入該論文的完整狀態，因為 `latest_feedback` 只看最後一筆 |
+| `feedback` | M4 | 只新增不修改；`rater` 是 `user` 或 `expert`，每次寫入該標記者對該論文的完整狀態 |
 | `proposals` | M5 新增，M4 更新 `status`、`user_note`、`decided_at` | 新增時一律是 `pending` |
 | `ranker_versions` | M5 | 同時只有一個 `active` |
 | `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
@@ -200,7 +208,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 
 **研究提案**：`proposals.body` 是 JSON：
 
-- `basis`：`feedback`（來自標記為值得讀的論文）或 `recommendations`（標記太少，改用推薦過的論文，介面要說明）。
+- `basis`：`feedback`（使用者標記為值得讀的論文）、`expert`（專家代評為值得讀的論文）或 `recommendations`（標記太少，改用推薦過的論文，介面要說明）。
 - `gap`、`hypothesis`、`counter_evidence`、`experiment`、`resources`、`risks`：文字。
 - `support`：`[{paper_id, title, quote, why}]`，至少 3 篇，引句已核對。
 - `status`：`partial`（已有部分解法）或 `not_found`（本次檢索範圍內未找到直接解法）。

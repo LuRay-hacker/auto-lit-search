@@ -169,4 +169,25 @@ MIGRATIONS: list[str] = [
         INSERT INTO papers_fts (rowid, title, abstract) VALUES (new.id, new.title, new.abstract);
     END;
     """,
+    # 2：區分使用者本人與專家代評。同一篇有使用者的判斷時，一律以使用者為準
+    """
+    DROP VIEW latest_feedback;
+    ALTER TABLE feedback ADD COLUMN rater TEXT NOT NULL DEFAULT 'user'
+        CHECK (rater IN ('user', 'expert'));
+    CREATE VIEW latest_feedback AS
+        WITH latest AS (
+            SELECT * FROM feedback WHERE id IN (SELECT max(id) FROM feedback GROUP BY paper_id, rater)
+        ),
+        own AS (SELECT * FROM latest WHERE rater = 'user'),
+        expert AS (SELECT * FROM latest WHERE rater = 'expert')
+        SELECT own.* FROM own LEFT JOIN expert ON expert.paper_id = own.paper_id
+        WHERE own.worth_reading IS NOT NULL OR expert.worth_reading IS NULL
+        UNION ALL
+        SELECT expert.id, expert.paper_id, expert.run_id, expert.context, expert.worth_reading,
+            expert.novelty, expert.extension, own.reading_state, expert.reason,
+            coalesce(own.note, expert.note), expert.created_at, expert.rater
+        FROM expert LEFT JOIN own ON own.paper_id = expert.paper_id
+        WHERE own.id IS NULL
+            OR (own.worth_reading IS NULL AND expert.worth_reading IS NOT NULL);
+    """,
 ]

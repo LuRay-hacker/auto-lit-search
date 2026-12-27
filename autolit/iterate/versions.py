@@ -26,7 +26,7 @@ def activate(db: Database, version_id: int) -> None:
 
 
 def comparison(db: Database, candidate_id: int) -> dict[str, Any]:
-    """統計候選版本的勝負。只計入兩版選擇不同、且使用者已標記的論文。"""
+    """統計候選版本的勝負。只計入兩版選擇不同、且使用者本人已標記的論文。"""
     rows = db.all(
         """
         SELECT r.ranker_version_id = :candidate AS from_candidate, f.worth_reading
@@ -35,7 +35,7 @@ def comparison(db: Database, candidate_id: int) -> dict[str, Any]:
         JOIN latest_feedback f ON f.paper_id = r.paper_id
         WHERE json_extract(runs.stats, '$.candidate_version_id') = :candidate
           AND r.slot = 'ranked' AND r.ranker_version_id IS NOT NULL
-          AND f.worth_reading IS NOT NULL
+          AND f.worth_reading IS NOT NULL AND f.rater = 'user'
         ORDER BY r.run_id, r.position LIMIT :limit
         """,
         {"candidate": candidate_id, "limit": COMPARISONS},
@@ -50,7 +50,14 @@ def comparison(db: Database, candidate_id: int) -> dict[str, Any]:
 
 def advance(db: Database, settings: Settings) -> str:
     """每週呼叫一次：比較完成就決定去留，沒有比較時每月最多提出一個候選。回傳說明。"""
-    if candidate := ranker_version(db, "candidate"):
+    candidate = ranker_version(db, "candidate")
+    if candidate and _outdated(db, candidate.params):
+        with db.tx():
+            db.execute(
+                "UPDATE ranker_versions SET status = 'retired' WHERE id = ?", (candidate.id,)
+            )
+        return _propose(db, settings, wait=False)
+    if candidate:
         result = comparison(db, candidate.id)
         if "p_value" not in result:
             return f"新版比較中：{result['comparisons']}/{COMPARISONS} 次，尚無結論"
@@ -63,11 +70,19 @@ def advance(db: Database, settings: Settings) -> str:
     return _propose(db, settings)
 
 
-def _propose(db: Database, settings: Settings) -> str:
+def _outdated(db: Database, params: RankerParams) -> bool:
+    """候選只學過專家代評，而使用者本人的標記已經夠多時，改從使用者的標記重新學習。"""
+    learned = params.preference.raters if params.preference else {}
+    return (
+        "expert" in learned and "user" not in learned and learning.enough(learning.user_labels(db))
+    )
+
+
+def _propose(db: Database, settings: Settings, *, wait: bool = True) -> str:
     from autolit import ranking
 
     last = db.one("SELECT max(created_at) FROM ranker_versions WHERE parent_id IS NOT NULL")[0]
-    if last and datetime.now(UTC) - datetime.fromisoformat(last) < _INTERVAL:
+    if wait and last and datetime.now(UTC) - datetime.fromisoformat(last) < _INTERVAL:
         return "距離上次提出修改不到 28 天"
     labels = learning.load_labels(db)
     if not learning.enough(labels):
@@ -81,6 +96,7 @@ def _propose(db: Database, settings: Settings) -> str:
         return "標記過的論文中，已完成評估的太少，無法回測"
     held_out = learning.out_of_fold(vectors, labels)
     trained = learning.train(vectors, labels, settings.embedding.model)
+    trained.raters = learning.raters(db)
 
     def backtest(params: RankerParams) -> float:
         preference = held_out if params.preference else None
@@ -112,7 +128,15 @@ def _variants(base: RankerParams, trained: Any) -> list[tuple[RankerParams, str]
     novelty = base.novelty_weight
     extension = base.extension_weight
     return [
-        (liked, "依標記更新個人偏好"),
+        (liked, _learned_from(trained.raters)),
         (base.model_copy(update={"novelty_weight": novelty * 2}), "提高方法新穎的權重"),
         (base.model_copy(update={"extension_weight": extension * 2}), "提高延伸空間的權重"),
     ]
+
+
+def _learned_from(raters: dict[str, int]) -> str:
+    if "expert" not in raters:
+        return "依你的標記更新個人偏好"
+    if "user" not in raters:
+        return "依專家代評調整排序"
+    return "依你的標記與專家代評調整排序"

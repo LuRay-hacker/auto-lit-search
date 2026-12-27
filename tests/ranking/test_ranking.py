@@ -212,6 +212,12 @@ def test_pool_rules(db, settings):
     db.execute(
         "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', 1)", (marked,)
     )
+    # 專家代評過的論文，使用者還沒看過，仍可推薦。
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading, rater) "
+        "VALUES (?, 'calibration', 1, 'expert')",
+        (published,),
+    )
     pool = prefilter.candidate_pool(db, settings)
     assert pool == [published, fresh]
     assert old not in pool

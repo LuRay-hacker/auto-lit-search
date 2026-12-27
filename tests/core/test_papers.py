@@ -95,3 +95,42 @@ def test_failed_transaction_rolls_back(db):
         upsert_paper(db, preprint(), source="arxiv", external_id="a")
         raise RuntimeError
     assert count(db) == 0
+
+
+def test_user_feedback_wins_over_expert(db):
+    pid, _ = upsert_paper(db, preprint(), source="arxiv", external_id="a")
+
+    def add(rater, worth, reason=None, state=None):
+        db.execute(
+            "INSERT INTO feedback (paper_id, context, worth_reading, reason, reading_state, rater) "
+            "VALUES (?, 'calibration', ?, ?, ?, ?)",
+            (pid, worth, reason, state, rater),
+        )
+        rows = db.all("SELECT * FROM latest_feedback")
+        assert len(rows) == 1
+        return tuple(rows[0][k] for k in ("rater", "worth_reading", "reason", "reading_state"))
+
+    assert add("expert", 1, "新機制") == ("expert", 1, "新機制", None)
+    # 使用者只加閱讀狀態時，判斷仍來自專家。
+    assert add("user", None, state="later") == ("expert", 1, "新機制", "later")
+    assert add("user", 0, "離題", "later") == ("user", 0, "離題", "later")
+    assert add("expert", 1, "再次確認") == ("user", 0, "離題", "later")
+    # 使用者取消判斷後，改回參考專家的標記。
+    assert add("user", None) == ("expert", 1, "再次確認", None)
+
+
+def test_old_feedback_belongs_to_the_user(tmp_path, monkeypatch):
+    from autolit.core import db as module
+
+    path = tmp_path / "old.sqlite"
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "MIGRATIONS", module.MIGRATIONS[:1])
+        with module.Database(path) as old:
+            pid, _ = upsert_paper(old, preprint(), source="arxiv", external_id="a")
+            old.execute(
+                "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', 1)",
+                (pid,),
+            )
+    with module.Database(path) as new:
+        row = new.one("SELECT * FROM latest_feedback")
+        assert (row["rater"], row["worth_reading"]) == ("user", 1)

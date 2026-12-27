@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from autolit.core import Database, Settings, open_db
-from autolit.iterate import learning, proposals, versions
+from autolit.iterate import proposals, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
@@ -120,11 +120,10 @@ def _proposal_due(db: Database) -> bool:
     )
     if not last:
         return True
-    if last["basis"] != "feedback":
-        # 上次還沒有標記可用。有了標記就不必等滿一個月。
-        liked = sum(learning.load_labels(db).values())
-        if liked >= proposals.MIN_SUPPORT:
-            return True
+    # 有了更能代表使用者的標記，就不必等滿一個月。
+    order = proposals.BASES.index
+    if order(proposals.available_basis(db)) < order(last["basis"]):
+        return True
     return datetime.now(UTC) - datetime.fromisoformat(last["created_at"]) >= _PROPOSAL_INTERVAL
 
 

@@ -19,6 +19,8 @@ from autolit.core import (
 from autolit.iterate import learning
 
 MIN_SUPPORT = 3
+# 提案依據，由最能代表使用者的開始：本人標記、專家代評、推薦過的論文。
+BASES = ("feedback", "expert", "recommendations")
 _MAX_PAPERS = 30
 _PER_QUERY = 6
 
@@ -175,12 +177,21 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
     return ids
 
 
+def available_basis(db: Database) -> str:
+    """目前最好的依據。BASES 越前面越能代表使用者。"""
+    if sum(learning.user_labels(db).values()) >= MIN_SUPPORT:
+        return "feedback"
+    if sum(learning.load_labels(db).values()) >= MIN_SUPPORT:
+        return "expert"
+    return "recommendations"
+
+
 def _source_papers(db: Database) -> tuple[list[Paper], str]:
-    """優先用標記為值得讀的論文；太少時才用推薦過、且沒有被否決的論文。"""
-    liked = [pid for pid, label in learning.load_labels(db).items() if label]
-    basis = "feedback"
-    if len(liked) < MIN_SUPPORT:
-        basis = "recommendations"
+    """依序採用：使用者標記值得讀、專家代評值得讀、推薦過且沒有被否決的論文。"""
+    basis = available_basis(db)
+    labels = learning.user_labels(db) if basis == "feedback" else learning.load_labels(db)
+    liked = [pid for pid, label in labels.items() if label]
+    if basis == "recommendations":
         rows = db.all(
             "SELECT DISTINCT r.paper_id FROM recommendations r "
             "LEFT JOIN latest_feedback f ON f.paper_id = r.paper_id "

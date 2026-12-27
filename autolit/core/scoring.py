@@ -20,6 +20,8 @@ class Preference(BaseModel):
     embedding_model: str
     coef: list[float]
     intercept: float = 0.0
+    # 訓練用的標記來自誰，例如 {"expert": 50}。介面據此說明，不把專家標記當成個人偏好。
+    raters: dict[str, int] = Field(default_factory=dict)
 
     def scores(self, vectors: dict[int, np.ndarray]) -> dict[int, float]:
         """分數越高越符合偏好。呼叫前要確認向量模型相同。"""

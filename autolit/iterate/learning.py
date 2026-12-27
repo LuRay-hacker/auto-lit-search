@@ -26,11 +26,29 @@ _REPEATS = 10
 
 
 def load_labels(db: Database) -> dict[int, int]:
-    """使用者明確標記過的論文。沒有標記不算負評。"""
+    """明確標記過的論文，使用者的標記優先於專家代評。沒有標記不算負評。"""
     rows = db.all(
         "SELECT paper_id, worth_reading FROM latest_feedback WHERE worth_reading IS NOT NULL"
     )
     return {row["paper_id"]: row["worth_reading"] for row in rows}
+
+
+def user_labels(db: Database) -> dict[int, int]:
+    """只有使用者本人的標記。"""
+    rows = db.all(
+        "SELECT paper_id, worth_reading FROM latest_feedback "
+        "WHERE worth_reading IS NOT NULL AND rater = 'user'"
+    )
+    return {row["paper_id"]: row["worth_reading"] for row in rows}
+
+
+def raters(db: Database) -> dict[str, int]:
+    """目前有效的標記各來自誰。"""
+    rows = db.all(
+        "SELECT rater, count(*) AS n FROM latest_feedback "
+        "WHERE worth_reading IS NOT NULL GROUP BY rater"
+    )
+    return {row["rater"]: row["n"] for row in rows}
 
 
 def enough(labels: dict[int, int]) -> bool:
@@ -108,6 +126,7 @@ def evaluate(db: Database, settings: Settings) -> dict[str, Any]:
     labels = load_labels(db)
     report: dict[str, Any] = {
         "labels": len(labels),
+        "raters": raters(db),
         "worth_reading": sum(labels.values()),
         "sufficient": enough(labels),
         "methods": {},

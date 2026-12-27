@@ -24,7 +24,7 @@ class Ranked:
 def candidate_pool(
     db: Database, settings: Settings, *, include_recommended: bool = False
 ) -> list[int]:
-    """本週新論文，加上尚未推薦、也沒有標記過的已發表論文。"""
+    """本週新論文，加上尚未推薦、使用者也沒有標記過的已發表論文。專家代評過的仍可推薦給使用者。"""
     last = db.one(
         "SELECT max(started_at) AS at FROM runs WHERE kind = 'recommend' AND status = 'done'"
     )["at"]
@@ -37,7 +37,7 @@ def candidate_pool(
         SELECT id FROM papers p
         WHERE coalesce(abstract, '') <> ''
           AND (pub_status = 'published' OR substr(coalesce(published_at, created_at), 1, 10) >= :cutoff)
-          AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.paper_id = p.id)
+          AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.paper_id = p.id AND f.rater = 'user')
           AND (:all OR NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id))
         ORDER BY id
         """,

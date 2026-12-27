@@ -30,10 +30,10 @@ def add_papers(db, count, start=0):
     ]
 
 
-def label(db, pid, worth):
+def label(db, pid, worth, rater="user"):
     db.execute(
-        "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', ?)",
-        (pid, worth),
+        "INSERT INTO feedback (paper_id, context, worth_reading, rater) VALUES (?, 'weekly', ?, ?)",
+        (pid, worth, rater),
     )
 
 
@@ -98,6 +98,30 @@ def test_random_labels_do_not_look_learnable(db, settings, labelled):
     labels = {p: i % 2 for i, p in enumerate(labelled)}
     result = learning.auc(learning.out_of_fold(vectors, labels), labels)
     assert result["low"] < 0.5 < result["high"] or result["auc"] < 0.5
+
+
+def test_expert_labels_are_disclosed_and_give_way_to_the_user(db, settings, labelled):
+    db.execute("UPDATE feedback SET rater = 'expert'")
+    assert iterate.evaluate(db, settings)["raters"] == {"expert": 50}
+    assert "專家代評" in versions.advance(db, settings)
+    first = ranker_version(db, "candidate")
+    assert first.params.preference.raters == {"expert": 50}
+    # 專家的標記不計入線上比較。
+    run = db.execute(
+        "INSERT INTO runs (kind, status, stats) VALUES ('recommend', 'done', ?)",
+        (json.dumps({"candidate_version_id": first.id}),),
+    ).lastrowid
+    db.execute(
+        "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh, "
+        "ranker_version_id) VALUES (?, ?, 1, 'ranked', 'x', ?)",
+        (run, labelled[0], first.id),
+    )
+    assert iterate.comparison(db, first.id)["comparisons"] == 0
+
+    for i, pid in enumerate(labelled):
+        label(db, pid, i % 2)
+    assert "依你的標記" in versions.advance(db, settings)
+    assert ranker_version(db, "candidate").params.preference.raters == {"user": 50}
 
 
 def play(db, candidate_id, wins, total):
@@ -235,7 +259,13 @@ def test_labels_trigger_new_proposals_before_a_month(db):
         "INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"recommendations\"}')"
     )
     assert not weekly._proposal_due(db)
-    for pid in add_papers(db, 3):
+    ids = add_papers(db, 3)
+    for pid in ids:
+        label(db, pid, 1, "expert")
+    assert weekly._proposal_due(db)
+    db.execute("INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"expert\"}')")
+    assert not weekly._proposal_due(db)
+    for pid in ids:
         label(db, pid, 1)
     assert weekly._proposal_due(db)
     db.execute("INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"feedback\"}')")
