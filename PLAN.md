@@ -120,7 +120,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 | 本地初篩後留下 | 60 篇 | BM25、向量相似度、偏好分數，以倒數排名融合（RRF） |
 | 摘要評估後留下 | 20 篇 | 主分析模型，每批 10 篇；其中 4 個名額留給主題較遠者 |
 | 深讀後留下 | 12 篇 | 對 20 篇讀全文，並與資料庫中相近的既有論文比較 |
-| 推薦 | 10 篇 | 新穎與延伸空間各自排名後等權合併，再套用多樣性限制 |
+| 推薦 | 10 篇 | 新穎與延伸空間各自排名後等權合併，再套用多樣性限制。同分時先比主題相關度，再比本地初篩分數 |
 
 估計每週主分析約 30 次呼叫：摘要評估 6 次、深讀 20 次、排序 3 次、其他 1 次。複查把最後 12 篇分成 2 批。已評估過且提示版本相同的論文不重算。沒有合法免費全文的論文沿用摘要評估，不直接淘汰。
 
@@ -234,7 +234,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `papers`、`paper_sources` | M1，只透過 `upsert_paper` | 不直接寫 SQL，避免繞過去重 |
 | `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
-| `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence` |
+| `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence`。`reason_zh` 是三行：白話說明、論文做了什麼、系統推測的延伸方向（舊資料只有一行） |
 | `calibration_items` | M2 | 介面依 `position` 顯示，標記完成前不顯示分數與 `stratum` |
 | `feedback` | M4 | 只新增不修改；`rater` 是 `user` 或 `expert`，每次寫入該標記者對該論文的完整狀態 |
 | `proposals` | M5 新增，M4 更新 `status`、`user_note`、`decided_at` | 新增時一律是 `pending` |

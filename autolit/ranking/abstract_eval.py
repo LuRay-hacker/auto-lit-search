@@ -26,7 +26,20 @@ TOPICS = [
 NOVELTY_TYPES = ["new_mechanism", "new_combination", "new_setting", "tuning"]
 EXTENSION_ITEMS = ["limitation", "next_step", "unsolved", "resources", "feasible"]
 
-_PROMPT = """你是協助研究生找研究方向的論文審查員。請只根據標題與摘要，逐篇評估下方論文。
+# 三個欄位分開，讀者才分得出哪些是論文的內容，哪些是系統的推測。
+REASON_RULES = """- plain_zh：用一句白話說明這篇在解決什麼問題，讓沒讀過相關論文的人也看得懂。
+- did_zh：一到兩句，說明論文做了什麼、方法新在哪裡。只寫{source}支持的內容，不寫「首創」「沒有人做過」。
+- idea_zh：一句，提出你推測可以怎麼延伸。這不是論文的結論，不要寫成論文已經證明。
+- 以上三項用繁體中文（台灣用語），專有名詞保留英文，不換行。"""
+_REASON_FIELDS = ("plain_zh", "did_zh", "idea_zh")
+# 只改說明文字、沒有改評分標準的版本，沿用舊版本的評估，不必重新消耗額度。
+_SAME_SCORING = {
+    "abstract-8caae7e454": "abstract-aabde9a1d0",
+    "deep-455e8b0912": "deep-0251a018a4",
+}
+
+_PROMPT = (
+    """你是協助研究生找研究方向的論文審查員。請只根據標題與摘要，逐篇評估下方論文。
 
 研究主題：
 {topic}
@@ -56,7 +69,9 @@ extension 五項，各給 0、1 或 2：
 
 其他欄位：
 - topic：最主要的主題群。
-- reason_zh：繁體中文（台灣用語）2 到 3 句。先說方法新在哪裡，再說可以往哪裡延伸。專有名詞保留英文。只寫摘要支持的內容，不寫「首創」「沒有人做過」。
+"""
+    + REASON_RULES.format(source="摘要")
+    + """
 - novelty_quote：支持新穎判斷的摘要原文。
 - extension_quote：支持延伸判斷的摘要原文。
 - 兩段引句都要從該篇摘要逐字複製一段連續英文，8 到 40 個詞，不翻譯、不改寫、不用刪節號。
@@ -67,6 +82,7 @@ extension 五項，各給 0、1 或 2：
 
 {papers}
 """
+)
 
 
 def object_schema(properties: dict[str, Any]) -> dict[str, Any]:
@@ -80,6 +96,19 @@ def object_schema(properties: dict[str, Any]) -> dict[str, Any]:
 
 def integer_schema(high: int) -> dict[str, Any]:
     return {"type": "integer", "minimum": 0, "maximum": high}
+
+
+REASON_SCHEMA = {name: {"type": "string", "minLength": 1} for name in _REASON_FIELDS}
+
+
+def join_reason(item: dict[str, Any]) -> str:
+    """推薦理由存成三行：白話說明、論文做了什麼、系統推測的延伸方向。"""
+    return "\n".join(" ".join(item[name].split()) for name in _REASON_FIELDS)
+
+
+def version_tag(name: str, content: str) -> str:
+    tag = f"{name}-" + hashlib.sha256(content.encode()).hexdigest()[:10]
+    return _SAME_SCORING.get(tag, tag)
 
 
 SCHEMA = object_schema(
@@ -96,7 +125,7 @@ SCHEMA = object_schema(
                         {name: integer_schema(2) for name in EXTENSION_ITEMS}
                     ),
                     "topic": {"type": "string", "enum": TOPICS},
-                    "reason_zh": {"type": "string", "minLength": 1},
+                    **REASON_SCHEMA,
                     "novelty_quote": {"type": "string"},
                     "extension_quote": {"type": "string"},
                 }
@@ -109,7 +138,7 @@ SCHEMA = object_schema(
 def prompt_version(settings: Settings) -> str:
     """提示、格式或主題改變時會得到新版本，舊評估不會被誤用。"""
     content = _PROMPT + json.dumps(SCHEMA, sort_keys=True) + topic_text(settings)
-    return "abstract-" + hashlib.sha256(content.encode()).hexdigest()[:10]
+    return version_tag("abstract", content)
 
 
 def topic_text(settings: Settings) -> str:
@@ -182,7 +211,7 @@ def _to_result(item: dict[str, Any], paper: Paper) -> dict[str, Any]:
         "relevance": item["relevance"],
         "novelty": item["novelty"],
         "extension": sum(item["extension"].values()),
-        "reason_zh": item["reason_zh"].strip(),
+        "reason_zh": join_reason(item),
         "evidence": evidence,
         "grounded": grounded,
         "novelty_type": item["novelty_type"],

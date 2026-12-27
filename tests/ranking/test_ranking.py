@@ -92,7 +92,9 @@ def judge(prompt, **override):
                 "novelty_type": "new_mechanism",
                 "extension": dict.fromkeys(abstract_eval.EXTENSION_ITEMS, p["id"] % 3),
                 "topic": TOPICS[p["id"] % len(TOPICS)],
-                "reason_zh": "提出新的檢索機制。",
+                "plain_zh": "白話",
+                "did_zh": "提出新的檢索\n機制。",
+                "idea_zh": "推測",
                 "novelty_quote": " ".join(words[:8]),
                 "extension_quote": " ".join(words[-8:]),
                 **override,
@@ -400,7 +402,9 @@ def read(prompt):
         ],
         "limitation_zh": "無法處理長表格。",
         "next_step_zh": "比較不同表格長度。",
-        "reason_zh": "讀過全文的理由。",
+        "plain_zh": "白話",
+        "did_zh": "讀過全文的理由。",
+        "idea_zh": "推測",
         "novelty_quote": f"routes every query through paper specific module number {module} here",
         "extension_quote": f"limitation is that module {module} cannot handle very long tables",
     }
@@ -447,7 +451,7 @@ def test_deep_reads_fulltext_and_averages_review(db, settings, monkeypatch, no_f
     for row in rows:
         source = "abstract" if row["paper_id"] in no_fulltext else "fulltext"
         assert {e["source"] for e in json.loads(row["evidence"])} == {source}
-        assert (row["reason_zh"] == "讀過全文的理由。") == (source == "fulltext")
+        assert (row["reason_zh"] == "白話\n讀過全文的理由。\n推測") == (source == "fulltext")
     stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
     assert stats["deep_read"] + stats["no_fulltext"] == 20 and stats["reviewed"] == 12
     assert stats["no_fulltext"] > 0

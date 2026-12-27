@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -21,10 +20,14 @@ from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import (
     EXTENSION_ITEMS,
     NOVELTY_TYPES,
+    REASON_RULES,
+    REASON_SCHEMA,
     TOPICS,
     integer_schema,
+    join_reason,
     object_schema,
     topic_text,
+    version_tag,
 )
 
 MAX_CHARS = 60_000
@@ -66,7 +69,9 @@ _PROMPT = (
 - closest：從 neighbors 選出最接近的 1 到 3 篇，id 照抄；difference_zh 用一句話說明本文在目的、機制、評估或應用領域的差異。neighbors 都不相近時回傳空陣列。
 - limitation_zh：論文承認的限制，或實驗顯示的失敗情況。沒有就寫「論文未說明」。
 - next_step_zh：一個可驗證的下一步實驗，說明要比較什麼、用什麼指標。
-- reason_zh：繁體中文（台灣用語）2 到 3 句。先說方法新在哪裡，再說可以往哪裡延伸。專有名詞保留英文。只寫全文支持的內容，不寫「首創」「沒有人做過」。
+"""
+    + REASON_RULES.format(source="全文")
+    + """
 - novelty_quote：支持新穎判斷的原文。
 - extension_quote：支持延伸判斷的原文，優先引用限制、失敗分析或未來工作。
 - 兩段引句都要從 fulltext 逐字複製一段連續英文，8 到 40 個詞，不翻譯、不改寫、不用刪節號，避開公式與表格。
@@ -114,7 +119,7 @@ SCHEMA = object_schema(
         },
         "limitation_zh": _TEXT,
         "next_step_zh": _TEXT,
-        "reason_zh": _TEXT,
+        **REASON_SCHEMA,
         "novelty_quote": {"type": "string"},
         "extension_quote": {"type": "string"},
     }
@@ -147,7 +152,7 @@ class DeepItem:
 
 def _version(name: str, settings: Settings, prompt: str, schema: dict[str, Any]) -> str:
     content = prompt + json.dumps(schema, sort_keys=True) + topic_text(settings)
-    return f"{name}-" + hashlib.sha256(content.encode()).hexdigest()[:10]
+    return version_tag(name, content)
 
 
 def deep_version(settings: Settings) -> str:
@@ -240,7 +245,7 @@ def _to_result(reply: dict[str, Any], item: DeepItem) -> dict[str, Any]:
         "relevance": reply["relevance"],
         "novelty": reply["novelty"],
         "extension": sum(reply["extension"].values()),
-        "reason_zh": reply["reason_zh"].strip(),
+        "reason_zh": join_reason(reply),
         "evidence": evidence,
         "grounded": grounded,
         "novelty_type": reply["novelty_type"],
