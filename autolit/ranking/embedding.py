@@ -1,0 +1,69 @@
+"""本地向量。每篇論文只算一次，存進 embeddings。"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+import httpx
+import numpy as np
+
+from autolit.core import Database, Settings, get_papers
+from autolit.ranking.errors import RankingError
+
+_BATCH = 32
+_TASK = "Given a research topic, retrieve papers that study this topic"
+
+
+def embed(settings: Settings, texts: list[str]) -> np.ndarray:
+    """回傳已正規化的 float32 矩陣，每列對應一段文字。"""
+    url = settings.embedding.base_url.rstrip("/") + "/api/embed"
+    model = settings.embedding.model
+    try:
+        response = httpx.post(url, json={"model": model, "input": texts}, timeout=300)
+        if response.status_code == 404:
+            raise RankingError(f"缺少向量模型，請先執行：ollama pull {model}")
+        response.raise_for_status()
+        matrix = np.asarray(response.json()["embeddings"], dtype=np.float32)
+    except (httpx.HTTPError, ValueError, KeyError) as exc:
+        raise RankingError(f"無法計算向量，請確認 Ollama 已啟動：{exc}") from exc
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True) if matrix.ndim == 2 else None
+    if norms is None or len(matrix) != len(texts) or not np.all(norms > 0):
+        raise RankingError("Ollama 回傳的向量數量或內容不正確")
+    return matrix / norms
+
+
+def paper_vectors(
+    db: Database, settings: Settings, paper_ids: Iterable[int]
+) -> dict[int, np.ndarray]:
+    """取得論文向量，缺少的才計算。每批各自存檔，中斷後不必重算。"""
+    ids = list(paper_ids)
+    model = settings.embedding.model
+    stored = {
+        row["paper_id"]: np.frombuffer(row["vector"], dtype=np.float32)
+        for row in db.all("SELECT paper_id, vector FROM embeddings WHERE model = ?", (model,))
+    }
+    missing = get_papers(db, [pid for pid in ids if pid not in stored])
+    for start in range(0, len(missing), _BATCH):
+        batch = missing[start : start + _BATCH]
+        matrix = embed(settings, [f"{p.title}\n{p.abstract or ''}" for p in batch])
+        with db.tx():
+            for paper, vector in zip(batch, matrix, strict=True):
+                db.execute(
+                    "INSERT OR REPLACE INTO embeddings (paper_id, model, vector) VALUES (?, ?, ?)",
+                    (paper.id, model, vector.tobytes()),
+                )
+                stored[paper.id] = vector
+    return {pid: stored[pid] for pid in ids if pid in stored}
+
+
+def topic_similarity(
+    settings: Settings, vectors: dict[int, np.ndarray], terms: list[str]
+) -> dict[int, float]:
+    """與主題的相似度：整體描述與最接近的子題各占一半。"""
+    if not vectors:
+        return {}
+    queries = [settings.topics.description, *terms]
+    topics = embed(settings, [f"Instruct: {_TASK}\nQuery:{q}" for q in queries])
+    scores = np.stack(list(vectors.values())) @ topics.T
+    best_term = scores[:, 1:].max(axis=1) if terms else scores[:, 0]
+    return dict(zip(vectors, ((scores[:, 0] + best_term) / 2).tolist(), strict=True))
