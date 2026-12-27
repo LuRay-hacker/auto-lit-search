@@ -9,6 +9,7 @@ from autolit import iterate, llm, ranking, sources
 from autolit.core import FetchReport, LLMError, Paper, open_db, ranker_version, upsert_paper
 from autolit.core.llm import FakeProvider
 from autolit.iterate import learning, proposals, versions, weekly
+from autolit.sources import cloud
 
 ABSTRACT = "Our method fails when the retrieved passages contradict each other in long documents."
 
@@ -219,7 +220,7 @@ def test_proposals_without_real_quotes_are_rejected(db, settings):
 
 @pytest.fixture
 def flow(monkeypatch):
-    calls = {"fetch": 0, "recommend": 0, "fail": True}
+    calls = {"fetch": 0, "recommend": 0, "fail": True, "cloud_errors": {}}
 
     def fetch(db, settings, *, sources):
         calls["fetch"] += 1
@@ -235,6 +236,9 @@ def flow(monkeypatch):
         return db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
 
     monkeypatch.setattr(sources, "fetch", fetch)
+    monkeypatch.setattr(
+        cloud, "fetch_cloud", lambda *a: FetchReport(errors=dict(calls["cloud_errors"]))
+    )
     monkeypatch.setattr(sources, "enrich", lambda *a: 0)
     monkeypatch.setattr(ranking, "recommend", recommend)
     monkeypatch.setattr(llm, "get_llm", lambda *a: FakeProvider({}))
@@ -260,14 +264,17 @@ def test_weekly_resumes_after_failure(settings, flow):
 def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
     flow["fail"] = False
     iterate.run_weekly(settings, "daily")
-    assert (flow["limit"], flow["sources"]) == (2, None)
+    assert flow["limit"] == 2
+    # 雲端正常時，電腦只抓雲端沒有的來源。
+    assert set(flow["sources"]) == set(sources.SOURCES) - {"arxiv", "openalex"}
     with open_db(settings) as db:
         assert not iterate.due(db, settings, "daily")
         assert iterate.due(db, settings, "weekly")
         db.execute("UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')")
         assert iterate.due(db, settings, "daily")
+    flow["cloud_errors"] = {"arxiv": "雲端還沒有這個來源的結果"}
     iterate.run_weekly(settings, "daily")
-    # 隔天只抓 arXiv，失敗過的研究提案也不會天天重試。
+    # 隔天只補抓雲端缺少的 arXiv，失敗過的研究提案也不會天天重試。
     assert flow["sources"] == ["arxiv"]
     with open_db(settings) as db:
         rows = db.all("SELECT stats FROM runs WHERE kind = 'daily' ORDER BY id")

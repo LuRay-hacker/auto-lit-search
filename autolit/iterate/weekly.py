@@ -97,13 +97,28 @@ def due(db: Database, settings: Settings, mode: Mode = "weekly") -> bool:
 
 
 def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:
-    """每日模式只抓 arXiv。會議與期刊更新慢，一週抓一次全部來源就夠。"""
+    """先取回雲端每天抓好的 arXiv 與 OpenAlex，雲端有缺漏的來源才由電腦直接抓。
+
+    其他會議與期刊更新慢，每日模式一週抓一次就夠。
+    """
     from autolit import sources
+    from autolit.sources import cloud
 
     full = mode == "weekly" or not _recent_step(db, "fetch", _FULL_FETCH, "result.full")
-    report = sources.fetch(db, settings, sources=None if full else ["arxiv"])
-    # 有來源失敗時，明天再抓一次全部來源。
-    return {**report.model_dump(), "full": full and not report.errors}
+    online = cloud.fetch_cloud(db, settings)
+    wanted = [
+        name
+        for name in sources.SOURCES
+        if (name in online.errors if name in cloud.SOURCES else full)
+    ]
+    result: dict[str, Any] = {"cloud": online.model_dump()}
+    if wanted:
+        # 不指定日期，才會從上次成功的日期接續，補齊雲端缺漏的部分。
+        report = sources.fetch(db, settings, sources=wanted)
+        result["direct"] = report.model_dump()
+        full = full and not report.errors
+    # 有來源失敗時不算完整，明天會再抓一次。
+    return {**result, "full": full}
 
 
 def _recent_step(db: Database, name: str, within: timedelta, field: str) -> bool:
