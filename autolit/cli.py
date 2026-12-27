@@ -98,6 +98,24 @@ def weekly(
 
 
 @app.command()
+def schedule(
+    action: Annotated[str, typer.Argument(help="on、off 或 status")] = "status",
+    at: Annotated[datetime, typer.Option(formats=["%H:%M"], help="每天檢查的時間")] = "09:00",
+) -> None:
+    """設定每週自動執行。"""
+    from autolit.iterate import schedule as tasks
+
+    if action == "on":
+        tasks.enable(f"{at:%H:%M}")
+    elif action == "off":
+        tasks.disable()
+    elif action != "status":
+        raise typer.BadParameter("請輸入 on、off 或 status")
+    state = tasks.status()
+    typer.echo(f"自動執行：已開啟，下次檢查 {state['next']}" if state else "自動執行：未開啟")
+
+
+@app.command()
 def evaluate() -> None:
     """用標記回測目前的排序。"""
     from autolit import iterate
@@ -168,13 +186,28 @@ def doctor() -> None:
         raise typer.Exit(1)
 
 
+def _log_to_file() -> None:
+    """排程執行時沒有視窗，結果與錯誤改寫入 data/logs。"""
+    folder = load_settings().data_dir / "logs"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{datetime.now():%Y-%m}.log"
+    sys.stdout = sys.stderr = path.open("a", encoding="utf-8", buffering=1)
+    print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {' '.join(sys.argv[1:])}")
+
+
 def main() -> None:
+    if sys.stdout is None:
+        _log_to_file()
     # Windows 主控台預設編碼可能印不出中文。
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         app()
-    except (LLMError, NotImplementedError) as exc:
+    except (NotImplementedError, RuntimeError) as exc:
         typer.echo(f"無法完成：{exc}", err=True)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
