@@ -337,7 +337,7 @@ class _Search:
         if self._uncited:
             scope += f"；有 {self._uncited} 篇論文查不到引用紀錄"
         else:
-            scope += "，以及引用相關論文的後續研究"
+            scope += "，以及部分引用相關論文的後續研究"
         return {
             "date": date.today().isoformat(),
             "queries": self.queries,

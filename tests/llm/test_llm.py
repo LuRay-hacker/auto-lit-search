@@ -71,6 +71,21 @@ def test_antigravity_success_without_output_is_an_error(agy_llm, monkeypatch):
         agy_llm.complete_json("p", SCHEMA)
 
 
+def test_antigravity_retries_once_when_a_tool_is_denied(agy_llm, monkeypatch):
+    done = {"status": "SUCCESS", "structured_output": {"count": 1, "note": "x"}}
+    replies = [{"status": "SUCCESS", "error": "command was auto-denied"}, done]
+    sent = []
+
+    def fake(args, **kwargs):
+        assert "--dangerously-skip-permissions" not in args and "--sandbox" in args
+        sent.append(json.loads(kwargs["stdin"])["message"]["content"])
+        return 0, lines({"event": "result", "result": replies.pop(0)}), ""
+
+    monkeypatch.setattr(antigravity, "run", fake)
+    assert agy_llm.complete_json("p", SCHEMA).data["count"] == 1
+    assert len(sent) == 2 and "不要執行指令" in sent[0]
+
+
 def test_low_quota_stops_before_calling():
     guard = QuotaGuard(lambda: [QuotaWindow(name="測試", remaining=0.09)])
     with pytest.raises(QuotaExhausted):

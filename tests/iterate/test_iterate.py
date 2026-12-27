@@ -267,7 +267,7 @@ def test_proposals_are_rewritten_after_reading_and_checked_twice(db, settings, r
     assert (
         body["prior"][0]["fulltext"] and [s["level"] for s in body["support"]].count("direct") == 1
     )
-    assert body["search"]["scope"] == "本機資料庫與 arXiv，以及引用相關論文的後續研究"
+    assert body["search"]["scope"] == "本機資料庫與 arXiv，以及部分引用相關論文的後續研究"
     assert "Existing work" in research["prompts"][0]
     assert "second round" in research["queries"] and "second round" in body["search"]["queries"]
 

@@ -18,6 +18,8 @@ from autolit.llm.quota import QuotaGuard, QuotaWindow
 DEFAULT_MODEL = "gemini-4-carbon-medium"
 # 只用方案內的額度，不扣 Google AI 點數。這個設定只影響本次呼叫，不改使用者的設定。
 NO_CREDITS = json.dumps({"useG1Credits": False})
+# 模型偶爾會想執行指令，無人值守時會被拒絕而沒有結果。不放寬權限，改為要求直接作答並重試一次。
+_NO_TOOLS = "請直接依下方內容作答，不要執行指令、讀寫檔案、上網或使用其他工具。\n\n"
 
 
 def find_agy() -> Path:
@@ -39,6 +41,14 @@ class AntigravityProvider:
         self._quota = QuotaGuard(self.quota)
 
     def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+        try:
+            return self._ask(_NO_TOOLS + prompt, schema)
+        except LLMError as exc:
+            if "auto-denied" not in str(exc):
+                raise
+        return self._ask(_NO_TOOLS + prompt, schema)
+
+    def _ask(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
         self._quota.check()
         started = time.monotonic()
         # 全文提示會超過 Windows 命令列長度上限，所以從標準輸入傳入。

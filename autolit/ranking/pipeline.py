@@ -383,6 +383,8 @@ def _apply_review(
     try:
         opinions = review(run.db, run.settings, reviewer, papers, results)
     except LLMError as exc:
+        # 複查給分較嚴。只有部分論文複查時若照樣平均，等於處罰有複查的論文，所以整批不採用。
+        # 已完成的部分有存檔，下次不必重做。
         run.stats |= {"reviewed": 0, "review_error": str(exc)[:200]}
         return results
     run.stats["reviewed"] = len(opinions)
