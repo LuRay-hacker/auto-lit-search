@@ -1,118 +1,149 @@
-"""最後選文：等權合併、多樣性限制與探索名額。只有計算，不碰資料庫。"""
+"""最後選文：多樣性限制、探索名額與新舊版本交錯。只有計算，不碰資料庫。"""
 
 from __future__ import annotations
 
-from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.stats import rankdata
 
+from autolit.core import interleave
 from autolit.core.settings import Funnel
 
-RECENT_SIMILARITY = 0.9
+# qwen3-embedding:0.6b 實測：初篩前 200 名的兩兩相似度，99.9% 低於 0.83。
+RECENT_SIMILARITY = 0.85
 
 
 @dataclass
 class Candidate:
     paper_id: int
-    relevance: int
-    novelty: int
-    extension: int
     topic: str
     authors: list[str]
     vector: np.ndarray
     topic_similarity: float
-    prefilter_score: float = 0.0
-    score: float = 0.0
+
+
+@dataclass
+class Pick:
+    paper_id: int
+    slot: str  # ranked 或 explore
+    source: str | None  # active、candidate、both；探索與補位為 None
 
 
 @dataclass
 class Selection:
-    picked: list[tuple[Candidate, str]] = field(default_factory=list)  # （論文, ranked 或 explore）
+    picked: list[Pick] = field(default_factory=list)
     rejected: dict[int, str] = field(default_factory=dict)
     relaxed: int = 0  # 因候選不足而放寬主題或團隊上限的篇數
 
 
-def score_candidates(
-    candidates: list[Candidate], novelty_weight: float = 1.0, extension_weight: float = 1.0
-) -> list[Candidate]:
-    """新穎與延伸空間各自排名再加權平均，分數介於 0 與 1。回傳由高到低的排序。"""
-    if not candidates:
-        return []
-    novelty = _percentile([c.novelty for c in candidates])
-    extension = _percentile([c.extension for c in candidates])
-    total = (novelty_weight + extension_weight) or 1.0
-    for i, candidate in enumerate(candidates):
-        candidate.score = float(
-            (novelty_weight * novelty[i] + extension_weight * extension[i]) / total
-        )
-    return sorted(
-        candidates, key=lambda c: (-c.score, -c.relevance, -c.prefilter_score, c.paper_id)
-    )
-
-
-def _percentile(values: list[int]) -> np.ndarray:
-    if len(values) == 1:
-        return np.ones(1)
-    return (rankdata(values, method="average") - 1) / (len(values) - 1)
-
-
 def select(
-    ordered: list[Candidate], funnel: Funnel, limit: int, recent: list[np.ndarray]
+    candidates: dict[int, Candidate],
+    active: list[int],
+    funnel: Funnel,
+    limit: int,
+    recent: list[np.ndarray],
+    *,
+    challenger: list[int] | None = None,
+    seed: int = 0,
 ) -> Selection:
-    """ordered 必須已由高到低排序。"""
+    """active 與 challenger 是新舊版本各自由高到低的排序。"""
     out = Selection()
-    available = []
-    for candidate in ordered:
-        if any(float(candidate.vector @ old) > RECENT_SIMILARITY for old in recent):
-            out.rejected[candidate.paper_id] = "與近 8 週推薦過度相似"
-        else:
-            available.append(candidate)
+    repeated = {
+        pid
+        for pid, c in candidates.items()
+        if any(float(c.vector @ old) > RECENT_SIMILARITY for old in recent)
+    }
+    out.rejected.update(dict.fromkeys(repeated, "與近 8 週推薦過度相似"))
+    active = [pid for pid in active if pid not in repeated]
+    ranked_slots = limit - min(funnel.explore, limit // 2)
 
-    explore_slots = min(funnel.explore, limit // 2)
-    _take(available, out, funnel, limit - explore_slots, "ranked")
+    if challenger is None:
+        kept, blocked = _limit(candidates, active, funnel, ranked_slots)
+        out.picked = [Pick(pid, "ranked", "active") for pid in kept]
+        out.rejected.update(blocked)
+    else:
+        challenger = [pid for pid in challenger if pid not in repeated]
+        out.picked = _interleaved(candidates, active, challenger, funnel, ranked_slots, seed)
 
     # 探索只看排名在前段的論文，優先選還沒出現的主題群與離主題較遠者。
-    chosen = {c.paper_id for c, _ in out.picked}
-    seen_topics = {c.topic for c, _ in out.picked}
-    rest = [c for c in available if c.paper_id not in chosen][: limit * 2]
-    middle = float(np.median([c.topic_similarity for c in available])) if available else 0.0
-    rest.sort(key=lambda c: (c.topic in seen_topics, c.topic_similarity > middle, -c.score))
-    _take(rest, out, funnel, limit, "explore")
+    chosen = [p.paper_id for p in out.picked]
+    seen_topics = {candidates[pid].topic for pid in chosen}
+    rest = [pid for pid in active if pid not in chosen][: limit * 2]
+    middle = np.median([candidates[pid].topic_similarity for pid in active]) if active else 0
+    rest.sort(
+        key=lambda pid: (
+            candidates[pid].topic in seen_topics,
+            candidates[pid].topic_similarity > middle,
+        )
+    )
+    explore, blocked = _limit(candidates, rest, funnel, limit - len(chosen), chosen)
+    # 候選不足時可能連排序名額都沒填滿，探索仍不超過原定名額。
+    explore = explore[: limit - ranked_slots]
+    out.rejected.update(blocked)
 
-    if len(out.picked) < limit:
-        chosen = {c.paper_id for c, _ in out.picked}
-        extra = [c for c in available if c.paper_id not in chosen][: limit - len(out.picked)]
-        out.picked += [(c, "ranked") for c in extra]
-        out.relaxed = len(extra)
+    chosen += explore
+    extra = [pid for pid in active if pid not in chosen][: limit - len(chosen)]
+    out.relaxed = len(extra)
+    out.picked += [Pick(pid, "ranked", None) for pid in extra]
+    out.picked += [Pick(pid, "explore", None) for pid in explore]
 
-    out.picked.sort(key=lambda item: (item[1] == "explore", -item[0].score))
-    chosen = {c.paper_id for c, _ in out.picked}
-    for candidate in available:
-        if candidate.paper_id in chosen:
-            out.rejected.pop(candidate.paper_id, None)
-        else:
-            out.rejected.setdefault(candidate.paper_id, f"排名未進前 {limit}")
+    chosen_ids = {p.paper_id for p in out.picked}
+    out.rejected = {
+        pid: out.rejected.get(pid, f"排名未進前 {limit}")
+        for pid in candidates
+        if pid not in chosen_ids
+    }
     return out
 
 
-def _take(
-    candidates: list[Candidate], out: Selection, funnel: Funnel, until: int, slot: str
-) -> None:
-    for candidate in candidates:
-        if len(out.picked) >= until:
-            return
-        picked = [c for c, _ in out.picked]
-        if Counter(c.topic for c in picked)[candidate.topic] >= funnel.max_per_topic:
-            out.rejected[candidate.paper_id] = "同主題群已達上限"
-        elif _team_count(candidate, picked) >= funnel.max_per_team:
-            out.rejected[candidate.paper_id] = "同團隊已達上限"
+def _limit(
+    candidates: dict[int, Candidate],
+    order: Iterable[int],
+    funnel: Funnel,
+    count: int,
+    already: Iterable[int] = (),
+) -> tuple[list[int], dict[int, str]]:
+    """依序取 count 篇，略過超過主題或團隊上限的論文。回傳入選者與略過原因。"""
+    chosen = [candidates[pid] for pid in already]
+    kept: list[int] = []
+    blocked: dict[int, str] = {}
+    for pid in order:
+        if len(kept) >= count:
+            break
+        candidate = candidates[pid]
+        if sum(c.topic == candidate.topic for c in chosen) >= funnel.max_per_topic:
+            blocked[pid] = "同主題群已達上限"
+        elif sum(_same_team(candidate, c) for c in chosen) >= funnel.max_per_team:
+            blocked[pid] = "同團隊已達上限"
         else:
-            out.picked.append((candidate, slot))
+            chosen.append(candidate)
+            kept.append(pid)
+    return kept, blocked
 
 
-def _team_count(candidate: Candidate, picked: list[Candidate]) -> int:
+def _same_team(a: Candidate, b: Candidate) -> bool:
     """有任何共同作者就視為同一團隊。"""
-    names = {name.casefold() for name in candidate.authors}
-    return sum(1 for c in picked if names & {name.casefold() for name in c.authors})
+    return bool({n.casefold() for n in a.authors} & {n.casefold() for n in b.authors})
+
+
+def _interleaved(
+    candidates: dict[int, Candidate],
+    active: list[int],
+    challenger: list[int],
+    funnel: Funnel,
+    count: int,
+    seed: int,
+) -> list[Pick]:
+    """兩版各自套用上限後輪流選文。合併後若超過上限，移除該篇再重選。"""
+    dropped: set[int] = set()
+    while True:
+        orders = [
+            _limit(candidates, [p for p in order if p not in dropped], funnel, len(order))[0]
+            for order in (active, challenger)
+        ]
+        mixed = interleave(*orders, count, seed)
+        _, blocked = _limit(candidates, [pid for pid, _ in mixed], funnel, count)
+        if not blocked:
+            return [Pick(pid, "ranked", source) for pid, source in mixed]
+        dropped.add(next(iter(blocked)))

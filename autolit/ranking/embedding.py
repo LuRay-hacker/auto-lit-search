@@ -58,12 +58,16 @@ def paper_vectors(
 
 def topic_similarity(
     settings: Settings, vectors: dict[int, np.ndarray], terms: list[str]
-) -> dict[int, float]:
-    """與主題的相似度：整體描述與最接近的子題各占一半。"""
+) -> tuple[dict[int, float], dict[int, str]]:
+    """回傳與主題的相似度，以及每篇最接近的子題。相似度由整體描述與該子題各占一半。"""
     if not vectors:
-        return {}
+        return {}, {}
     queries = [settings.topics.description, *terms]
     topics = embed(settings, [f"Instruct: {_TASK}\nQuery:{q}" for q in queries])
     scores = np.stack(list(vectors.values())) @ topics.T
-    best_term = scores[:, 1:].max(axis=1) if terms else scores[:, 0]
-    return dict(zip(vectors, ((scores[:, 0] + best_term) / 2).tolist(), strict=True))
+    best = scores[:, 1:].argmax(axis=1)
+    blended = (scores[:, 0] + scores[:, 1:].max(axis=1)) / 2
+    nearest = [terms[i] for i in best]
+    return dict(zip(vectors, blended.tolist(), strict=True)), dict(
+        zip(vectors, nearest, strict=True)
+    )

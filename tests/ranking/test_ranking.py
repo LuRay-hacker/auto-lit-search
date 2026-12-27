@@ -8,10 +8,19 @@ import numpy as np
 import pytest
 
 from autolit import ranking
-from autolit.core import LLMError, Paper, PubStatus, QuotaExhausted, quote_in_text, upsert_paper
+from autolit.core import (
+    LLMError,
+    Paper,
+    Preference,
+    PubStatus,
+    QuotaExhausted,
+    RankerParams,
+    quote_in_text,
+    upsert_paper,
+)
 from autolit.core.llm import FakeProvider
 from autolit.ranking import RankingError, abstract_eval, embedding, prefilter
-from autolit.ranking.select import Candidate, score_candidates, select
+from autolit.ranking.select import Candidate, select
 
 TOPICS = [t for t in abstract_eval.TOPICS if t != "other"]
 
@@ -205,58 +214,94 @@ def test_pool_rules(db, settings):
 def test_prefilter_puts_topic_first_and_uses_preference(db, settings):
     off = [add(db, i, off_topic=True) for i in range(5)]
     on = [add(db, i) for i in range(10, 15)]
-    params = ranking.RankerParams()
-    order = [pid for pid, _ in prefilter.rank_pool(db, settings, params, off + on)]
+    params = RankerParams()
+    order = [r.paper_id for r in prefilter.rank_pool(db, settings, params, off + on)]
     assert set(order[:5]) == set(on)
 
     liked = on[-1]
-    vector = embedding.paper_vectors(db, settings, [liked])[liked]
-    params.preference = ranking.Preference(
-        embedding_model=settings.embedding.model, coef=vector.tolist()
-    )
+    vector = ranking.embed_papers(db, settings, [liked])[liked]
+    params.preference = Preference(embedding_model=settings.embedding.model, coef=vector.tolist())
     params.preference_weight = 5
-    assert prefilter.rank_pool(db, settings, params, off + on)[0][0] == liked
+    assert prefilter.rank_pool(db, settings, params, off + on)[0].paper_id == liked
+
+    scores = ranking.baseline_scores(db, settings, off + on)
+    for name in ("bm25", "vector"):
+        assert set(scores[name]) == set(off + on)
+        assert min(scores[name][p] for p in on) > max(scores[name][p] for p in off)
 
 
-def candidate(i, **fields):
+def test_prefilter_cut_limits_one_subtopic_but_fills_quota():
+    ranked = [prefilter.Ranked(i, 1 - i / 100, "kg") for i in range(20)]
+    ranked += [prefilter.Ranked(i, 0.5 - i / 100, f"s{i}") for i in range(20, 40)]
+    dropped = prefilter.cut(ranked, 12)
+    kept = {r.paper_id for r in ranked} - set(dropped)
+    assert len(kept) == 12 and len(kept & set(range(20))) == 2
+    assert "子題" in dropped[2] and "初篩" in dropped[39]
+    assert len(prefilter.cut(ranked[:20], 12)) == 8
+
+
+def candidate(i, topic=None, authors=None, similarity=0.5):
     vector = np.zeros(64, dtype=np.float32)
     vector[i] = 1
-    values = {
-        "paper_id": i, "relevance": 8, "novelty": 5, "extension": 5, "topic": f"t{i}",
-        "authors": [f"A{i}"], "vector": vector, "topic_similarity": 0.5,
-    }  # fmt: skip
-    return Candidate(**{**values, **fields})
+    return Candidate(i, topic or f"t{i}", authors or [f"A{i}"], vector, similarity)
 
 
-def test_novelty_and_extension_count_equally():
-    a, b, c = (
-        candidate(0, novelty=9, extension=3),
-        candidate(1, novelty=3, extension=9),
-        candidate(2, novelty=2, extension=2),
+def pick(items, settings, recent=(), **kwargs):
+    pool = {c.paper_id: c for c in items}
+    return select(
+        pool, kwargs.pop("active", list(pool)), settings.funnel, 10, list(recent), **kwargs
     )
-    ordered = score_candidates([c, b, a])
-    assert a.score == b.score > c.score
-    assert ordered[-1] is c
 
 
 def test_diversity_limits(settings):
-    same_topic = [candidate(i, topic="rag", novelty=10) for i in range(6)]
-    same_team = [candidate(i, authors=["Lab Head", f"A{i}"], novelty=9) for i in range(6, 11)]
-    others = [candidate(i, novelty=1) for i in range(11, 25)]
-    result = select(score_candidates(same_topic + same_team + others), settings.funnel, 10, [])
-    picked = {c.paper_id for c, _ in result.picked}
+    items = [candidate(i, topic="rag") for i in range(6)]
+    items += [candidate(i, authors=["Lab Head", f"A{i}"]) for i in range(6, 11)]
+    items += [candidate(i) for i in range(11, 25)]
+    result = pick(items, settings)
+    picked = {p.paper_id for p in result.picked}
     assert len(picked) == 10 and result.relaxed == 0
     assert len(picked & set(range(6))) == 3
     assert len(picked & set(range(6, 11))) == 2
+    assert [p.slot for p in result.picked] == ["ranked"] * 8 + ["explore"] * 2
 
 
 def test_limits_relax_when_candidates_run_out_but_repeats_never_return(settings):
     items = [candidate(i, topic="rag") for i in range(12)]
-    result = select(score_candidates(items), settings.funnel, 10, [items[0].vector])
-    picked = {c.paper_id for c, _ in result.picked}
+    result = pick(items, settings, [items[0].vector])
+    picked = {p.paper_id for p in result.picked}
     assert len(picked) == 10 and result.relaxed == 7
     assert 0 not in picked and "過度相似" in result.rejected[0]
     assert not picked & set(result.rejected)
+
+
+def test_two_versions_share_slots_within_limits(settings):
+    items = [candidate(i, topic="rag" if i % 2 else None) for i in range(40)]
+    for seed in range(20):
+        result = pick(
+            items, settings, active=list(range(30)), challenger=list(range(39, 9, -1)), seed=seed
+        )
+        ranked = [p for p in result.picked if p.slot == "ranked"]
+        assert len(result.picked) == 10 and len(ranked) == 8
+        assert {p.source for p in ranked} == {"active", "candidate"}
+        assert sum(p.paper_id % 2 for p in result.picked) <= 3
+        assert all(p.source is None for p in result.picked if p.slot == "explore")
+
+
+def test_candidate_version_is_recorded(db, settings):
+    for i in range(40):
+        add(db, i)
+    params = RankerParams(novelty_weight=0).model_dump_json()
+    version = db.execute(
+        "INSERT INTO ranker_versions (params, note, status) VALUES (?, '測試', 'candidate')",
+        (params,),
+    ).lastrowid
+    run_id = ranking.recommend(db, settings, FakeProvider(judge))
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    assert stats["candidate_version_id"] == version
+    rows = recs(db, run_id)
+    assert len(rows) == 10
+    assert version in {r["ranker_version_id"] for r in rows}
+    assert all(r["ranker_version_id"] is None for r in rows if r["slot"] == "explore")
 
 
 def test_calibration_is_stratified_and_stable(db, settings):

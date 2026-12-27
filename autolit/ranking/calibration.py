@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 import random
 
-from autolit.core import Database, Settings
+from autolit.core import Database, Settings, ranker_version
 from autolit.ranking.errors import RankingError
-from autolit.ranking.params import active_version, load_params
 from autolit.ranking.prefilter import candidate_pool, rank_pool
 
 _SEED = 20261228
@@ -19,7 +18,8 @@ def sample(db: Database, settings: Settings, n: int) -> list[int]:
     pool = candidate_pool(db, settings, include_recommended=True)
     if len(pool) < n:
         raise RankingError(f"候選論文只有 {len(pool)} 篇，不足以抽出 {n} 篇，請先抓取更多論文")
-    ranked = [pid for pid, _ in rank_pool(db, settings, load_params(db, active_version(db)), pool)]
+    params = ranker_version(db, "active").params
+    ranked = [r.paper_id for r in rank_pool(db, settings, params, pool)]
     order, threshold = _order_by_evaluation(db, settings, ranked)
 
     rng = random.Random(_SEED)

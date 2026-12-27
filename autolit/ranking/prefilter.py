@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-import numpy as np
-
-from autolit.core import Database, Settings
+from autolit.core import Database, RankerParams, Settings
 from autolit.ranking.embedding import paper_vectors, topic_similarity
-from autolit.ranking.params import RankerParams
 
 _RRF_K = 60
+# 單一子題最多占初篩名額的比例，避免用詞特別固定的子題占滿名額。
+_MAX_SHARE = 6
+
+
+@dataclass
+class Ranked:
+    paper_id: int
+    score: float
+    subtopic: str
 
 
 def candidate_pool(
@@ -45,40 +53,72 @@ def topic_terms(settings: Settings, params: RankerParams) -> list[str]:
 
 def rank_pool(
     db: Database, settings: Settings, params: RankerParams, pool: list[int]
-) -> list[tuple[int, float]]:
-    """BM25、向量與偏好各排一次，以倒數排名融合。回傳由高到低的（論文, 分數）。"""
+) -> list[Ranked]:
+    """BM25、向量與偏好各排一次，以倒數排名融合，由高到低回傳。"""
     if not pool:
         return []
     terms = topic_terms(settings, params)
     vectors = paper_vectors(db, settings, pool)
+    similarity, subtopics = topic_similarity(settings, vectors, terms)
     rankings = [
         (params.bm25_weight, _bm25(db, terms, set(pool))),
-        (params.vector_weight, _order(topic_similarity(settings, vectors, terms))),
+        (params.vector_weight, similarity),
     ]
     preference = params.preference
     if preference and preference.embedding_model == settings.embedding.model:
-        coef = np.asarray(preference.coef, dtype=np.float32)
-        liking = {pid: float(vector @ coef) for pid, vector in vectors.items()}
-        rankings.append((params.preference_weight, _order(liking)))
-    scores = dict.fromkeys(pool, 0.0)
-    for weight, order in rankings:
+        rankings.append((params.preference_weight, preference.scores(vectors)))
+    fused = dict.fromkeys(vectors, 0.0)
+    for weight, scores in rankings:
+        order = sorted(scores, key=lambda pid: (-scores[pid], pid))
         for rank, pid in enumerate(order, start=1):
-            scores[pid] += weight / (_RRF_K + rank)
-    return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+            fused[pid] += weight / (_RRF_K + rank)
+    ranked = [Ranked(pid, score, subtopics[pid]) for pid, score in fused.items()]
+    return sorted(ranked, key=lambda r: (-r.score, r.paper_id))
 
 
-def _order(scores: dict[int, float]) -> list[int]:
-    return sorted(scores, key=lambda pid: (-scores[pid], pid))
+def cut(ranked: list[Ranked], keep: int) -> dict[int, str]:
+    """決定初篩淘汰哪些論文，回傳淘汰原因。名額有剩時不限制子題。"""
+    per_subtopic = max(1, keep // _MAX_SHARE)
+    counts: Counter[str] = Counter()
+    kept: list[int] = []
+    skipped: list[int] = []
+    for item in ranked:
+        if len(kept) == keep:
+            break
+        if counts[item.subtopic] < per_subtopic:
+            counts[item.subtopic] += 1
+            kept.append(item.paper_id)
+        else:
+            skipped.append(item.paper_id)
+    refill = keep - len(kept)
+    kept_ids = {*kept, *skipped[:refill]}
+    crowded = set(skipped[refill:])
+    return {
+        r.paper_id: "同子題已有足夠候選" if r.paper_id in crowded else f"初篩排名未進前 {keep}"
+        for r in ranked
+        if r.paper_id not in kept_ids
+    }
 
 
-def _bm25(db: Database, terms: list[str], pool: set[int]) -> list[int]:
+def baseline_scores(
+    db: Database, settings: Settings, paper_ids: list[int]
+) -> dict[str, dict[int, float]]:
+    """回測用的基準分數。沒有命中任何主題詞的論文，BM25 為 0。"""
+    terms = topic_terms(settings, RankerParams())
+    matched = _bm25(db, terms, set(paper_ids))
+    vectors = paper_vectors(db, settings, paper_ids)
+    return {
+        "bm25": {pid: matched.get(pid, 0.0) for pid in vectors},
+        "vector": topic_similarity(settings, vectors, terms)[0],
+    }
+
+
+def _bm25(db: Database, terms: list[str], pool: set[int]) -> dict[int, float]:
+    """只回傳有命中的論文，分數越高越相關。"""
     query = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms if term.strip())
-    if not query:
-        return []
     # 標題權重較高：標題提到主題的論文，通常比只在摘要順帶提到的更相關。
     rows = db.all(
-        "SELECT rowid FROM papers_fts WHERE papers_fts MATCH ? "
-        "ORDER BY bm25(papers_fts, 3.0, 1.0), rowid",
+        "SELECT rowid, bm25(papers_fts, 3.0, 1.0) AS cost FROM papers_fts WHERE papers_fts MATCH ?",
         (query,),
     )
-    return [row["rowid"] for row in rows if row["rowid"] in pool]
+    return {row["rowid"]: -row["cost"] for row in rows if row["rowid"] in pool}

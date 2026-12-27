@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from typing import Literal
 
+import numpy as np
+
 from autolit.core import Database, LLMProvider, Settings
 from autolit.ranking import calibration, pipeline
+from autolit.ranking.embedding import paper_vectors
 from autolit.ranking.errors import RankingError
-from autolit.ranking.params import Preference, RankerParams
+from autolit.ranking.prefilter import baseline_scores
 
 
 def recommend(
@@ -29,4 +32,9 @@ def calibration_sample(db: Database, settings: Settings, n: int = 50) -> list[in
     return calibration.sample(db, settings, n)
 
 
-__all__ = ["Preference", "RankerParams", "RankingError", "calibration_sample", "recommend"]
+def embed_papers(db: Database, settings: Settings, paper_ids: list[int]) -> dict[int, np.ndarray]:
+    """取得已正規化的論文向量，缺少的才計算。"""
+    return paper_vectors(db, settings, paper_ids)
+
+
+__all__ = ["RankingError", "baseline_scores", "calibration_sample", "embed_papers", "recommend"]
