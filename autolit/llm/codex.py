@@ -1,0 +1,154 @@
+"""ChatGPT 訂閱：透過官方 Codex CLI 呼叫。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from autolit.core import LLMError, LLMResult, QuotaExhausted, Settings
+from autolit.llm.process import clean_env, kill_tree, looks_like_quota, run
+from autolit.llm.quota import QuotaGuard, QuotaWindow, from_timestamp
+
+INSTALL_HINT = "npm install --prefix data/tools @openai/codex@0.180.0"
+DEFAULT_MODEL = "gpt-6.3-astra"
+
+
+def find_codex(settings: Settings) -> Path:
+    # 直接使用執行檔。經過 npm 的 .cmd 會多一層程序，中文路徑也較容易出錯。
+    tools = settings.data_dir / "tools" / "node_modules" / "@openai"
+    for path in sorted(tools.glob("codex-*/vendor/*/bin/codex*")):
+        if path.stem == "codex":
+            return path
+    if found := shutil.which("codex.exe" if sys.platform == "win32" else "codex"):
+        return Path(found)
+    raise LLMError(f"找不到 Codex CLI，請在專案資料夾執行：{INSTALL_HINT}")
+
+
+class CodexProvider:
+    name = "codex"
+
+    def __init__(self, settings: Settings) -> None:
+        self.model = settings.llm.models.get("codex") or DEFAULT_MODEL
+        self._timeout = settings.llm.timeout_seconds
+        self._exe = find_codex(settings)
+        self._quota = QuotaGuard(self.quota)
+
+    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+        self._quota.check()
+        started = time.monotonic()
+        # 工作資料夾是空的，模型看不到專案內容。
+        with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:
+            folder = Path(tmp)
+            (folder / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            args = [
+                str(self._exe), "exec", "--json", "--ephemeral", "--ignore-user-config",
+                "--skip-git-repo-check", "--sandbox", "read-only", "--model", self.model,
+                "--output-schema", str(folder / "schema.json"),
+                "--output-last-message", str(folder / "answer.json"), "-",
+            ]  # fmt: skip
+            code, out, err = run(args, cwd=folder, timeout=self._timeout, stdin=prompt)
+            answer = folder / "answer.json"
+            text = answer.read_text(encoding="utf-8") if answer.exists() else ""
+        usage, failure = _parse_events(out)
+        if code != 0 or failure or not text.strip():
+            message = failure or err.strip()[-300:] or "沒有回傳內容"
+            kind = QuotaExhausted if looks_like_quota(message) else LLMError
+            raise kind(f"Codex 呼叫失敗：{message[:300]}")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise LLMError("Codex 回傳的內容不是 JSON") from exc
+        return LLMResult(
+            data=data,
+            provider=self.name,
+            model=self.model,
+            seconds=time.monotonic() - started,
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+        )
+
+    def quota(self) -> list[QuotaWindow]:
+        reply = _rpc(self._exe, "account/rateLimits/read")
+        limits = reply.get("rateLimits") or {}
+        windows = []
+        for key, name in (("primary", "ChatGPT 5 小時"), ("secondary", "ChatGPT 每週")):
+            if window := limits.get(key):
+                windows.append(
+                    QuotaWindow(
+                        name=name,
+                        remaining=max(0.0, 1 - window["usedPercent"] / 100),
+                        resets_at=from_timestamp(window.get("resetsAt")),
+                    )
+                )
+        return windows
+
+
+def _parse_events(output: str) -> tuple[dict[str, Any], str | None]:
+    usage: dict[str, Any] = {}
+    failure = None
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "turn.completed":
+            # 重新連線等暫時錯誤也會產生 error 事件，最後完成就算成功。
+            usage, failure = event.get("usage") or {}, None
+        elif event.get("type") == "turn.failed":
+            failure = str((event.get("error") or {}).get("message") or "未知錯誤")
+        elif event.get("type") == "error":
+            failure = str(event.get("message") or "未知錯誤")
+    return usage, failure
+
+
+def _rpc(exe: Path, method: str, timeout: float = 20) -> dict[str, Any]:
+    """向 Codex 的 app-server 查詢一次資料。"""
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        process = subprocess.Popen(
+            [str(exe), "app-server"],
+            env=clean_env(),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=flags,
+        )
+    except OSError as exc:
+        raise LLMError(f"無法啟動 Codex：{exc}") from exc
+    timer = threading.Timer(timeout, process.kill)
+    timer.start()
+    try:
+        client = {"name": "autolit", "title": "autolit", "version": "0.1"}
+        for message in (
+            {"id": 1, "method": "initialize", "params": {"clientInfo": client}},
+            {"method": "initialized"},
+            {"id": 2, "method": method},
+        ):
+            process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        for line in process.stdout:
+            try:
+                reply = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == 2:
+                if "result" in reply:
+                    return reply["result"]
+                break
+        raise LLMError("無法讀取 Codex 額度")
+    except OSError as exc:
+        raise LLMError("無法讀取 Codex 額度") from exc
+    finally:
+        timer.cancel()
+        kill_tree(process)

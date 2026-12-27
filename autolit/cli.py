@@ -106,6 +106,31 @@ def propose(count: Annotated[int, typer.Option(min=1, help="提案數量")] = 3)
     typer.echo(f"已新增 {len(ids)} 個提案，等待你決定。")
 
 
+@app.command()
+def doctor() -> None:
+    """檢查模型工具、登入狀態與剩餘額度。"""
+    from autolit import llm
+
+    settings = load_settings()
+    healthy = True
+    for role, label in (("primary", "主分析"), ("reviewer", "複查")):
+        if not getattr(settings.llm, role):
+            typer.echo(f"{label}：未設定")
+            continue
+        try:
+            provider = llm.get_llm(settings, role)
+            windows = provider.quota() if hasattr(provider, "quota") else []
+        except LLMError as exc:
+            typer.echo(f"{label}：{exc}")
+            healthy = False
+            continue
+        typer.echo(f"{label}：{provider.name}（{provider.model}）")
+        for window in windows:
+            typer.echo(f"  {window.name}額度剩餘 {window.remaining:.0%}")
+    if not healthy:
+        raise typer.Exit(1)
+
+
 def main() -> None:
     # Windows 主控台預設編碼可能印不出中文。
     for stream in (sys.stdout, sys.stderr):

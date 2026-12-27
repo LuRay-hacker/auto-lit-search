@@ -38,16 +38,14 @@ funnel:
   max_per_team: 2
 
 llm:
-  # 可用值：codex、antigravity、gemini_api、ollama、fake
+  # 可用值：codex、antigravity、ollama
   primary: codex
   reviewer: antigravity
   fallback: null
   timeout_seconds: 600
-  # null 代表使用該工具的預設模型
   models:
-    codex: null
+    codex: gpt-6.3-astra
     antigravity: gemini-4-carbon-medium
-    gemini_api: null
     ollama: null
 
 embedding:
