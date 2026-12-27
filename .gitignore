@@ -1,0 +1,56 @@
+# 本機專用：舊版紀錄與舊資料（絕不上傳）
+/舊版記錄/
+
+# 憑證與個人設定
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+auth.json
+credentials*.json
+*.local.yaml
+*.local.toml
+.claude/settings.local.json
+
+# 執行資料：資料庫、論文檔、標記、模型輸出
+/data/
+/downloads/
+/logs/
+/tmp/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.pdf
+*.jsonl.gz
+*.log
+
+# 模型檔
+/models/
+*.gguf
+*.safetensors
+*.onnx
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# 前端
+node_modules/
+
+# 系統與編輯器
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
