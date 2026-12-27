@@ -27,6 +27,7 @@ sources:
   paperlists: [iclr2026, icml2026, nips2026, colm2026, nips2025]
 
 funnel:
+  # 每次最多新評估幾篇摘要、新讀幾篇全文。評估過的論文會留在候補，不重複呼叫模型。
   prefilter: 60
   abstract_keep: 20
   abstract_explore: 4
@@ -36,6 +37,14 @@ funnel:
   min_relevance: 6
   max_per_topic: 3
   max_per_team: 2
+
+# 每日模式每天的上限。七天合計要低於上面的每週模式，額度消耗才不會增加。
+daily:
+  evaluate: 8
+  deep: 2
+  recommend: 2
+  # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。
+  min_quality: 15
 
 llm:
   # 可用值：codex、antigravity、ollama

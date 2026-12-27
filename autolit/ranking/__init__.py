@@ -21,15 +21,21 @@ def recommend(
     *,
     depth: Literal["abstract", "deep"] = "abstract",
     limit: int = 10,
+    daily: bool = False,
 ) -> int:
-    """選出推薦論文，回傳 run_id。有未完成的同類流程時續跑，不重複呼叫模型。"""
+    """選出推薦論文，回傳 run_id。有未完成的同類流程時續跑，不重複呼叫模型。
+
+    daily 使用每日模式的上限。沒有夠好的論文時，可能少推薦或不推薦。
+    """
     reviewer = None
     if depth == "deep" and settings.llm.reviewer:
         try:
             reviewer = get_llm(settings, "reviewer")
         except LLMError:
             reviewer = None  # 沒有安裝複查工具時，仍以主分析完成推薦
-    return pipeline.run_recommend(db, settings, llm, depth=depth, limit=limit, reviewer=reviewer)
+    return pipeline.run_recommend(
+        db, settings, llm, depth=depth, limit=limit, reviewer=reviewer, daily=daily
+    )
 
 
 def calibration_sample(db: Database, settings: Settings, n: int = 50) -> list[int]:

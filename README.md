@@ -12,8 +12,10 @@
 | 指令 | 用途 |
 |---|---|
 | `uv run autolit serve --open` | 開啟網頁 |
-| `uv run autolit weekly` | 立即執行一次每週流程，中斷後再執行會續跑 |
-| `uv run autolit schedule on` | 開啟每週自動執行，`off` 關閉 |
+| `uv run autolit daily` | 立即執行一次每日流程：少量分析，最多推薦 2 篇 |
+| `uv run autolit weekly` | 立即執行一次每週流程：完整分析，推薦 10 篇 |
+| `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週，`--at 21:00` 改時間 |
+| `uv run autolit schedule off` | 關閉自動執行 |
 | `uv run autolit evaluate` | 用標記回測推薦準度 |
 | `uv run autolit propose` | 產生研究方向提案 |
 | `uv run autolit doctor` | 檢查模型工具與剩餘額度 |

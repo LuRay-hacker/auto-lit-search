@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,8 +23,9 @@ from autolit.core import (
     interleave,
     ranker_version,
 )
-from autolit.ranking.abstract_eval import evaluate_abstracts
-from autolit.ranking.deep_eval import DeepItem, evaluate_deep, review
+from autolit.ranking import evaluations
+from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
+from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
 from autolit.ranking.prefilter import candidate_pool, cut, rank_pool, topic_terms
@@ -47,6 +49,7 @@ class _Run:
     settings: Settings
     id: int
     versions: dict[str, RankerVersion]
+    llm: LLMProvider
     pools: dict[str, dict[int, float]] = field(default_factory=dict)
     vectors: dict[int, np.ndarray] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
@@ -74,9 +77,14 @@ def run_recommend(
     depth: str,
     limit: int,
     reviewer: LLMProvider | None = None,
+    daily: bool = False,
 ) -> int:
-    run_id, versions = _open_run(db, settings, depth)
-    run = _Run(db, settings, run_id, versions)
+    run_id, versions = _open_run(db, settings, depth, daily)
+    if daily:
+        settings = _daily_settings(settings, run_id)
+    run = _Run(db, settings, run_id, versions, llm)
+    if daily:
+        run.stats["mode"] = "daily"
     if "candidate" in versions:
         run.stats["candidate_version_id"] = versions["candidate"].id
     try:
@@ -84,6 +92,7 @@ def run_recommend(
         if depth == "deep":
             ranking, results, deep_rows = _deep_stage(run, llm, reviewer, ranking, results, rows)
             rows += deep_rows
+        weak = _drop_weak(ranking, results, settings.daily.min_quality) if daily else {}
         selection = select(
             ranking.candidates,
             ranking.orders["active"],
@@ -91,7 +100,9 @@ def run_recommend(
             limit,
             challenger=ranking.orders.get("candidate"),
             seed=run_id,
+            recent=_recent_picks(run) if daily else None,
         )
+        selection.rejected |= weak
         run.stats |= {"recommended": len(selection.picked), "relaxed": selection.relaxed}
         with db.tx():
             _record(db, run_id, rows)
@@ -107,6 +118,51 @@ def run_recommend(
             "UPDATE runs SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], run_id)
         )
         raise
+
+
+def _daily_settings(settings: Settings, run_id: int) -> Settings:
+    """把漏斗縮成每日的量。每天只有兩個名額，所以每五篇約有一篇探索，由 run_id 決定哪幾天。"""
+    daily = settings.daily
+    funnel = settings.funnel.model_copy(
+        update={
+            "prefilter": daily.evaluate,
+            "abstract_keep": daily.deep,
+            "abstract_explore": 0,
+            "deep_keep": daily.recommend * 2,
+            "explore": int(random.Random(run_id).random() < 0.4),
+        }
+    )
+    return settings.model_copy(update={"funnel": funnel})
+
+
+def _drop_weak(ranking: _Ranking, results: Results, minimum: int) -> dict[int, str]:
+    """移除品質不足的論文，寧可少推薦。回傳淘汰原因。"""
+    weak = {}
+    for pid in list(ranking.candidates):
+        quality = results[pid]["novelty"] + results[pid]["extension"]
+        if quality < minimum:
+            weak[pid] = f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum}"
+            del ranking.candidates[pid]
+    for name, order in ranking.orders.items():
+        ranking.orders[name] = [pid for pid in order if pid not in weak]
+    return weak
+
+
+def _recent_picks(run: _Run) -> list[Candidate]:
+    """近七天推薦過的論文，讓每日的小清單合起來仍維持多樣。"""
+    rows = run.db.all(
+        "SELECT DISTINCT paper_id FROM recommendations "
+        "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')"
+    )
+    papers = get_papers(run.db, [row["paper_id"] for row in rows])
+    known = _evaluated(run, "abstract", [p.id for p in papers])
+    return [Candidate(p.id, known[p.id]["topic"], p.authors, 0) for p in papers if p.id in known]
+
+
+def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
+    """目前的主分析模型與提示已完成的評估。"""
+    version = prompt_version if stage == "abstract" else deep_version
+    return evaluations.load(run.db, stage, run.llm, version(run.settings), paper_ids)
 
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
@@ -141,11 +197,16 @@ def _deep_stage(
     rows: list[Row],
 ) -> tuple[_Ranking, Results, list[Row]]:
     funnel = run.settings.funnel
-    items, without = _collect_fulltext(run, _reading_queue(run, ranking))
-    run.stats |= {"no_fulltext": len(without), "deep_read": len(items)}
-    if not items:
+    # 以前讀過、或已知沒有全文的論文直接沿用結果，不佔這次的名額。
+    known = _evaluated(run, "deep", list(ranking.candidates))
+    tried = _tried_before(run)
+    items, without = _collect_fulltext(run, _reading_queue(run, ranking, {*known, *tried}))
+    run.stats |= {"no_fulltext": len(without), "deep_read": len(items) + _read_so_far(run)}
+    kept = get_papers(run.db, [pid for pid in ranking.candidates if pid in known or pid in tried])
+    without += [p for p in kept if p.id not in known]
+    chosen = [item.paper for item in items] + [p for p in kept if p.id in known] + without
+    if not chosen:
         raise RankingError("候選論文都無法取得全文")
-    chosen = [item.paper for item in items] + without
     reading = {p.id for p in chosen}
     for index, (stage, pid, score, reason) in enumerate(rows):
         if reason is None and pid not in reading:
@@ -153,7 +214,7 @@ def _deep_stage(
 
     # 沒有免費全文的論文（多半是付費會議）沿用摘要評估，否則永遠不會被推薦。
     # 引句的 source 是 abstract，介面可據此標示。
-    results = evaluate_deep(run.db, run.settings, llm, items)
+    results = known | evaluate_deep(run.db, run.settings, llm, items)
     results |= {p.id: abstracts[p.id] for p in without}
     failed = _failures(run.settings, list(reading), results)
     passed = [p for p in chosen if p.id not in failed]
@@ -177,17 +238,39 @@ def _deep_stage(
     return ranking, results, _rows("deep", ranking, failed)
 
 
-def _reading_queue(run: _Run, ranking: _Ranking) -> list[int]:
-    """要深讀的論文。多數依排名，並保留名額給離主題較遠者。"""
+def _tried_before(run: _Run) -> set[int]:
+    """以前的執行已進到深讀階段的論文。"""
+    rows = run.db.all(
+        "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'deep' AND run_id <> ?",
+        (run.id,),
+    )
+    return {row["paper_id"] for row in rows}
+
+
+def _read_so_far(run: _Run) -> int:
+    """這次執行在中斷前已讀完幾篇，續跑時要從名額扣除。"""
+    return run.db.one(
+        "SELECT count(*) FROM evaluations WHERE stage = 'deep' AND provider = ? AND model = ? "
+        "AND created_at >= (SELECT started_at FROM runs WHERE id = ?) "
+        "AND paper_id NOT IN (SELECT paper_id FROM run_candidates WHERE stage = 'deep' AND run_id <> ?)",
+        (run.llm.name, run.llm.model, run.id, run.id),
+    )[0]
+
+
+def _reading_queue(run: _Run, ranking: _Ranking, skip: set[int]) -> list[int]:
+    """這次要新讀的論文。多數依排名，並保留名額給離主題較遠者。"""
     funnel, candidates = run.settings.funnel, ranking.candidates
-    order = ranking.merged(run.id)
-    explore = min(funnel.abstract_explore, funnel.abstract_keep - 1)
-    main = shortlist(candidates, order, funnel, funnel.abstract_keep - explore, scale=2)
+    order = [pid for pid in ranking.merged(run.id) if pid not in skip]
+    count = funnel.abstract_keep - _read_so_far(run)
+    if count <= 0 or not order:
+        return []
+    explore = min(funnel.abstract_explore, count - 1)
+    main = shortlist(candidates, order, funnel, count - explore, scale=2)
     middle = np.median([c.topic_similarity for c in candidates.values()])
     rest = [pid for pid in order if pid not in main]
     far = [pid for pid in rest if candidates[pid].topic_similarity <= middle][:explore]
     # 離主題較遠者不足時，依排名補滿。
-    return (main + far + [pid for pid in rest if pid not in far])[: funnel.abstract_keep]
+    return (main + far + [pid for pid in rest if pid not in far])[:count]
 
 
 def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list[Paper]]:
@@ -196,6 +279,8 @@ def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], list
 
     items: list[DeepItem] = []
     without: list[Paper] = []
+    if not queue:
+        return items, without
     corpus = _Corpus(run)
     for pid in queue:
         try:
@@ -279,13 +364,19 @@ def _rank(run: _Run, papers: list[Paper], results: Results) -> _Ranking:
     return ranking
 
 
-def _open_run(db: Database, settings: Settings, depth: str) -> tuple[int, dict[str, RankerVersion]]:
+def _open_run(
+    db: Database, settings: Settings, depth: str, daily: bool
+) -> tuple[int, dict[str, RankerVersion]]:
     """續跑同一種 depth 最近一次未完成的流程；太舊的不再續跑，避免推薦過期的候選。"""
+    # 每日模式隔天就重新開始，才會納入新論文。
+    window = "-20 hours" if daily else f"-{settings.sources.since_days} days"
+    mode = "daily" if daily else "weekly"
     with db.tx():
         last = db.one(
             "SELECT *, started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) AS fresh "
-            "FROM runs WHERE kind = 'recommend' AND depth = ? ORDER BY id DESC LIMIT 1",
-            (f"-{settings.sources.since_days} days", depth),
+            "FROM runs WHERE kind = 'recommend' AND depth = ? "
+            "AND coalesce(json_extract(stats, '$.mode'), 'weekly') = ? ORDER BY id DESC LIMIT 1",
+            (window, depth, mode),
         )
         if last and last["status"] != "done" and last["fresh"]:
             db.execute(
@@ -298,11 +389,12 @@ def _open_run(db: Database, settings: Settings, depth: str) -> tuple[int, dict[s
             return last["id"], versions
         db.execute(
             "UPDATE runs SET status = 'failed', error = '逾期未完成，已由新的執行取代' "
-            "WHERE kind = 'recommend' AND depth = ? AND status = 'running'",
-            (depth,),
+            "WHERE kind = 'recommend' AND depth = ? AND status = 'running' "
+            "AND coalesce(json_extract(stats, '$.mode'), 'weekly') = ?",
+            (depth, mode),
         )
         versions = {"active": ranker_version(db, "active")}
-        stats = {}
+        stats: dict[str, Any] = {"mode": "daily"} if daily else {}
         if candidate := ranker_version(db, "candidate"):
             versions["candidate"] = candidate
             stats["candidate_version_id"] = candidate.id
@@ -320,7 +412,10 @@ def _version(db: Database, version_id: int) -> RankerVersion:
 
 
 def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
-    """回傳留下的論文與分數，依名次排序。續跑時沿用同一批候選。"""
+    """回傳留下的論文與分數，依名次排序。續跑時沿用同一批候選。
+
+    評估過的論文全部保留；名額只用在還沒評估的論文，否則舊論文會佔滿名額。
+    """
     db, settings = run.db, run.settings
     stage = "prefilter" if name == "active" else f"prefilter_{name}"
     query = (
@@ -331,7 +426,10 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
         ranked = rank_pool(db, settings, params, candidate_pool(db, settings))
         if not ranked:
             raise RankingError("沒有可推薦的候選論文，請先抓取新論文")
-        dropped = cut(ranked, settings.funnel.prefilter)
+        known = _evaluated(run, "abstract", [r.paper_id for r in ranked])
+        # 新舊版本共用同一個名額上限。
+        quota = max(1, settings.funnel.prefilter // len(run.versions))
+        dropped = cut([r for r in ranked if r.paper_id not in known], quota)
         with db.tx():
             _record(
                 db, run.id, [(stage, r.paper_id, r.score, dropped.get(r.paper_id)) for r in ranked]

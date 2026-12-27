@@ -42,6 +42,15 @@ class Funnel(_Section):
     max_per_team: int = Field(gt=0)
 
 
+class Daily(_Section):
+    """每日模式的上限。其餘規則沿用 funnel。"""
+
+    evaluate: int = Field(gt=0)
+    deep: int = Field(gt=0)
+    recommend: int = Field(gt=0)
+    min_quality: int = Field(ge=0, le=20)
+
+
 class LLM(_Section):
     primary: str
     reviewer: str | None = None
@@ -64,6 +73,7 @@ class Settings(_Section):
     topics: Topics
     sources: Sources
     funnel: Funnel
+    daily: Daily
     llm: LLM
     embedding: Embedding
     web: Web

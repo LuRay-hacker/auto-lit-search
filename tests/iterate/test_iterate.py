@@ -221,12 +221,14 @@ def test_proposals_without_real_quotes_are_rejected(db, settings):
 def flow(monkeypatch):
     calls = {"fetch": 0, "recommend": 0, "fail": True}
 
-    def fetch(db, settings):
+    def fetch(db, settings, *, sources):
         calls["fetch"] += 1
+        calls["sources"] = sources
         add_papers(db, 3)
         return FetchReport(fetched=3)
 
-    def recommend(db, settings, model, *, depth, limit):
+    def recommend(db, settings, model, *, depth, limit, daily):
+        calls["limit"] = limit
         calls["recommend"] += 1
         if calls["fail"]:
             raise LLMError("額度用完")
@@ -253,6 +255,23 @@ def test_weekly_resumes_after_failure(settings, flow):
         # 沒有足夠論文可提案時留下原因，但不影響每週推薦。
         assert "error" in steps["proposals"]
         assert not iterate.due(db, settings)
+
+
+def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
+    flow["fail"] = False
+    iterate.run_weekly(settings, "daily")
+    assert (flow["limit"], flow["sources"]) == (2, None)
+    with open_db(settings) as db:
+        assert not iterate.due(db, settings, "daily")
+        assert iterate.due(db, settings, "weekly")
+        db.execute("UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')")
+        assert iterate.due(db, settings, "daily")
+    iterate.run_weekly(settings, "daily")
+    # 隔天只抓 arXiv，失敗過的研究提案也不會天天重試。
+    assert flow["sources"] == ["arxiv"]
+    with open_db(settings) as db:
+        rows = db.all("SELECT stats FROM runs WHERE kind = 'daily' ORDER BY id")
+        assert ["proposals" in json.loads(r["stats"])["steps"] for r in rows] == [True, False]
 
 
 def test_only_one_weekly_run_at_a_time(settings):

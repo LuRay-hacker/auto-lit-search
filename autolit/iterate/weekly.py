@@ -1,4 +1,4 @@
-"""每週流程。每一步完成就存檔，中斷後從下一步續跑。"""
+"""定期流程，分成每日與每週兩種模式。每一步完成就存檔，中斷後從下一步續跑。"""
 
 from __future__ import annotations
 
@@ -8,24 +8,29 @@ import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from autolit.core import Database, Settings, open_db
 from autolit.iterate import proposals, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
+_PROPOSAL_RETRY = timedelta(days=6, hours=12)
+_FULL_FETCH = timedelta(days=6, hours=12)
+
+Mode = Literal["daily", "weekly"]
 
 
 class AlreadyRunning(RuntimeError):
-    """另一個每週流程正在執行。"""
+    """另一個流程正在執行。"""
 
 
-def run_weekly(settings: Settings) -> int:
-    from autolit import llm, ranking, sources
+def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
+    """執行一次流程，回傳推薦的 run_id。漏跑幾天時也只做一次的量，不會補跑多次。"""
+    from autolit import llm, sources
 
     with _lock(settings), open_db(settings) as db:
-        run_id, steps = _open(db, settings)
+        run_id, steps = _open(db, settings, mode)
 
         def step(name: str, action: Callable[[], Any], *, required: bool = False) -> Any:
             """已完成的步驟直接沿用結果。非必要步驟失敗時記錄後繼續。"""
@@ -46,11 +51,11 @@ def run_weekly(settings: Settings) -> int:
             return steps[name].get("result")
 
         try:
-            step("fetch", lambda: sources.fetch(db, settings).model_dump())
+            step("fetch", lambda: _fetch(db, settings, mode))
             step("versions", lambda: versions.advance(db, settings))
             recommended = step(
                 "recommend",
-                lambda: _recommend(db, settings, llm.get_llm(settings, "primary"), ranking),
+                lambda: _recommend(db, settings, llm.get_llm(settings, "primary"), mode),
                 required=True,
             )
             step("enrich", lambda: sources.enrich(db, settings, _papers(db, recommended)))
@@ -75,8 +80,14 @@ def run_weekly(settings: Settings) -> int:
         return recommended
 
 
-def due(db: Database, settings: Settings) -> bool:
-    """距離上次完成是否已滿一週。排程每天檢查，關機錯過也會補跑。"""
+def due(db: Database, settings: Settings, mode: Mode = "weekly") -> bool:
+    """這次該不該執行。排程每天檢查一次，關機錯過時會在開機後補跑。"""
+    if mode == "daily":
+        last = db.one(
+            "SELECT max(started_at) FROM runs WHERE kind IN ('daily', 'weekly') AND status = 'done'"
+        )[0]
+        today = datetime.now().astimezone().date()
+        return not last or datetime.fromisoformat(last).astimezone().date() < today
     last = db.one("SELECT max(started_at) FROM runs WHERE kind = 'weekly' AND status = 'done'")[0]
     if not last:
         return True
@@ -85,27 +96,54 @@ def due(db: Database, settings: Settings) -> bool:
     return datetime.now(UTC) - datetime.fromisoformat(last) >= wait
 
 
-def _recommend(db: Database, settings: Settings, model: Any, ranking: Any) -> int:
-    limit = settings.funnel.weekly
-    try:
-        return ranking.recommend(db, settings, model, depth="deep", limit=limit)
-    except NotImplementedError:
-        return ranking.recommend(db, settings, model, depth="abstract", limit=limit)
+def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:
+    """每日模式只抓 arXiv。會議與期刊更新慢，一週抓一次全部來源就夠。"""
+    from autolit import sources
+
+    full = mode == "weekly" or not _recent_step(db, "fetch", _FULL_FETCH, "result.full")
+    report = sources.fetch(db, settings, sources=None if full else ["arxiv"])
+    # 有來源失敗時，明天再抓一次全部來源。
+    return {**report.model_dump(), "full": full and not report.errors}
 
 
-def _open(db: Database, settings: Settings) -> tuple[int, dict[str, Any]]:
+def _recent_step(db: Database, name: str, within: timedelta, field: str) -> bool:
+    """近期的流程中，某個步驟是否有指定的非空結果。"""
+    since = f"{datetime.now(UTC) - within:%Y-%m-%dT%H:%M:%SZ}"
+    return bool(
+        db.one(
+            "SELECT 1 FROM runs WHERE kind IN ('daily', 'weekly') AND started_at >= ? "
+            "AND coalesce(json_extract(stats, ?), 0) <> 0",
+            (since, f"$.steps.{name}.{field}"),
+        )
+    )
+
+
+def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
+    from autolit import ranking
+
+    daily = mode == "daily"
+    limit = settings.daily.recommend if daily else settings.funnel.weekly
+    return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily)
+
+
+def _open(db: Database, settings: Settings, mode: Mode) -> tuple[int, dict[str, Any]]:
     """續跑近期未完成的流程；太舊的重新開始，才會抓到新論文。"""
     with db.tx():
-        last = db.one("SELECT * FROM runs WHERE kind = 'weekly' ORDER BY id DESC LIMIT 1")
+        last = db.one("SELECT * FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,))
         if last and last["status"] != "done":
             age = datetime.now(UTC) - datetime.fromisoformat(last["started_at"])
-            if age < timedelta(days=settings.sources.since_days):
+            window = (
+                timedelta(hours=20)
+                if mode == "daily"
+                else timedelta(days=settings.sources.since_days)
+            )
+            if age < window:
                 db.execute(
                     "UPDATE runs SET status = 'running', error = NULL WHERE id = ?", (last["id"],)
                 )
                 return last["id"], json.loads(last["stats"]).get("steps", {})
             db.execute("UPDATE runs SET status = 'failed' WHERE id = ?", (last["id"],))
-        return db.execute("INSERT INTO runs (kind) VALUES ('weekly')").lastrowid, {}
+        return db.execute("INSERT INTO runs (kind) VALUES (?)", (mode,)).lastrowid, {}
 
 
 def _papers(db: Database, run_id: int) -> list[int]:
@@ -114,6 +152,9 @@ def _papers(db: Database, run_id: int) -> list[int]:
 
 
 def _proposal_due(db: Database) -> bool:
+    # 失敗後等一週再試，避免每日模式天天消耗額度。
+    if _recent_step(db, "proposals", _PROPOSAL_RETRY, "error"):
+        return False
     last = db.one(
         "SELECT created_at, json_extract(body, '$.basis') AS basis FROM proposals "
         "ORDER BY id DESC LIMIT 1"
@@ -143,5 +184,5 @@ def _lock(settings: Settings) -> Iterator[None]:
 
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise AlreadyRunning("每週流程正在執行中") from exc
+            raise AlreadyRunning("另一個流程正在執行中") from exc
         yield

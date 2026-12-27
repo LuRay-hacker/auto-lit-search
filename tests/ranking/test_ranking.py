@@ -467,6 +467,42 @@ def test_deep_resumes_after_quota(db, settings, monkeypatch, no_fulltext):
     assert len(llm.prompts) == 20 - done
 
 
+def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
+    ids = [add(db, i) for i in range(60)]
+    no_fulltext.update(ids[::5])
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "min_quality", 10)
+    picked = []
+    for _ in range(5):
+        llm = FakeProvider(read)
+        run_id = ranking.recommend(db, settings, llm, depth="deep", limit=2, daily=True)
+        deep = [p for p in llm.prompts if '"fulltext"' in p]
+        asked = [paper for p in llm.prompts if p not in deep for paper in papers_in(p)]
+        assert len(deep) <= 2 and len(asked) == 8
+        rows = recs(db, run_id)
+        assert len(rows) <= 2
+        picked += [r["paper_id"] for r in rows]
+        assert json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])["mode"] == (
+            "daily"
+        )
+    assert picked and len(set(picked)) == len(picked)
+
+
+def test_daily_recommends_nothing_when_quality_is_low(db, settings, monkeypatch, no_fulltext):
+    for i in range(20):
+        add(db, i)
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "min_quality", 20)
+    run_id = ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=2, daily=True)
+    assert recs(db, run_id) == []
+    assert db.one("SELECT status FROM runs WHERE id = ?", (run_id,))[0] == "done"
+    reasons = [
+        r[0]
+        for r in db.all("SELECT reason FROM run_candidates WHERE stage = 'select' AND kept = 0")
+    ]
+    assert reasons and all("推薦門檻" in r for r in reasons)
+
+
 def test_condense_drops_references_and_keeps_ends():
     body = "Intro. " * 200 + "\nReferences\n" + "[1] Someone. " * 40 + "\nAppendix A\nMore limits."
     text = deep_eval.condense(body)

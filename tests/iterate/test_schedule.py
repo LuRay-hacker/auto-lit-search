@@ -16,9 +16,12 @@ def test_task_can_be_created_and_removed(monkeypatch):
     monkeypatch.setattr(schedule, "TASK", "autolit-test")
     assert schedule.status() is None
     try:
-        schedule.enable("03:17")
+        schedule.enable("03:17", "daily")
         state = schedule.status()
         assert state["state"] == "Ready" and "17" in state["next"]
+        assert state["mode"] == "daily"
+        schedule.enable("03:17", "weekly")
+        assert schedule.status()["mode"] == "weekly"
         assert state["folder"] == str(ROOT)  # 中文路徑要完整保留
     finally:
         schedule.disable()

@@ -1,4 +1,4 @@
-"""Windows 工作排程。每天檢查一次，滿一週才真正執行；關機錯過時，下次開機補跑。"""
+"""Windows 工作排程。每天啟動一次，每週模式滿一週才真正執行；關機錯過時，開機後補跑一次。"""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ from pathlib import Path
 
 from autolit.core.settings import ROOT
 
-TASK = "autolit-weekly"
+TASK = "autolit"
 
 # 參數由環境變數傳入，不拼進指令，路徑含中文或引號也不會出錯。
 _CREATE = """
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute $env:AUTOLIT_PYTHON `
-    -Argument '-X utf8 -m autolit.cli weekly --if-due' -WorkingDirectory $env:AUTOLIT_ROOT
+    -Argument "-X utf8 -m autolit.cli $env:AUTOLIT_MODE --if-due" -WorkingDirectory $env:AUTOLIT_ROOT
 $trigger = New-ScheduledTaskTrigger -Daily -At $env:AUTOLIT_TIME
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -37,16 +37,18 @@ $task = Get-ScheduledTask -TaskName $env:AUTOLIT_TASK -ErrorAction SilentlyConti
 if ($task) {
     $info = $task | Get-ScheduledTaskInfo
     @{ state = [string]$task.State; next = [string]$info.NextRunTime
-        folder = $task.Actions[0].WorkingDirectory } | ConvertTo-Json -Compress
+        folder = $task.Actions[0].WorkingDirectory
+        mode = if ($task.Actions[0].Arguments -match ' daily ') { 'daily' } else { 'weekly' } } | ConvertTo-Json -Compress
 }
 """
 
 
-def enable(time: str) -> None:
+def enable(time: str, mode: str) -> None:
+    """開啟或改設排程。同時只有一個，切換模式會取代舊的。"""
     python = Path(sys.executable).with_name("pythonw.exe")  # 執行時不跳出黑色視窗
     if not python.exists():
         python = Path(sys.executable)
-    _powershell(_CREATE, AUTOLIT_PYTHON=str(python), AUTOLIT_TIME=time)
+    _powershell(_CREATE, AUTOLIT_PYTHON=str(python), AUTOLIT_TIME=time, AUTOLIT_MODE=mode)
 
 
 def disable() -> None:

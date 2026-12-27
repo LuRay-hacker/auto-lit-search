@@ -10,7 +10,7 @@
 | 主題 | RAG 加相鄰主題（檢索、重排序、代理、長上下文、知識圖譜、記憶、評估等） |
 | 來源 | AI 頂會頂刊加 arXiv，並標示發表狀態 |
 | 「值得讀」 | 延伸研究空間與方法新穎，兩者權重相同；主題相關只當門檻 |
-| 產出 | 每週 10 篇，附繁體中文理由與原文依據 |
+| 產出 | 每日模式每天最多 2 篇，每週模式每週 10 篇，附繁體中文理由與原文依據 |
 | 介面 | 本機網頁，可標記「值得讀／不值得讀」並存進 Zotero |
 | 迭代 | 依回饋改進推薦，並提出研究方向；採用與否由使用者決定 |
 | 第一版不做 | 自動執行實驗、多人使用、雲端部署、付費 API |
@@ -126,6 +126,21 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 實測一次完整流程約 10 到 15 分鐘。深讀 20 篇那次，ChatGPT 的 5 小時額度由 80% 降到 21%，每週額度由 97% 降到 88%。同時還有其他工作在用，所以這是上限估計。
 
+**每日模式**（使用者 2026-12-28 提出）與每週模式共用同一套流程，只縮小上限：
+
+| 項目 | 每日上限 | 七天合計 | 每週模式 |
+|---|---|---|---|
+| 新評估摘要 | 8 篇 | 56 篇 | 60 篇 |
+| 新讀全文 | 2 篇 | 14 篇 | 20 篇 |
+| 推薦 | 2 篇 | 14 篇 | 10 篇 |
+
+- 名額只用在還沒評估的論文。評估過而沒選上的留作候補，不重複呼叫模型。
+- 新穎加延伸空間未滿 15 分（滿分 20）就不推薦，所以有些天可能是 0 篇。
+- 關機多天後只補跑一次、一天的量。平日只抓 arXiv，每週抓一次全部來源。
+- 近 7 天的推薦一起計入主題與團隊上限；約五分之一的名額留給探索。
+- 研究提案仍是每月一次，失敗後隔一週才重試。
+- 執行紀錄的 `runs.kind` 是 `daily` 或 `weekly`；推薦紀錄的 `runs.stats.mode` 為 `daily` 時代表每日清單。
+
 **第一份清單**只做到摘要評估，不等深讀，畫面標示「依摘要推薦」。
 
 **評分欄位**
@@ -191,7 +206,7 @@ autolit.sources.enrich(db, settings, paper_ids: list[int]) -> int
 autolit.sources.get_fulltext(db, settings, paper_id: int) -> str | None
 
 # M2
-autolit.ranking.recommend(db, settings, llm, *, depth: Literal["abstract", "deep"], limit: int = 10) -> int  # run_id
+autolit.ranking.recommend(db, settings, llm, *, depth: Literal["abstract", "deep"], limit: int = 10, daily: bool = False) -> int  # run_id
 autolit.ranking.calibration_sample(db, settings, n: int = 50) -> list[int]                         # paper_id
 autolit.ranking.baseline_scores(db, settings, paper_ids: list[int]) -> dict[str, dict[int, float]]  # bm25、vector
 
@@ -202,7 +217,7 @@ autolit.llm.get_llm(settings, role: Literal["primary", "reviewer", "fallback"]) 
 autolit.web.create_app(settings) -> FastAPI
 
 # M5
-autolit.iterate.run_weekly(settings) -> int                       # run_id
+autolit.iterate.run_weekly(settings, mode: Literal["daily", "weekly"] = "weekly") -> int  # run_id
 autolit.iterate.evaluate(db, settings) -> dict                    # sufficient、message、raters、methods（AUC 與信賴區間）
 autolit.iterate.comparison(db, candidate_id) -> dict              # comparisons、needed、candidate_wins
 autolit.iterate.activate(db, version_id) -> None                  # 切換或還原排序版本

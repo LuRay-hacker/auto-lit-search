@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
 from autolit.core import LLMError, load_settings, open_db
 
 app = typer.Typer(no_args_is_help=True, help="AI 論文搜索與推薦系統", add_completion=False)
+MODES = {"daily": "每日", "weekly": "每週"}
 
 
 @app.command()
@@ -96,43 +97,59 @@ def serve(
     uvicorn.run(web.create_app(settings), host=host, port=port, log_level="warning")
 
 
+IfDue = Annotated[bool, typer.Option("--if-due", help="時間還沒到就不執行，供排程使用")]
+
+
 @app.command()
-def weekly(
-    if_due: Annotated[bool, typer.Option("--if-due", help="未滿一週時不執行，供排程使用")] = False,
-) -> None:
-    """執行一次每週流程。中斷後再次執行會續跑。"""
+def daily(if_due: IfDue = False) -> None:
+    """執行一次每日流程：少量分析，最多推薦 2 篇。中斷後再次執行會續跑。"""
+    _run("daily", if_due)
+
+
+@app.command()
+def weekly(if_due: IfDue = False) -> None:
+    """執行一次每週流程：完整分析，推薦 10 篇。中斷後再次執行會續跑。"""
+    _run("weekly", if_due)
+
+
+def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     from autolit import iterate
 
     settings = load_settings()
     if if_due:
         with open_db(settings) as db:
-            if not iterate.due(db, settings):
-                typer.echo("距離上次未滿一週，這次不執行。")
+            if not iterate.due(db, settings, mode):
+                typer.echo("時間還沒到，這次不執行。")
                 return
     try:
-        run_id = iterate.run_weekly(settings)
+        run_id = iterate.run_weekly(settings, mode)
     except iterate.AlreadyRunning as exc:
         typer.echo(str(exc))
         return
-    typer.echo(f"每週流程完成（第 {run_id} 次執行）。執行 autolit serve 查看。")
+    with open_db(settings) as db:
+        count = db.one("SELECT count(*) FROM recommendations WHERE run_id = ?", (run_id,))[0]
+    typer.echo(f"{MODES[mode]}流程完成，推薦 {count} 篇（第 {run_id} 次執行）。")
 
 
 @app.command()
 def schedule(
-    action: Annotated[str, typer.Argument(help="on、off 或 status")] = "status",
-    at: Annotated[datetime, typer.Option(formats=["%H:%M"], help="每天檢查的時間")] = "09:00",
+    action: Annotated[Literal["on", "off", "status"], typer.Argument()] = "status",
+    mode: Annotated[Literal["daily", "weekly"], typer.Option(help="每日或每週")] = "daily",
+    at: Annotated[datetime, typer.Option(formats=["%H:%M"], help="每天啟動的時間")] = "09:00",
 ) -> None:
-    """設定每週自動執行。"""
+    """設定自動執行。再執行一次 on 就能切換模式或時間。"""
     from autolit.iterate import schedule as tasks
 
     if action == "on":
-        tasks.enable(f"{at:%H:%M}")
+        tasks.enable(f"{at:%H:%M}", mode)
     elif action == "off":
         tasks.disable()
-    elif action != "status":
-        raise typer.BadParameter("請輸入 on、off 或 status")
     state = tasks.status()
-    typer.echo(f"自動執行：已開啟，下次檢查 {state['next']}" if state else "自動執行：未開啟")
+    typer.echo(
+        f"自動執行：{MODES[state['mode']]}模式，下次啟動 {state['next']}"
+        if state
+        else "自動執行：未開啟"
+    )
 
 
 @app.command()
