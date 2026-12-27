@@ -19,7 +19,12 @@ DAY = timedelta(days=1)
 _MAX_TRIES = 4
 # 等待超過這個秒數通常代表當日額度用完，不在程式中乾等。
 _MAX_WAIT = 120.0
-_INTERVALS = {"export.arxiv.org": 3.1, "arxiv.org": 3.1, "api.dblp.org": 1.1}
+_INTERVALS = {
+    "export.arxiv.org": 3.1,
+    "arxiv.org": 3.1,
+    "api.dblp.org": 1.1,
+    "api.openalex.org": 1.1,
+}
 _DEFAULT_INTERVAL = 0.2
 
 
@@ -29,6 +34,10 @@ class SourceError(RuntimeError):
 
 class NotFound(SourceError):
     """來源明確表示沒有這份資料。"""
+
+
+class Denied(SourceError):
+    """來源拒絕存取，例如需要付費、登入或人工驗證。不嘗試繞過。"""
 
 
 class Http:
@@ -117,6 +126,9 @@ class Http:
                     return response
                 if status in (404, 410):
                     raise NotFound(f"{host} 沒有這份資料（{status}）：{url}")
+                # arXiv 用 403 表示連線過於頻繁，屬於暫時失敗。
+                if status in (401, 402, 403, 451) and not host.endswith("arxiv.org"):
+                    raise Denied(f"{host} 拒絕存取（{status}）")
                 problem = f"HTTP {status}"
                 if status != 429 and status < 500:
                     break

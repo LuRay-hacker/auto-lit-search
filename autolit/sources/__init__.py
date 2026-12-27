@@ -5,8 +5,16 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 
-from autolit.core import Database, FetchReport, Settings, upsert_paper
-from autolit.sources import acl, arxiv, paperlists
+from autolit.core import (
+    Database,
+    FetchReport,
+    Paper,
+    Settings,
+    get_paper,
+    get_papers,
+    upsert_paper,
+)
+from autolit.sources import acl, arxiv, fulltext, jmlr, openalex, paperlists
 from autolit.sources.base import Batch, Context, Source
 from autolit.sources.http import Http, SourceError, prune_cache
 
@@ -15,6 +23,8 @@ SOURCES: dict[str, Source] = {
     "arxiv": arxiv.jobs,
     "acl": acl.jobs,
     "paperlists": paperlists.jobs,
+    "openalex": openalex.jobs,
+    "jmlr": jmlr.jobs,
 }
 # 與上次抓取重疊的天數，涵蓋較晚才公開的投稿。
 _OVERLAP = timedelta(days=3)
@@ -114,13 +124,59 @@ class _State:
 
 
 def enrich(db: Database, settings: Settings, paper_ids: list[int]) -> int:
-    """補上引用數與發表狀態，回傳更新篇數。"""
-    raise NotImplementedError("來源模組尚未完成")
+    """用 OpenAlex 補上引用數、發表狀態、識別碼與公開 PDF，回傳有更新的篇數。
+
+    重複論文可能因此合併，編號較大的一筆會消失，呼叫端應重新讀取。
+    """
+    with Http(settings.data_dir / "cache" / "http") as http:
+        return _enrich(db, settings, http, paper_ids)
+
+
+def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) -> int:
+    papers = get_papers(db, dict.fromkeys(paper_ids))
+    works = openalex.find_works(http, settings, papers)
+    updated = 0
+    for paper in papers:
+        if paper.id not in works:
+            continue
+        # 沿用這篇論文原有的來源紀錄寫入，確保更新的是同一筆，不會另外新增。
+        row = db.one(
+            "SELECT source, external_id, raw FROM paper_sources WHERE paper_id = ? LIMIT 1",
+            (paper.id,),
+        )
+        if row is None:
+            continue  # 已在本次併入另一筆
+        extra = {k: v for k, v in openalex.details(works[paper.id]).items() if v is not None}
+        raw = json.loads(row["raw"]) if row["raw"] else None
+        _, outcome = upsert_paper(
+            db,
+            Paper(title=paper.title, authors=paper.authors, **extra),
+            source=row["source"],
+            external_id=row["external_id"],
+            raw=raw,
+        )
+        updated += outcome == "updated"
+    return updated
 
 
 def get_fulltext(db: Database, settings: Settings, paper_id: int) -> str | None:
     """回傳合法免費全文的純文字。沒有免費版時回傳 None；暫時失敗則丟出例外。"""
-    raise NotImplementedError("來源模組尚未完成")
+    paper = get_paper(db, paper_id)
+    if paper is None:
+        raise ValueError(f"沒有編號 {paper_id} 的論文")
+    with Http(settings.data_dir / "cache" / "http") as http:
+        tried = fulltext.candidates(paper)
+        text = fulltext.read(http, settings, tried)
+        if text or paper.arxiv_id:
+            return text
+        # 會議名單常常只有 OpenReview 連結。先補資料，再試新找到的公開版本。
+        _enrich(db, settings, http, [paper_id])
+        paper = get_paper(db, paper_id) or paper
+        work = openalex.find_works(http, settings, [paper]).get(paper_id)
+        urls = fulltext.candidates(paper)
+        if work and (url := openalex.pdf_url(work)):
+            urls += fulltext.candidates(paper.model_copy(update={"pdf_url": url}))
+        return fulltext.read(http, settings, [u for u in dict.fromkeys(urls) if u not in tried])
 
 
 __all__ = ["SOURCES", "SourceError", "enrich", "fetch", "get_fulltext"]

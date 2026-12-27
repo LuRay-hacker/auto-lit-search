@@ -15,6 +15,8 @@ from autolit.sources import acl, arxiv, paperlists
 from autolit.sources.base import TopicFilter
 from autolit.sources.http import Http, NotFound, SourceError
 
+CORE = ["arxiv", "acl", "paperlists"]
+
 
 def feed(*entries: str, total: int | None = None) -> bytes:
     return (
@@ -97,7 +99,7 @@ def test_fetch_merges_and_is_repeatable(db, small, web):
     routes["2026.acl.xml"] = ACL_XML
     routes["icml2026.json"] = json.dumps(ROWS).encode()
 
-    first = sources.fetch(db, small)
+    first = sources.fetch(db, small, sources=CORE)
     assert first.errors == {}
     assert first.by_source == {"arxiv": 1, "acl:acl-2026": 1, "paperlists:icml2026": 1}
     # 預印本與會議版合併成一筆，並升為已發表。
@@ -106,7 +108,7 @@ def test_fetch_merges_and_is_repeatable(db, small, web):
     assert row["acl_id"] == "2026.acl-long.1"
     assert (row["pub_status"], row["venue"]) == ("published", "ACL 2026")
 
-    again = sources.fetch(db, small)
+    again = sources.fetch(db, small, sources=CORE)
     assert (again.inserted, again.updated) == (0, 0)
     assert db.one("SELECT count(*) FROM papers")[0] == 2
 
@@ -115,7 +117,7 @@ def test_one_failing_source_does_not_stop_others(db, small, web):
     routes, _ = web
     routes["export.arxiv.org"] = lambda _: httpx.Response(503)
     routes["2026.acl.xml"] = ACL_XML
-    report = sources.fetch(db, small)
+    report = sources.fetch(db, small, sources=CORE)
     assert set(report.errors) == {"arxiv", "paperlists:icml2026"}
     assert report.by_source == {"acl:acl-2026": 1}
 
