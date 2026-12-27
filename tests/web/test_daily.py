@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from autolit.core.day import day_of
+
 from .conftest import seed_demo
 
 
@@ -28,7 +30,7 @@ def daily_run(
 
 
 def label(days_ago: int) -> str:
-    day = datetime.now().astimezone() - timedelta(days=days_ago)
+    day = day_of(datetime.now().astimezone() - timedelta(days=days_ago))
     return f"{day.month} 月 {day.day} 日"
 
 
@@ -134,3 +136,14 @@ def test_empty_day_does_not_mention_earlier_papers(client, db):
     daily_run(db, [], new_arxiv=0, new_waiting=0)
     html = client.get("/").text
     assert "今天沒有達到門檻的論文" in html and "以下是先前收錄" not in html
+
+
+def test_day_starts_at_five_like_the_schedule(client, db):
+    seed_demo(db)
+    run_id = daily_run(db, [1], days_ago=2)
+    for hour, days_ago in [(4, 3), (5, 2)]:
+        moment = (datetime.now().astimezone() - timedelta(days=2)).replace(hour=hour, minute=30)
+        when = f"{moment.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+        db.execute("UPDATE runs SET finished_at = ? WHERE id = ?", (when, run_id))
+        day = moment.date() - timedelta(days=days_ago - 2)
+        assert f"{day.month} 月 {day.day} 日</h2>" in client.get("/").text

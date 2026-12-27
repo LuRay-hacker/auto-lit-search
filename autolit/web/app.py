@@ -16,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
+from autolit.core.day import day_of
 from autolit.web import feedback, iteration, zotero
 from autolit.web.ris import to_ris
 
@@ -109,7 +110,7 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
                 # 較早的紀錄沒有這兩個數字，保留 None，不當成 0。
                 "new_arxiv": stats.get("new_arxiv"),
                 "new_waiting": stats.get("new_waiting"),
-                "date": _local(finished).date(),
+                "date": day_of(_local(finished)),
                 # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
                 "label": _ranked_label(row["params"]),
             }
@@ -214,7 +215,7 @@ def create_app(settings: Settings) -> FastAPI:
         run = next((r for r in runs if run_id in (None, r["id"])), None)
         if run_id is not None and run is None:
             raise HTTPException(404, "找不到這份推薦清單")
-        today = datetime.now().astimezone().date()
+        today = day_of(datetime.now().astimezone())
         # 每日清單在首頁合併近 7 天，只展開最新有論文的一天；指定某一期時只顯示那一期。
         merged = run_id is None and run is not None and run["daily"]
         if merged:
