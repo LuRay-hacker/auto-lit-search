@@ -172,7 +172,9 @@ autolit.web.create_app(settings) -> FastAPI
 
 # M5
 autolit.iterate.run_weekly(settings) -> int                       # run_id
-autolit.iterate.evaluate(db, settings) -> dict                    # 指標與信賴區間
+autolit.iterate.evaluate(db, settings) -> dict                    # sufficient、message、methods（AUC 與信賴區間）
+autolit.iterate.comparison(db, candidate_id) -> dict              # comparisons、needed、candidate_wins
+autolit.iterate.activate(db, version_id) -> None                  # 切換或還原排序版本
 autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
 ```
 
@@ -195,6 +197,15 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 **排序版本**：參數型別是 `autolit.core.RankerParams`，偏好係數也存在版本裡，還原舊版時會一起還原。最後排序一律使用 `autolit.core` 的 `ranker_version`、`final_scores` 與 `interleave`，回測才會和正式推薦一致。有 `candidate` 版本時，8 個排序名額用 `interleave` 產生，`runs.stats` 記錄 `candidate_version_id`；`recommendations.ranker_version_id` 記錄選文版本，兩版都選或屬於探索名額時為 `NULL`。
 
 `evidence` 在 `evaluations` 和 `recommendations` 中格式相同：`[{"quote": "原文引句", "source": "abstract" 或 "fulltext"}]`。引句用 `quote_in_text` 核對。
+
+**研究提案**：`proposals.body` 是 JSON：
+
+- `basis`：`feedback`（來自標記為值得讀的論文）或 `recommendations`（標記太少，改用推薦過的論文，介面要說明）。
+- `gap`、`hypothesis`、`counter_evidence`、`experiment`、`resources`、`risks`：文字。
+- `support`：`[{paper_id, title, quote, why}]`，至少 3 篇，引句已核對。
+- `status`：`partial`（已有部分解法）或 `not_found`（本次檢索範圍內未找到直接解法）。
+- `prior`：`[{title, url, difference}]`，`url` 可能是 `null`。
+- `search`：`{date, queries, found, scope}`。
 
 ### 各模組驗收
 
