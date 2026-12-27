@@ -71,6 +71,8 @@
 | ACL、EMNLP、NAACL、EACL、Findings | ACL Anthology 的 GitHub XML | OpenAlex |
 | ICML、NeurIPS、ICLR、COLM | paperlists（只留本機，未標示授權） | OpenAlex |
 | SIGIR、KDD、CIKM、WWW、AAAI、TOIS、TKDE 等 | OpenAlex，限定刊物來源 | Semantic Scholar |
+| JMLR | 官方網站當期目錄 | 無 |
+| ECCV | Crossref | 無 |
 | 引用數、發表狀態 | OpenAlex | Semantic Scholar |
 
 調研實測：arXiv 每週約 126 篇符合主題，2026 年 ACL 系列約 796 篇提到 RAG。
@@ -101,7 +103,9 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 | 深讀後留下 | 12 篇 | 對 20 篇讀全文，並與資料庫中相近的既有論文比較 |
 | 推薦 | 10 篇 | 新穎與延伸空間各自排名後等權合併，再套用多樣性限制 |
 
-估計每週主分析約 30 次呼叫：摘要評估 6 次、深讀 20 次、排序 3 次、其他 1 次。複查把最後 12 篇分成 2 批。已評估過且提示版本相同的論文不重算。
+估計每週主分析約 30 次呼叫：摘要評估 6 次、深讀 20 次、排序 3 次、其他 1 次。複查把最後 12 篇分成 2 批。已評估過且提示版本相同的論文不重算。沒有合法免費全文的論文沿用摘要評估，不直接淘汰。
+
+實測一次完整流程約 10 到 15 分鐘。深讀 20 篇那次，ChatGPT 的 5 小時額度由 80% 降到 21%，每週額度由 97% 降到 88%。同時還有其他工作在用，所以這是上限估計。
 
 **第一份清單**只做到摘要評估，不等深讀，畫面標示「依摘要推薦」。
 
@@ -231,9 +235,9 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | A 規劃 | 本文件、CLAUDE.md、.gitignore 已推送 | 完成 |
 | B 共用部分 | M0 通過驗收 | 完成 |
 | C 第一份推薦 | 使用者能在網頁看到 10 篇依摘要推薦的論文 | 完成 |
-| D 校準 | 50 篇標記頁可用；標記後盲測 Codex 與 Antigravity | 等待標記 |
+| D 校準 | 50 篇標記頁可用；標記後盲測 Codex 與 Antigravity | 專家代評中 |
 | E 深讀與 Zotero | 深讀推薦、複查、存入 Zotero | 進行中 |
-| F 迭代 | 跑完一次完整循環，產出研究提案 | 進行中 |
+| F 迭代 | 跑完一次完整循環，產出研究提案 | 模擬標記已跑完，等待真實標記 |
 | G 交付 | 全部測試通過、使用說明、憑證檢查 | 未開始 |
 
 里程碑 C 需要 M1、M2、M3 和 M4 的最小版本，因此各模組先做到 C，再補完整功能。
@@ -242,8 +246,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 
 - 兩個訂閱的每週額度沒有公布固定數字。程式會在每次呼叫前讀取剩餘比例，剩 3% 以下就停止；深讀篇數依實際用量調整。
 - 讀取 Codex 額度使用官方標示為實驗性的介面，未來可能改變。讀不到時不阻擋執行。
-- 60、20、12 這些數量是起始值，要依回饋與額度調整。
-- paperlists 部分大檔需改由 Hugging Face 下載，尚未測試。
+- 60、20、12 這些數量是起始值，要依回饋與額度調整。5 小時額度不足時可降低 `funnel.abstract_keep`。
 - Docling 與其他 PDF 工具尚未在 Windows 上實測。
 - 透過 Zotero 10 的本機寫入功能存檔，尚未實測。
 

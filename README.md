@@ -14,7 +14,7 @@
 | `uv run autolit serve --open` | 開啟網頁 |
 | `uv run autolit weekly` | 立即執行一次每週流程，中斷後再執行會續跑 |
 | `uv run autolit schedule on` | 開啟每週自動執行，`off` 關閉 |
-| `uv run autolit evaluate` | 用你的標記回測推薦準度 |
+| `uv run autolit evaluate` | 用標記回測推薦準度 |
 | `uv run autolit propose` | 產生研究方向提案 |
 | `uv run autolit doctor` | 檢查模型工具與剩餘額度 |
 
@@ -30,5 +30,7 @@ npm install --prefix data/tools @openai/codex@0.180.0
 uv run autolit init
 uv run autolit doctor
 ```
+
+每週流程約需 10 到 15 分鐘，實測最多會用掉 ChatGPT 約六成的 5 小時額度和一成的每週額度，建議避開你正要大量使用 ChatGPT 的時段。額度剩 3% 以下時會自動停止，下次執行會從中斷處繼續。想減少用量，可在 `data/config.local.yaml` 調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
 
 `doctor` 會檢查模型工具與剩餘額度。Codex 和 Antigravity 都使用你自己的訂閱帳號登入，不需要 API 金鑰。
