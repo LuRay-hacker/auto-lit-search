@@ -171,7 +171,6 @@ autolit.llm.get_llm(settings, role: Literal["primary", "reviewer", "fallback"]) 
 autolit.web.create_app(settings) -> FastAPI
 
 # M5
-autolit.iterate.preference_scores(db, settings, paper_ids: list[int]) -> dict[int, float] | None  # 標記不足時為 None
 autolit.iterate.run_weekly(settings) -> int                       # run_id
 autolit.iterate.evaluate(db, settings) -> dict                    # 指標與信賴區間
 autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
@@ -193,7 +192,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `ranker_versions` | M5 | 同時只有一個 `active` |
 | `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
 
-**排序版本**：最後排序一律使用 `autolit.core` 的 `ranker_version`、`final_scores` 與 `interleave`，回測才會和正式推薦一致。有 `candidate` 版本時，8 個排序名額用 `interleave` 產生，`runs.stats` 記錄 `candidate_version_id`；`recommendations.ranker_version_id` 記錄選文版本，兩版都選或屬於探索名額時為 `NULL`。
+**排序版本**：參數型別是 `autolit.core.RankerParams`，偏好係數也存在版本裡，還原舊版時會一起還原。最後排序一律使用 `autolit.core` 的 `ranker_version`、`final_scores` 與 `interleave`，回測才會和正式推薦一致。有 `candidate` 版本時，8 個排序名額用 `interleave` 產生，`runs.stats` 記錄 `candidate_version_id`；`recommendations.ranker_version_id` 記錄選文版本，兩版都選或屬於探索名額時為 `NULL`。
 
 `evidence` 在 `evaluations` 和 `recommendations` 中格式相同：`[{"quote": "原文引句", "source": "abstract" 或 "fulltext"}]`。引句用 `quote_in_text` 核對。
 

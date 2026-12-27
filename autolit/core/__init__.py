@@ -5,6 +5,7 @@ from autolit.core.llm import LLMError, LLMProvider, LLMResult, QuotaExhausted, c
 from autolit.core.models import FetchReport, Paper, PubStatus
 from autolit.core.papers import get_paper, get_papers, upsert_paper
 from autolit.core.scoring import (
+    Preference,
     RankerParams,
     RankerVersion,
     final_scores,
@@ -21,6 +22,7 @@ __all__ = [
     "LLMProvider",
     "LLMResult",
     "Paper",
+    "Preference",
     "PubStatus",
     "QuotaExhausted",
     "RankerParams",

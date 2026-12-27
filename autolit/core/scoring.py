@@ -6,18 +6,43 @@ import json
 import random
 from typing import Any
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
 from autolit.core.db import Database
 
 
-class RankerParams(BaseModel):
-    """ranker_versions.params 的內容。"""
+class Preference(BaseModel):
+    """邏輯迴歸係數。存在排序版本裡，還原舊版時偏好也會一起還原。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    novelty_weight: float = Field(default=0.5, ge=0, le=1)  # 其餘權重給延伸空間
-    preference_weight: float = Field(default=0.0, ge=0, le=1)  # 個人偏好占總分的比例
+    embedding_model: str
+    coef: list[float]
+    intercept: float = 0.0
+
+    def scores(self, vectors: dict[int, np.ndarray]) -> dict[int, float]:
+        """分數越高越符合偏好。呼叫前要確認向量模型相同。"""
+        coef = np.asarray(self.coef, dtype=np.float32)
+        return {pid: float(vector @ coef) + self.intercept for pid, vector in vectors.items()}
+
+
+class RankerParams(BaseModel):
+    """ranker_versions.params 的內容。各權重只看相對大小。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # 本地初篩
+    bm25_weight: float = Field(default=1.0, ge=0)
+    vector_weight: float = Field(default=1.0, ge=0)
+    preference_weight: float = Field(default=1.0, ge=0)
+    extra_terms: list[str] = Field(default_factory=list)
+    # 最後排序
+    novelty_weight: float = Field(default=1.0, ge=0)
+    extension_weight: float = Field(default=1.0, ge=0)
+    final_preference_weight: float = Field(default=0.0, ge=0)
+    # 沒有偏好模型時，兩個偏好權重都不生效
+    preference: Preference | None = None
 
 
 class RankerVersion(BaseModel):
@@ -55,22 +80,20 @@ def final_scores(
     params: RankerParams,
     preference: dict[int, float] | None = None,
 ) -> dict[int, float]:
-    """合併新穎、延伸空間與個人偏好。
+    """合併新穎、延伸空間與個人偏好，分數介於 0 與 1。
 
     evaluations 是 paper_id 對應到 evaluations.result，需含 novelty 與 extension。
-    沒有偏好分數的論文以中間名次計算。
+    preference 由 Preference.scores 產生；沒有偏好分數的論文以中間名次計算。
     """
-    novelty = percentiles({k: float(v["novelty"]) for k, v in evaluations.items()})
-    extension = percentiles({k: float(v["extension"]) for k, v in evaluations.items()})
+    parts = [
+        (params.novelty_weight, percentiles({k: v["novelty"] for k, v in evaluations.items()})),
+        (params.extension_weight, percentiles({k: v["extension"] for k, v in evaluations.items()})),
+    ]
     known = {k: v for k, v in (preference or {}).items() if k in evaluations}
-    liked = percentiles(known)
-    weight = params.preference_weight if known else 0.0
-    return {
-        k: (1 - weight)
-        * (params.novelty_weight * novelty[k] + (1 - params.novelty_weight) * extension[k])
-        + weight * liked.get(k, 0.5)
-        for k in evaluations
-    }
+    if known:
+        parts.append((params.final_preference_weight, percentiles(known)))
+    total = sum(weight for weight, _ in parts) or 1.0
+    return {k: sum(w * ranks.get(k, 0.5) for w, ranks in parts) / total for k in evaluations}
 
 
 def interleave(
