@@ -65,15 +65,35 @@ def recommend(
 
 
 @app.command()
-def serve() -> None:
+def serve(
+    open_browser: Annotated[bool, typer.Option("--open", help="啟動後開啟瀏覽器")] = False,
+) -> None:
     """啟動本機網頁。"""
+    import socket
+    import threading
+    import webbrowser
+
     import uvicorn
 
     from autolit import web
 
     settings = load_settings()
-    typer.echo(f"請開啟 http://{settings.web.host}:{settings.web.port}")
-    uvicorn.run(web.create_app(settings), host=settings.web.host, port=settings.web.port)
+    host, port = settings.web.host, settings.web.port
+    url = f"http://{host}:{port}"
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        running = probe.connect_ex((host, port)) == 0
+    if running:
+        typer.echo(f"網頁已經在執行：{url}")
+        if open_browser:
+            webbrowser.open(url)
+        return
+    typer.echo(f"網頁：{url}\n關閉這個視窗就會停止。")
+    if open_browser:
+        timer = threading.Timer(1.5, webbrowser.open, (url,))
+        timer.daemon = True
+        timer.start()
+    uvicorn.run(web.create_app(settings), host=host, port=port, log_level="warning")
 
 
 @app.command()

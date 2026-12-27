@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from autolit.core import Database, Settings, open_db
-from autolit.iterate import proposals, versions
+from autolit.iterate import learning, proposals, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
@@ -114,8 +114,18 @@ def _papers(db: Database, run_id: int) -> list[int]:
 
 
 def _proposal_due(db: Database) -> bool:
-    last = db.one("SELECT max(created_at) FROM proposals")[0]
-    return not last or datetime.now(UTC) - datetime.fromisoformat(last) >= _PROPOSAL_INTERVAL
+    last = db.one(
+        "SELECT created_at, json_extract(body, '$.basis') AS basis FROM proposals "
+        "ORDER BY id DESC LIMIT 1"
+    )
+    if not last:
+        return True
+    if last["basis"] != "feedback":
+        # 上次還沒有標記可用。有了標記就不必等滿一個月。
+        liked = sum(learning.load_labels(db).values())
+        if liked >= proposals.MIN_SUPPORT:
+            return True
+    return datetime.now(UTC) - datetime.fromisoformat(last["created_at"]) >= _PROPOSAL_INTERVAL
 
 
 @contextmanager

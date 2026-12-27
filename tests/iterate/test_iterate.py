@@ -227,3 +227,16 @@ def test_weekly_resumes_after_failure(settings, flow):
 def test_only_one_weekly_run_at_a_time(settings):
     with weekly._lock(settings), pytest.raises(iterate.AlreadyRunning), weekly._lock(settings):
         pass
+
+
+def test_labels_trigger_new_proposals_before_a_month(db):
+    assert weekly._proposal_due(db)
+    db.execute(
+        "INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"recommendations\"}')"
+    )
+    assert not weekly._proposal_due(db)
+    for pid in add_papers(db, 3):
+        label(db, pid, 1)
+    assert weekly._proposal_due(db)
+    db.execute("INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"feedback\"}')")
+    assert not weekly._proposal_due(db)

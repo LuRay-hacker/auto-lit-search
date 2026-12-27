@@ -5,6 +5,21 @@
 - [系統規劃與進度](PLAN.md)
 - [專案規範](CLAUDE.md)
 
+## 使用
+
+雙擊 `start.cmd` 開啟網頁。也可以使用指令：
+
+| 指令 | 用途 |
+|---|---|
+| `uv run autolit serve --open` | 開啟網頁 |
+| `uv run autolit weekly` | 立即執行一次每週流程，中斷後再執行會續跑 |
+| `uv run autolit schedule on` | 開啟每週自動執行，`off` 關閉 |
+| `uv run autolit evaluate` | 用你的標記回測推薦準度 |
+| `uv run autolit propose` | 產生研究方向提案 |
+| `uv run autolit doctor` | 檢查模型工具與剩餘額度 |
+
+個人設定寫在 `data/config.local.yaml`，格式與 `config/default.yaml` 相同，只需寫要改的項目。`data/` 不會上傳。
+
 ## 安裝
 
 需要 Python 3.12、[uv](https://docs.astral.sh/uv/)、Node.js 和 Ollama。
