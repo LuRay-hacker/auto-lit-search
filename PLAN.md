@@ -121,7 +121,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 2. **每週**：抓取、評估、推薦、收集回饋。沒有標記不算負評。
 3. **每月**：最多提出一項修改，例如檢索詞、權重或提示，存成新的 `ranker_version`。
 4. **回測**：重複五折交叉驗證，與隨機、BM25、純向量三個基準比較。
-5. **線上比較**：新舊版本交錯提供論文，畫面不顯示來源。至少 60 組有勝負的比較，且雙尾符號檢定 p < 0.05 才切換。每週 10 篇，所以至少需要 6 週。
+5. **線上比較**：新舊版本輪流選文，畫面不顯示來源。兩版都會選的論文不計；其餘每篇標記算一次比較：值得讀算選它的版本勝，不值得讀算另一版勝。累積 60 次後做一次雙尾符號檢定，p < 0.05 且新版勝出才切換，否則保留舊版。每週只有 8 個排序名額，所以至少約需 8 週。
 6. **還原**：舊版本保留，可一鍵切回。
 
 50 筆標記只能找出明顯失敗，無法證明兩個接近的版本誰比較好，介面要如實顯示。
@@ -162,6 +162,7 @@ autolit.sources.get_fulltext(db, settings, paper_id: int) -> str | None
 # M2
 autolit.ranking.recommend(db, settings, llm, *, depth: Literal["abstract", "deep"], limit: int = 10) -> int  # run_id
 autolit.ranking.calibration_sample(db, settings, n: int = 50) -> list[int]                         # paper_id
+autolit.ranking.baseline_scores(db, settings, paper_ids: list[int]) -> dict[str, dict[int, float]]  # bm25、vector
 
 # M3
 autolit.llm.get_llm(settings, role: Literal["primary", "reviewer", "fallback"]) -> LLMProvider
@@ -170,6 +171,7 @@ autolit.llm.get_llm(settings, role: Literal["primary", "reviewer", "fallback"]) 
 autolit.web.create_app(settings) -> FastAPI
 
 # M5
+autolit.iterate.preference_scores(db, settings, paper_ids: list[int]) -> dict[int, float] | None  # 標記不足時為 None
 autolit.iterate.run_weekly(settings) -> int                       # run_id
 autolit.iterate.evaluate(db, settings) -> dict                    # 指標與信賴區間
 autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  # proposal_id
@@ -190,6 +192,8 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `proposals` | M5 新增，M4 更新 `status`、`user_note`、`decided_at` | 新增時一律是 `pending` |
 | `ranker_versions` | M5 | 同時只有一個 `active` |
 | `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
+
+**排序版本**：最後排序一律使用 `autolit.core` 的 `ranker_version`、`final_scores` 與 `interleave`，回測才會和正式推薦一致。有 `candidate` 版本時，8 個排序名額用 `interleave` 產生，`runs.stats` 記錄 `candidate_version_id`；`recommendations.ranker_version_id` 記錄選文版本，兩版都選或屬於探索名額時為 `NULL`。
 
 `evidence` 在 `evaluations` 和 `recommendations` 中格式相同：`[{"quote": "原文引句", "source": "abstract" 或 "fulltext"}]`。引句用 `quote_in_text` 核對。
 

@@ -4,6 +4,13 @@ from autolit.core.db import Database, open_db
 from autolit.core.llm import LLMError, LLMProvider, LLMResult, QuotaExhausted, complete_and_log
 from autolit.core.models import FetchReport, Paper, PubStatus
 from autolit.core.papers import get_paper, get_papers, upsert_paper
+from autolit.core.scoring import (
+    RankerParams,
+    RankerVersion,
+    final_scores,
+    interleave,
+    ranker_version,
+)
 from autolit.core.settings import Settings, load_settings
 from autolit.core.text import quote_in_text
 
@@ -16,12 +23,17 @@ __all__ = [
     "Paper",
     "PubStatus",
     "QuotaExhausted",
+    "RankerParams",
+    "RankerVersion",
     "Settings",
     "complete_and_log",
+    "final_scores",
     "get_paper",
     "get_papers",
+    "interleave",
     "load_settings",
     "open_db",
     "quote_in_text",
+    "ranker_version",
     "upsert_paper",
 ]
