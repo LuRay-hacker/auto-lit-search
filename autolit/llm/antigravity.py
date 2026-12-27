@@ -16,6 +16,8 @@ from autolit.llm.process import looks_like_quota, run
 from autolit.llm.quota import QuotaGuard, QuotaWindow
 
 DEFAULT_MODEL = "gemini-4-carbon-medium"
+# 只用方案內的額度，不扣 Google AI 點數。這個設定只影響本次呼叫，不改使用者的設定。
+NO_CREDITS = json.dumps({"useG1Credits": False})
 
 
 def find_agy() -> Path:
@@ -46,6 +48,7 @@ class AntigravityProvider:
             (folder / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
             args = [
                 str(self._exe), "--mode", "plan", "--sandbox", "--model", self.model,
+                "--settings", NO_CREDITS,
                 "--input-format", "stream-json", "--output-format", "stream-json",
                 "--json-schema", str(folder / "schema.json"),
                 "--print-timeout", f"{self._timeout}s",

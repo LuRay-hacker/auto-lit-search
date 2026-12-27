@@ -11,7 +11,10 @@ from pathlib import Path
 from autolit.core import LLMError
 
 # 移除金鑰類環境變數，避免 CLI 改走付費 API，也避免把憑證交給模型工具。
-_SECRET_ENV = re.compile(r"(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|CREDENTIALS)", re.I)
+_SECRET_ENV = re.compile(
+    r"(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|CREDENTIALS|VERTEX|^OPENAI_|^GOOGLE_CLOUD_)",
+    re.I,
+)
 _QUOTA = re.compile(
     r"usage limit|rate limit|quota|too many requests|resource.?exhausted|\b429\b", re.I
 )

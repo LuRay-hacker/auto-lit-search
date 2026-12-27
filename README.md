@@ -31,6 +31,6 @@ uv run autolit init
 uv run autolit doctor
 ```
 
-每週流程約需 10 到 15 分鐘，實測最多會用掉 ChatGPT 約六成的 5 小時額度和一成的每週額度，建議避開你正要大量使用 ChatGPT 的時段。額度剩 3% 以下時會自動停止，下次執行會從中斷處繼續。想減少用量，可在 `data/config.local.yaml` 調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
+每週流程約需 10 到 15 分鐘，實測最多會用掉 ChatGPT 約六成的 5 小時額度和一成的每週額度，建議避開你正要大量使用 ChatGPT 的時段。額度剩 10% 以下，或無法確認額度時會自動停止，不會動用付費點數，下次執行會從中斷處繼續。想減少用量，可在 `data/config.local.yaml` 調低 `funnel.abstract_keep`（讀全文的篇數，預設 20）。
 
 `doctor` 會檢查模型工具與剩餘額度。Codex 和 Antigravity 都使用你自己的訂閱帳號登入，不需要 API 金鑰。

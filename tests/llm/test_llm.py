@@ -18,6 +18,9 @@ SCHEMA = {
 }
 
 
+PLENTY = [QuotaWindow(name="測試", remaining=1.0)]
+
+
 def lines(*events):
     return "\n".join(json.dumps(e) for e in events)
 
@@ -25,14 +28,15 @@ def lines(*events):
 @pytest.fixture
 def codex_llm(settings, monkeypatch, tmp_path):
     monkeypatch.setattr(codex, "find_codex", lambda _: tmp_path / "codex")
-    monkeypatch.setattr(codex.CodexProvider, "quota", lambda _: [])
+    monkeypatch.setattr(codex.CodexProvider, "quota", lambda _: PLENTY)
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: {"account": {"type": "chatgpt"}})
     return codex.CodexProvider(settings)
 
 
 @pytest.fixture
 def agy_llm(settings, monkeypatch, tmp_path):
     monkeypatch.setattr(antigravity, "find_agy", lambda: tmp_path / "agy")
-    monkeypatch.setattr(antigravity.AntigravityProvider, "quota", lambda _: [])
+    monkeypatch.setattr(antigravity.AntigravityProvider, "quota", lambda _: PLENTY)
     return antigravity.AntigravityProvider(settings)
 
 
@@ -68,22 +72,44 @@ def test_antigravity_success_without_output_is_an_error(agy_llm, monkeypatch):
 
 
 def test_low_quota_stops_before_calling():
-    guard = QuotaGuard(lambda: [QuotaWindow(name="測試", remaining=0.01)])
+    guard = QuotaGuard(lambda: [QuotaWindow(name="測試", remaining=0.09)])
     with pytest.raises(QuotaExhausted):
         guard.check()
 
 
-def test_unreadable_quota_does_not_block():
+def test_unknown_quota_stops_to_avoid_charges():
     def broken():
         raise LLMError("x")
 
-    QuotaGuard(broken).check()
+    for read in (broken, lambda: []):
+        with pytest.raises(QuotaExhausted, match="避免產生費用"):
+            QuotaGuard(read).check()
+
+
+@pytest.mark.parametrize("account", [{"type": "apiKey"}, None])
+def test_codex_refuses_pay_per_use_login(codex_llm, monkeypatch, account):
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: {"account": account})
+    monkeypatch.setattr(codex, "run", lambda *a, **k: pytest.fail("不該呼叫模型"))
+    with pytest.raises(LLMError, match="避免產生費用"):
+        codex_llm.complete_json("p", SCHEMA)
+
+
+def test_antigravity_never_uses_credits(agy_llm, monkeypatch):
+    def fake(args, **kwargs):
+        assert json.loads(args[args.index("--settings") + 1]) == {"useG1Credits": False}
+        done = {"status": "SUCCESS", "structured_output": {"count": 1, "note": "x"}}
+        return 0, lines({"event": "result", "result": done}), ""
+
+    monkeypatch.setattr(antigravity, "run", fake)
+    assert agy_llm.complete_json("p", SCHEMA).data["count"] == 1
 
 
 def test_keys_are_not_passed_to_tools(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     monkeypatch.setenv("gemini_api_key", "x")
-    assert not {k.upper() for k in clean_env()} & {"OPENAI_API_KEY", "GEMINI_API_KEY"}
+    monkeypatch.setenv("GOOGLE_GENAI_USE_VERTEXAI", "1")
+    names = {k.upper() for k in clean_env()}
+    assert not names & {"OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI"}
 
 
 def test_timeout_and_unicode(tmp_path):

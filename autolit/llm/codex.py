@@ -39,8 +39,10 @@ class CodexProvider:
         self._timeout = settings.llm.timeout_seconds
         self._exe = find_codex(settings)
         self._quota = QuotaGuard(self.quota)
+        self._account_ok = False
 
     def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+        self._check_account()
         self._quota.check()
         started = time.monotonic()
         # 工作資料夾是空的，模型看不到專案內容。
@@ -73,6 +75,15 @@ class CodexProvider:
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
         )
+
+    def _check_account(self) -> None:
+        """只接受 ChatGPT 訂閱登入。用 API 金鑰登入時會按量計費，必須拒絕。"""
+        if self._account_ok:
+            return
+        account = _rpc(self._exe, "account/read", {"refreshToken": False}).get("account") or {}
+        if account.get("type") != "chatgpt":
+            raise LLMError("Codex 不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
+        self._account_ok = True
 
     def quota(self) -> list[QuotaWindow]:
         reply = _rpc(self._exe, "account/rateLimits/read")
@@ -110,7 +121,9 @@ def _parse_events(output: str) -> tuple[dict[str, Any], str | None]:
     return usage, failure
 
 
-def _rpc(exe: Path, method: str, timeout: float = 20) -> dict[str, Any]:
+def _rpc(
+    exe: Path, method: str, params: dict[str, Any] | None = None, timeout: float = 20
+) -> dict[str, Any]:
     """向 Codex 的 app-server 查詢一次資料。"""
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
@@ -133,7 +146,7 @@ def _rpc(exe: Path, method: str, timeout: float = 20) -> dict[str, Any]:
         for message in (
             {"id": 1, "method": "initialize", "params": {"clientInfo": client}},
             {"method": "initialized"},
-            {"id": 2, "method": method},
+            {"id": 2, "method": method, **({"params": params} if params else {})},
         ):
             process.stdin.write(json.dumps(message) + "\n")
         process.stdin.flush()
@@ -146,9 +159,9 @@ def _rpc(exe: Path, method: str, timeout: float = 20) -> dict[str, Any]:
                 if "result" in reply:
                     return reply["result"]
                 break
-        raise LLMError("無法讀取 Codex 額度")
+        raise LLMError("無法讀取 Codex 帳號狀態")
     except OSError as exc:
-        raise LLMError("無法讀取 Codex 額度") from exc
+        raise LLMError("無法讀取 Codex 帳號狀態") from exc
     finally:
         timer.cancel()
         kill_tree(process)
