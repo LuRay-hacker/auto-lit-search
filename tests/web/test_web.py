@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import pytest
+
+from autolit.web import create_app
+
+from .conftest import seed_demo
+
+
+def mark(client, paper_id, **change):
+    return client.post(
+        f"/api/papers/{paper_id}/feedback", json={"context": "weekly", "run_id": 1, **change}
+    )
+
+
+def test_empty_pages(client):
+    assert "還沒有推薦清單" in client.get("/").text
+    assert "產生標記清單" in client.get("/calibration").text
+    assert "還沒有標記" in client.get("/history").text
+
+
+def test_shows_ten_with_reason_and_status(client, db):
+    seed_demo(db)
+    html = client.get("/").text
+    assert html.count('<article class="paper"') == 10
+    assert html.count("這是示範文字") == 10
+    for text in ("已正式發表", "作者自稱已錄取", "僅預印本", "依摘要推薦", "依據不足", "刻意探索"):
+        assert text in html
+
+
+def test_mark_persists_and_can_be_changed(client, db):
+    seed_demo(db)
+    assert mark(client, 1, worth_reading=True).json()["worth_reading"] == 1
+    assert client.get("/").text.count('aria-pressed="true"') == 1
+    mark(client, 1, worth_reading=False)
+    assert mark(client, 1, worth_reading=None).json()["worth_reading"] is None
+    assert db.one("SELECT count(*) FROM feedback")[0] == 3
+
+
+def test_each_row_keeps_full_state_and_repeats_are_ignored(client, db):
+    seed_demo(db)
+    mark(client, 1, worth_reading=True)
+    mark(client, 1, note=" 想看實驗 ")
+    mark(client, 1, note="想看實驗")
+    rows = db.all("SELECT * FROM feedback")
+    assert len(rows) == 2
+    assert (rows[1]["worth_reading"], rows[1]["note"], rows[1]["run_id"]) == (1, "想看實驗", 1)
+
+
+def test_rejects_bad_input(client, db):
+    seed_demo(db)
+    assert mark(client, 999, worth_reading=True).status_code == 404
+    assert mark(client, 1, novelty=3).status_code == 422
+    assert mark(client, 1, run_id=99, worth_reading=True).status_code == 404
+    assert client.get("/runs/99").status_code == 404
+    assert db.one("SELECT count(*) FROM feedback")[0] == 0
+
+
+def test_blocks_other_sites(client, db):
+    seed_demo(db)
+    url, body = "/api/papers/1/feedback", '{"context": "weekly", "worth_reading": true}'
+    json_type = {"content-type": "application/json"}
+    evil = {**json_type, "origin": "https://evil.example"}
+    assert client.post(url, content=body, headers=evil).status_code == 403
+    assert client.post(url, content=body, headers={"content-type": "text/plain"}).status_code == 415
+    assert client.get("/", headers={"host": "evil.example"}).status_code == 400
+    same = {**json_type, "origin": "http://127.0.0.1:8765"}
+    assert client.post(url, content=body, headers=same).status_code == 200
+
+
+def test_only_loopback(settings):
+    settings.web.host = "0.0.0.0"
+    with pytest.raises(ValueError, match="本機"):
+        create_app(settings)
+
+
+def test_paper_text_is_escaped(client, db):
+    seed_demo(db)
+    db.execute("UPDATE papers SET title = '<script>alert(1)</script>' WHERE id = 1")
+    db.execute("UPDATE recommendations SET reason_zh = '<img src=x>' WHERE paper_id = 1")
+    html = client.get("/").text
+    assert "<script>alert" not in html and "<img src=x>" not in html
+
+
+def test_unverifiable_quote_is_flagged(client, db):
+    seed_demo(db)
+    assert "無法核對" not in client.get("/").text
+    db.execute("UPDATE papers SET abstract = 'Something else entirely.' WHERE id = 1")
+    assert client.get("/").text.count("無法核對") == 1
+
+
+def test_unfinished_run_keeps_previous_list(client, db):
+    seed_demo(db)
+    db.execute("INSERT INTO runs (kind, status, error) VALUES ('recommend', 'failed', '額度用完')")
+    html = client.get("/").text
+    assert "額度用完" in html and "較早完成的清單" in html
+    assert html.count('<article class="paper"') == 10
+
+
+def test_calibration_hides_system_opinion_and_advances(client, db):
+    seed_demo(db)
+    html = client.get("/calibration").text
+    assert "第 1 篇" in html and "Verifying Retrieval" in html
+    for hidden in ("這是示範文字", "符合偏好", "high", "推薦理由"):
+        assert hidden not in html
+    client.post("/api/papers/1/feedback", json={"context": "calibration", "worth_reading": False})
+    assert "Budgeted Agentic Search" in client.get("/calibration").text
+    assert client.get("/calibration?n=11").status_code == 404
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading) "
+        "SELECT paper_id, 'calibration', 1 FROM calibration_items"
+    )
+    assert "10 篇都標記完了" in client.get("/calibration").text
+
+
+def test_history_groups(client, db):
+    seed_demo(db)
+    mark(client, 1, worth_reading=True, note="重點")
+    mark(client, 2, worth_reading=False)
+    html = client.get("/history").text
+    assert "不值得讀（1）" in html and "重點" in html

@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_paper.html" as p %}
+{% block main %}
+{% if unfinished %}
+<p class="notice">{% if unfinished.status == "failed" %}最近一次推薦沒有完成{% if unfinished.error %}：{{ unfinished.error }}{% endif %}。{% else %}新的推薦正在產生，或上次執行中斷。{% endif %}{% if run %}以下是較早完成的清單。{% endif %}</p>
+{% endif %}
+{% if not run %}
+<section class="empty">
+  <h1>還沒有推薦清單</h1>
+  <p>先抓取論文，再產生推薦。完成後重新整理這一頁。</p>
+  <pre>uv run autolit fetch
+uv run autolit recommend</pre>
+</section>
+{% else %}
+<div class="heading">
+  <div>
+    <h1>{{ cards | length }} 篇推薦論文</h1>
+    <p>{{ (run.finished_at or run.started_at) | local_time }} · {{ "讀過全文後推薦" if run.depth == "deep" else "依摘要推薦，尚未讀全文" }}</p>
+  </div>
+  <p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>
+</div>
+{% for c in cards %}
+<article class="paper" data-paper="{{ c.paper.id }}" data-context="weekly" data-run="{{ run.id }}">
+  <div class="number" aria-hidden="true">{{ c.rec.position }}</div>
+  <div class="body">
+    <h2 lang="en">{{ c.paper.title }}</h2>
+    {{ p.meta(c.paper) }}
+    <section class="reason">
+      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else "符合偏好" }}</span></h3>
+      <p>{{ c.rec.reason_zh }}</p>
+      {% for e in c.evidence %}
+      <blockquote><span lang="en">{{ e.quote }}</span><cite>{{ e.source }}原文{% if not e.ok %}，無法核對{% endif %}</cite></blockquote>
+      {% else %}
+      <p class="weak">依據不足：沒有可核對的原文引句。</p>
+      {% endfor %}
+    </section>
+    {% if c.paper.abstract %}<details><summary>英文摘要</summary><p lang="en">{{ c.paper.abstract }}</p></details>{% endif %}
+    {{ p.more(c.state) }}
+    <div class="actions">{{ p.verdict(c.state) }}<div class="links">{{ p.links(c.paper) }}</div></div>
+  </div>
+</article>
+{% endfor %}
+{% if runs | length > 1 %}
+<section class="past"><h2>各期清單</h2><ul>
+{% for r in runs %}<li>{% if r.id == run.id %}{{ (r.finished_at or r.started_at) | local_time }}（目前顯示）{% else %}<a href="/runs/{{ r.id }}">{{ (r.finished_at or r.started_at) | local_time }}</a>{% endif %}</li>{% endfor %}
+</ul></section>
+{% endif %}
+{% endif %}
+{% endblock %}

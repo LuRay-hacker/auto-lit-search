@@ -1,0 +1,200 @@
+"""網頁路由。只供本機使用。"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Any
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from autolit.core import Database, Paper, Settings, get_paper, open_db, quote_in_text
+from autolit.web import feedback
+
+HERE = Path(__file__).parent
+LOOPBACK = ("127.0.0.1", "localhost")
+CSP = (
+    "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+    "img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+
+def _local_time(value: str | None) -> str:
+    if not value:
+        return ""
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
+    return f"{moment.year} 年 {moment.month} 月 {moment.day} 日 {moment:%H:%M}"
+
+
+def _evidence(raw: str, paper: Paper) -> list[dict[str, Any]]:
+    """摘要引句當場再核對一次；全文不在資料庫，只標示來源。"""
+    items = []
+    for item in json.loads(raw):
+        from_abstract = item["source"] == "abstract"
+        ok = not from_abstract or quote_in_text(item["quote"], paper.abstract or "")
+        items.append(
+            {"quote": item["quote"], "source": "摘要" if from_abstract else "全文", "ok": ok}
+        )
+    return items
+
+
+def get_db(request: Request) -> Iterator[Database]:
+    with open_db(request.app.state.settings) as db:
+        yield db
+
+
+Db = Annotated[Database, Depends(get_db)]
+
+
+def create_app(settings: Settings) -> FastAPI:
+    """建立網頁應用程式。每個請求各開一個資料庫連線。"""
+    if settings.web.host not in LOOPBACK:
+        raise ValueError("網頁只能在本機開放，web.host 必須是 127.0.0.1 或 localhost")
+
+    app = FastAPI(title="論文推薦", docs_url=None, redoc_url=None, openapi_url=None)
+    # 檢查 Host，避免外部網站利用 DNS 重新綁定讀取本機資料。
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOOPBACK))
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["local_time"] = _local_time
+    templates.env.globals["asset_version"] = int(
+        max(path.stat().st_mtime for path in (HERE / "static").iterdir())
+    )
+
+    app.state.settings = settings
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.method not in ("GET", "HEAD"):
+            # 其他網站不能替使用者送出標記。
+            origin = request.headers.get("origin")
+            if origin and urlsplit(origin).netloc != request.headers.get("host"):
+                return JSONResponse({"detail": "只接受本機網頁送出的要求"}, status_code=403)
+            if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                return JSONResponse({"detail": "格式必須是 JSON"}, status_code=415)
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def page(request: Request, name: str, status_code: int = 200, **context: Any) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, context, status_code=status_code)
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request, db: Db):
+        return show_run(request, db, None)
+
+    @app.get("/runs/{run_id}", response_class=HTMLResponse)
+    def run_page(request: Request, db: Db, run_id: int):
+        return show_run(request, db, run_id)
+
+    def show_run(request: Request, db: Database, run_id: int | None):
+        runs = db.all(
+            "SELECT * FROM runs WHERE status = 'done' AND id IN "
+            "(SELECT run_id FROM recommendations) ORDER BY id DESC"
+        )
+        run = next((r for r in runs if run_id in (None, r["id"])), None)
+        if run_id is not None and run is None:
+            raise HTTPException(404, "找不到這份推薦清單")
+        cards = []
+        for row in db.all(
+            "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position",
+            (run["id"] if run else None,),
+        ):
+            paper = get_paper(db, row["paper_id"])
+            cards.append(
+                {
+                    "paper": paper,
+                    "rec": row,
+                    "evidence": _evidence(row["evidence"], paper),
+                    "state": feedback.state(db, paper.id),
+                }
+            )
+        latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+        return page(
+            request,
+            "recommendations.html",
+            nav="home",
+            run=run,
+            runs=runs,
+            cards=cards,
+            marked=sum(c["state"]["worth_reading"] is not None for c in cards),
+            # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
+            unfinished=latest if latest and latest["status"] != "done" else None,
+        )
+
+    @app.get("/calibration", response_class=HTMLResponse)
+    def calibration(request: Request, db: Db, n: int | None = None):
+        items = db.all(
+            "SELECT c.paper_id, f.worth_reading FROM calibration_items c "
+            "LEFT JOIN latest_feedback f ON f.paper_id = c.paper_id ORDER BY c.position"
+        )
+        marks = [row["worth_reading"] for row in items]
+        if n is None:
+            n = next((i for i, mark in enumerate(marks, 1) if mark is None), None)
+        elif not 1 <= n <= len(items):
+            raise HTTPException(404, "沒有這一篇")
+        # 只傳論文本身。標記前不能看到系統分數、分組與推薦理由。
+        paper = get_paper(db, items[n - 1]["paper_id"]) if n else None
+        return page(
+            request,
+            "calibration.html",
+            nav="calibration",
+            marks=marks,
+            done=sum(mark is not None for mark in marks),
+            n=n,
+            paper=paper,
+            state=feedback.state(db, paper.id) if paper else None,
+        )
+
+    @app.post("/api/calibration")
+    def create_calibration(db: Db):
+        from autolit import ranking
+
+        try:
+            return {"count": len(ranking.calibration_sample(db, settings))}
+        except NotImplementedError as exc:
+            raise HTTPException(503, "篩選功能尚未完成，還不能產生標記清單") from exc
+
+    @app.get("/history", response_class=HTMLResponse)
+    def history(request: Request, db: Db):
+        rows = db.all("SELECT * FROM latest_feedback ORDER BY id DESC")
+        entries = [{"paper": get_paper(db, r["paper_id"]), "state": dict(r)} for r in rows]
+        return page(
+            request,
+            "history.html",
+            nav="history",
+            groups=[
+                ("值得讀", [e for e in entries if e["state"]["worth_reading"] == 1]),
+                ("不值得讀", [e for e in entries if e["state"]["worth_reading"] == 0]),
+                ("只有補充意見", [e for e in entries if e["state"]["worth_reading"] is None]),
+            ],
+            total=len(entries),
+        )
+
+    @app.post("/api/papers/{paper_id}/feedback")
+    def mark(db: Db, paper_id: int, change: feedback.FeedbackIn):
+        if get_paper(db, paper_id) is None:
+            raise HTTPException(404, "找不到這篇論文")
+        if change.run_id is not None and not db.one(
+            "SELECT 1 FROM recommendations WHERE run_id = ? AND paper_id = ?",
+            (change.run_id, paper_id),
+        ):
+            raise HTTPException(404, "這篇論文不在這份推薦清單中")
+        return feedback.save(db, paper_id, change)
+
+    @app.exception_handler(404)
+    async def not_found(request: Request, exc: HTTPException):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"detail": exc.detail}, status_code=404)
+        return page(request, "not_found.html", status_code=404, nav="")
+
+    return app

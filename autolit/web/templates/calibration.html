@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% import "_paper.html" as p %}
+{% block title %}校準標記{% endblock %}
+{% block main %}
+{% if not marks %}
+<section class="empty">
+  <h1>用 50 篇論文校準推薦</h1>
+  <p>你逐篇判斷值不值得讀，系統再用這些標記學習你的偏好。標記前不會顯示系統分數，以免影響判斷。</p>
+  <button type="button" class="primary" data-create-calibration>產生標記清單</button>
+</section>
+{% else %}
+<div class="heading">
+  <div><h1>校準標記</h1><p>點選後自動跳到下一篇未標記的論文。鍵盤：1 值得讀，2 不值得讀，← → 換篇。</p></div>
+  <p class="progress"><strong>{{ done }}</strong> / {{ marks | length }} 已標記</p>
+</div>
+<nav class="dots" aria-label="選擇論文">
+{% for mark in marks %}<a href="/calibration?n={{ loop.index }}" class="{{ '' if mark is none else ('yes' if mark else 'no') }}" {% if loop.index == n %}aria-current="true"{% endif %} aria-label="第 {{ loop.index }} 篇，{{ '未標記' if mark is none else ('值得讀' if mark else '不值得讀') }}">{{ loop.index }}</a>{% endfor %}
+</nav>
+{% if paper %}
+<article class="paper" data-paper="{{ paper.id }}" data-context="calibration">
+  <div class="number" aria-hidden="true">{{ n }}</div>
+  <div class="body">
+    <h2 lang="en">{{ paper.title }}</h2>
+    {{ p.meta(paper) }}
+    <p class="abstract" lang="en">{{ paper.abstract or "（沒有摘要）" }}</p>
+    {{ p.more(state) }}
+    <div class="actions">{{ p.verdict(state) }}<div class="links">{{ p.links(paper) }}</div></div>
+  </div>
+</article>
+<div class="pager">
+  {% if n > 1 %}<a data-prev href="/calibration?n={{ n - 1 }}">上一篇</a>{% else %}<span></span>{% endif %}
+  {% if n < marks | length %}<a data-next href="/calibration?n={{ n + 1 }}">下一篇</a>{% endif %}
+</div>
+{% else %}
+<section class="empty"><h2>{{ marks | length }} 篇都標記完了</h2><p>點上方編號可以回頭修改。</p></section>
+{% endif %}
+{% endif %}
+{% endblock %}

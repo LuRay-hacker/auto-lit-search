@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}標記紀錄{% endblock %}
+{% block main %}
+<div class="heading"><div><h1>標記紀錄</h1><p>共 {{ total }} 篇，最近標記的在前面。</p></div></div>
+{% if not total %}<section class="empty"><p>還沒有標記。到<a href="/">本期推薦</a>點「值得讀」或「不值得讀」，紀錄會出現在這裡。</p></section>{% endif %}
+{% for name, entries in groups if entries %}
+<section class="past"><h2>{{ name }}（{{ entries | length }}）</h2><ul>
+{% for e in entries %}<li>
+  {% if e.paper.landing_url %}<a href="{{ e.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ e.paper.title }}</a>{% else %}<span lang="en">{{ e.paper.title }}</span>{% endif %}
+  <small>{{ e.paper.pub_status.label }} · {{ e.state.created_at | local_time }}{% if e.state.reason %} · {{ e.state.reason }}{% endif %}{% if e.state.note %} · {{ e.state.note }}{% endif %}</small>
+</li>{% endfor %}
+</ul></section>
+{% endfor %}
+{% endblock %}

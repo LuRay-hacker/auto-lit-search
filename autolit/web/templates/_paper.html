@@ -1,0 +1,48 @@
+{% macro meta(paper) %}
+<p class="meta">
+  <span class="status {{ paper.pub_status.value }}" {% if paper.pub_evidence %}title="依據：{{ paper.pub_evidence }}"{% endif %}>{{ paper.pub_status.label }}</span>
+  {% if paper.venue %}<span>{{ paper.venue }}</span>{% endif %}
+  {% if paper.published_at %}<span>{{ paper.published_at }}</span>{% elif paper.year %}<span>{{ paper.year }}</span>{% endif %}
+  {% if paper.citations is not none %}<span>引用 {{ paper.citations }} 次</span>{% endif %}
+</p>
+{% if paper.authors %}
+<p class="authors">{{ paper.authors[:6] | join("、") }}{% if paper.authors | length > 6 %} 等 {{ paper.authors | length }} 人{% endif %}</p>
+{% endif %}
+{% endmacro %}
+
+{% macro links(paper) %}
+{% for label, url in [("論文頁面", paper.landing_url), ("PDF", paper.pdf_url), ("程式碼", paper.code_url)] if url %}
+<a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }}</a>
+{% endfor %}
+{% endmacro %}
+
+{% macro choice(field, value, label, state, kind="") %}
+<button type="button" class="{{ kind }}" data-field="{{ field }}" data-value='{{ value | tojson }}' aria-pressed="{{ 'true' if state[field] is not none and state[field] == value else 'false' }}">{{ label }}</button>
+{% endmacro %}
+
+{% macro verdict(state) %}
+<div class="verdict" role="group" aria-label="是否值得讀">
+  {{ choice("worth_reading", true, "值得讀", state, "yes") }}
+  {{ choice("worth_reading", false, "不值得讀", state, "no") }}
+</div>
+{% endmacro %}
+
+{% macro more(state) %}
+<details class="more">
+  <summary>補充意見（可不填）</summary>
+  {% for field, label in [("novelty", "方法新穎"), ("extension", "延伸空間")] %}
+  <div class="row" role="group" aria-label="{{ label }}"><span>{{ label }}</span>
+    {{ choice(field, 0, "低", state) }}{{ choice(field, 1, "中", state) }}{{ choice(field, 2, "高", state) }}
+  </div>
+  {% endfor %}
+  <div class="row" role="group" aria-label="主要原因"><span>主要原因</span>
+    {% for reason in ["離題", "不夠新", "延伸空間小", "證據薄弱", "已經知道"] %}{{ choice("reason", reason, reason, state) }}{% endfor %}
+  </div>
+  <div class="row" role="group" aria-label="閱讀狀態"><span>閱讀狀態</span>
+    {{ choice("reading_state", "later", "稍後讀", state) }}{{ choice("reading_state", "read", "已讀", state) }}
+  </div>
+  <label class="note">備註（離開欄位時自動儲存）
+    <textarea data-note rows="2" maxlength="5000">{{ state.note or "" }}</textarea>
+  </label>
+</details>
+{% endmacro %}

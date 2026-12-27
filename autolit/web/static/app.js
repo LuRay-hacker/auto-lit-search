@@ -1,0 +1,127 @@
+"use strict";
+
+const toast = document.getElementById("toast");
+let toastTimer;
+function say(text, isError = false) {
+  toast.textContent = text;
+  toast.className = isError ? "show error" : "show";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.className = ""), isError ? 8000 : 2000);
+}
+
+async function post(url, body) {
+  let response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("連不上本機程式，請確認它仍在執行");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : "伺服器發生錯誤");
+  }
+  return data;
+}
+
+// 同一篇論文依序儲存，連續點擊時以最後一次為準。
+const queues = new WeakMap();
+function save(card, change) {
+  const body = { context: card.dataset.context, ...change };
+  if (card.dataset.run) body.run_id = Number(card.dataset.run);
+  const job = (queues.get(card) || Promise.resolve())
+    .catch(() => {})
+    .then(() => post(`/api/papers/${card.dataset.paper}/feedback`, body));
+  queues.set(card, job);
+  return job;
+}
+
+function show(card, state) {
+  for (const button of card.querySelectorAll("[data-field]")) {
+    const current = state[button.dataset.field];
+    let value = JSON.parse(button.dataset.value);
+    if (typeof value === "boolean") value = Number(value);
+    button.setAttribute("aria-pressed", String(current !== null && current === value));
+  }
+  const counter = document.querySelector("[data-marked]");
+  if (counter) {
+    counter.textContent = document.querySelectorAll('.verdict [aria-pressed="true"]').length;
+  }
+}
+
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+
+  if (button.dataset.field) {
+    const card = button.closest("[data-paper]");
+    // 再點一次已選的項目就取消。
+    const clear = button.getAttribute("aria-pressed") === "true";
+    const value = clear ? null : JSON.parse(button.dataset.value);
+    try {
+      show(card, await save(card, { [button.dataset.field]: value }));
+      const verdict = button.dataset.field === "worth_reading";
+      if (verdict && !clear && card.dataset.context === "calibration") {
+        await saveNote(card);
+        location.href = "/calibration";
+        return;
+      }
+      say(clear ? "已取消" : "已儲存");
+    } catch (error) {
+      say(`沒有存成功：${error.message}`, true);
+    }
+  } else if ("createCalibration" in button.dataset) {
+    button.disabled = true;
+    button.textContent = "正在產生…";
+    try {
+      await post("/api/calibration", {});
+      location.reload();
+    } catch (error) {
+      button.disabled = false;
+      button.textContent = "產生標記清單";
+      say(error.message, true);
+    }
+  }
+});
+
+async function saveNote(card) {
+  const box = card.querySelector("[data-note]");
+  if (!box || box.value === box.defaultValue) return false;
+  const text = box.value;
+  await save(card, { note: text });
+  box.defaultValue = text;
+  return true;
+}
+
+document.addEventListener("focusout", async (event) => {
+  if (!event.target.matches("[data-note]")) return;
+  try {
+    if (await saveNote(event.target.closest("[data-paper]"))) say("備註已儲存");
+  } catch (error) {
+    say(`備註沒有存成功：${error.message}`, true);
+  }
+});
+
+// 備註還沒存就離開時提醒。
+window.addEventListener("beforeunload", (event) => {
+  for (const box of document.querySelectorAll("[data-note]")) {
+    if (box.value !== box.defaultValue) event.preventDefault();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  const card = document.querySelector('[data-context="calibration"]');
+  if (!card || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.target.closest("textarea, input")) return;
+  const target = {
+    1: ".verdict .yes",
+    2: ".verdict .no",
+    ArrowLeft: "[data-prev]",
+    ArrowRight: "[data-next]",
+  }[event.key];
+  const element = target && document.querySelector(target);
+  if (element && element.getAttribute("aria-pressed") !== "true") element.click();
+});
