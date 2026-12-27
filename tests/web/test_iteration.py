@@ -17,6 +17,8 @@ def test_proposal_shows_basis_and_scope(client, db):
         "conflicting evidence RAG",
     ):
         assert text in html
+    seed_proposal(db, basis="expert")
+    assert "依專家代評值得讀的論文整理" in client.get("/proposals").text
     seed_proposal(db, prior=[{"title": "x", "url": "javascript:alert(1)", "difference": "y"}])
     assert "javascript:" not in client.get("/proposals").text
 
@@ -46,6 +48,7 @@ def test_evaluation_table_and_errors(client, monkeypatch):
     report = {
         "labels": 20,
         "worth_reading": 10,
+        "raters": {"expert": 20},
         "sufficient": True,
         "compared_on": 20,
         "message": "信賴區間重疊的方法，不能說誰比較好。",
@@ -53,6 +56,7 @@ def test_evaluation_table_and_errors(client, monkeypatch):
     }
     monkeypatch.setattr(iterate, "evaluate", lambda db, settings: report)
     html = client.get("/quality/evaluation").text
+    assert "專家代評 20 篇" in html and "不能只解讀為你的偏好" in html
     assert html.index("目前版本") < html.index("只比對關鍵字") and "資料不足" in html
 
     def fail(db, settings):

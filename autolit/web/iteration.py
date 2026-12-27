@@ -11,7 +11,7 @@ from autolit.core import Database
 
 METHODS = {
     "current": "目前版本",
-    "preference": "從你的標記學到的偏好",
+    "preference": "從標記學到的偏好",
     "vector": "只比對語意",
     "bm25": "只比對關鍵字",
 }

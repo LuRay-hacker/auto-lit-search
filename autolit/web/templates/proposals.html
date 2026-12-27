@@ -17,6 +17,7 @@
     <h2>{{ item.title }}</h2>
     <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
     {% if b.basis == "recommendations" %}<p class="weak">「值得讀」的標記還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {% if b.basis == "expert" %}<p class="weak">依專家代評值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
     <h3>共同缺口</h3><p>{{ b.gap }}</p>
     <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>
     <h3>最強的反對理由</h3><p>{{ b.counter_evidence }}</p>
@@ -33,7 +34,7 @@
     </details>
     <p class="scope">檢索範圍：{{ b.search.scope }}，{{ b.search.date }}，找到 {{ b.search.found }} 篇。檢索詞：<span lang="en">{{ b.search["queries"] | join("; ") }}</span></p>
     <label class="note">理由（可不填，離開欄位時自動儲存）
-      <textarea data-note rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
+      <textarea data-text="note" rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
     </label>
     <div class="actions"><div class="verdict" role="group" aria-label="你的決定">
       {{ p.choice("status", "adopted", "採用", item, "yes") }}

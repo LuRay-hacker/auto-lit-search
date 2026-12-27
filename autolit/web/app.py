@@ -46,6 +46,42 @@ def _evidence(raw: str, paper: Paper) -> list[dict[str, Any]]:
     return items
 
 
+def _reading(db: Database, run: Any, rec: Any) -> dict[str, Any] | None:
+    """這篇推薦所依據的深讀筆記。只看摘要的論文回傳 None。"""
+    sources = {item["source"] for item in json.loads(rec["evidence"])}
+    if run["depth"] != "deep" or sources == {"abstract"}:
+        return None
+    row = db.one(
+        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'deep' "
+        "AND created_at <= ? ORDER BY id DESC LIMIT 1",
+        (rec["paper_id"], rec["created_at"]),
+    )
+    if row is None:
+        return None
+    notes = json.loads(row["result"])
+    closest = [
+        {"paper": paper, "difference": item["difference_zh"]}
+        for item in notes.get("closest", [])
+        if (paper := get_paper(db, item["paper_id"]))
+    ]
+    return {
+        "closest": closest,
+        "limitation": notes.get("limitation_zh"),
+        "next_step": notes.get("next_step_zh"),
+    }
+
+
+def _ranked_label(params: str | None) -> str:
+    """說明排序依據。只從專家代評學到的結果，不能說成使用者的偏好。"""
+    preference = json.loads(params or "{}").get("preference")
+    if not preference:
+        return "依評分推薦"
+    raters = preference.get("raters") or {}
+    if "expert" not in raters:
+        return "符合偏好"
+    return "符合你和專家的標記" if "user" in raters else "符合專家標記"
+
+
 def get_db(request: Request) -> Iterator[Database]:
     with open_db(request.app.state.settings) as db:
         yield db
@@ -118,6 +154,8 @@ def create_app(settings: Settings) -> FastAPI:
                     "rec": row,
                     "evidence": _evidence(row["evidence"], paper),
                     "state": feedback.state(db, paper.id),
+                    "expert": feedback.state(db, paper.id, "expert"),
+                    "reading": _reading(db, run, row),
                 }
             )
         # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
@@ -133,19 +171,17 @@ def create_app(settings: Settings) -> FastAPI:
             run=run,
             runs=runs,
             cards=cards,
-            personalized=bool(version and json.loads(version["params"]).get("preference")),
+            ranked_label=_ranked_label(version["params"] if version else None),
+            full=sum(c["reading"] is not None for c in cards),
             marked=sum(c["state"]["worth_reading"] is not None for c in cards),
             # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
             unfinished=latest if latest and latest["status"] != "done" else None,
         )
 
     @app.get("/calibration", response_class=HTMLResponse)
-    def calibration(request: Request, db: Db, n: int | None = None):
-        items = db.all(
-            "SELECT c.paper_id, f.worth_reading FROM calibration_items c "
-            "LEFT JOIN latest_feedback f ON f.paper_id = c.paper_id ORDER BY c.position"
-        )
-        marks = [row["worth_reading"] for row in items]
+    def calibration(request: Request, db: Db, n: int | None = None, rater: feedback.Rater = "user"):
+        items = db.all("SELECT paper_id FROM calibration_items ORDER BY position")
+        marks = [feedback.state(db, row["paper_id"], rater)["worth_reading"] for row in items]
         if n is None:
             n = next((i for i, mark in enumerate(marks, 1) if mark is None), None)
         elif not 1 <= n <= len(items):
@@ -160,7 +196,17 @@ def create_app(settings: Settings) -> FastAPI:
             done=sum(mark is not None for mark in marks),
             n=n,
             paper=paper,
-            state=feedback.state(db, paper.id) if paper else None,
+            state=feedback.state(db, paper.id, rater) if paper else None,
+            rater=rater,
+            url="/calibration?rater=expert" if rater == "expert" else "/calibration?rater=user",
+            # 專家作業時不需要看到這些；使用者則要知道已有代評，不必重標。
+            expert=feedback.state(db, paper.id, "expert") if paper and rater == "user" else None,
+            expert_done=sum(
+                feedback.state(db, row["paper_id"], "expert")["worth_reading"] is not None
+                for row in items
+            )
+            if rater == "user"
+            else 0,
         )
 
     @app.post("/api/calibration")
@@ -225,9 +271,21 @@ def create_app(settings: Settings) -> FastAPI:
             "history.html",
             nav="history",
             groups=[
-                ("值得讀", [e for e in entries if e["state"]["worth_reading"] == 1]),
-                ("不值得讀", [e for e in entries if e["state"]["worth_reading"] == 0]),
-                ("只有補充意見", [e for e in entries if e["state"]["worth_reading"] is None]),
+                (name, rater, worth, group)
+                for name, rater, worth in (
+                    ("你標記為值得讀", "user", 1),
+                    ("你標記為不值得讀", "user", 0),
+                    ("只有補充意見", "user", None),
+                    ("專家代評為值得讀", "expert", 1),
+                    ("專家代評為不值得讀", "expert", 0),
+                )
+                if (
+                    group := [
+                        e
+                        for e in entries
+                        if (e["state"]["rater"], e["state"]["worth_reading"]) == (rater, worth)
+                    ]
+                )
             ],
             total=len(entries),
         )
@@ -278,8 +336,11 @@ def create_app(settings: Settings) -> FastAPI:
         return ris_file([required_paper(db, paper_id)], f"paper-{paper_id}")
 
     @app.get("/worth-reading.ris")
-    def ris_worth_reading(db: Db):
-        rows = db.all("SELECT paper_id FROM latest_feedback WHERE worth_reading = 1 ORDER BY id")
+    def ris_worth_reading(db: Db, rater: feedback.Rater = "user"):
+        rows = db.all(
+            "SELECT paper_id FROM latest_feedback WHERE worth_reading = 1 AND rater = ? ORDER BY id",
+            (rater,),
+        )
         return ris_file(get_papers(db, [r["paper_id"] for r in rows]), "worth-reading")
 
     @app.exception_handler(404)

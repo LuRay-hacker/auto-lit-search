@@ -32,6 +32,7 @@ const queues = new WeakMap();
 function save(card, change) {
   const body = { ...change };
   if (card.dataset.context) body.context = card.dataset.context;
+  if (card.dataset.rater) body.rater = card.dataset.rater;
   if (card.dataset.run) body.run_id = Number(card.dataset.run);
   const job = (queues.get(card) || Promise.resolve())
     .catch(() => {})
@@ -66,8 +67,8 @@ document.addEventListener("click", async (event) => {
       show(card, await save(card, { [button.dataset.field]: value }));
       const verdict = button.dataset.field === "worth_reading";
       if (verdict && !clear && card.dataset.context === "calibration") {
-        await saveNote(card);
-        location.href = "/calibration";
+        await saveText(card);
+        location.href = card.dataset.after;
         return;
       }
       say(clear ? "已取消" : "已儲存");
@@ -138,27 +139,29 @@ if (evaluation) {
   }
 })();
 
-async function saveNote(card) {
-  const box = card.querySelector("[data-note]");
-  if (!box || box.value === box.defaultValue) return false;
-  const text = box.value;
-  await save(card, { note: text });
-  box.defaultValue = text;
+// 儲存卡片中改過的文字欄位（理由、備註）。
+async function saveText(card) {
+  const change = {};
+  const boxes = [...card.querySelectorAll("[data-text]")].filter((b) => b.value !== b.defaultValue);
+  if (!boxes.length) return false;
+  for (const box of boxes) change[box.dataset.text] = box.value;
+  await save(card, change);
+  for (const box of boxes) box.defaultValue = change[box.dataset.text];
   return true;
 }
 
 document.addEventListener("focusout", async (event) => {
-  if (!event.target.matches("[data-note]")) return;
+  if (!event.target.matches("[data-text]")) return;
   try {
-    if (await saveNote(event.target.closest("[data-endpoint]"))) say("備註已儲存");
+    if (await saveText(event.target.closest("[data-endpoint]"))) say("文字已儲存");
   } catch (error) {
-    say(`備註沒有存成功：${error.message}`, true);
+    say(`文字沒有存成功：${error.message}`, true);
   }
 });
 
-// 備註還沒存就離開時提醒。
+// 文字還沒存就離開時提醒。
 window.addEventListener("beforeunload", (event) => {
-  for (const box of document.querySelectorAll("[data-note]")) {
+  for (const box of document.querySelectorAll("[data-text]")) {
     if (box.value !== box.defaultValue) event.preventDefault();
   }
 });

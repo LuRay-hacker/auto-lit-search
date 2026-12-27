@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from autolit.web import create_app
@@ -118,7 +120,7 @@ def test_history_groups(client, db):
     mark(client, 1, worth_reading=True, note="重點")
     mark(client, 2, worth_reading=False)
     html = client.get("/history").text
-    assert "不值得讀（1）" in html and "重點" in html
+    assert "你標記為不值得讀（1）" in html and "重點" in html
 
 
 def test_calibration_explains_when_there_are_too_few_papers(client):
@@ -134,3 +136,76 @@ def test_preference_label_needs_a_trained_preference(client, db):
     db.execute("""UPDATE ranker_versions SET params = '{"preference": {"coef": [1.0]}}'""")
     html = client.get("/").text
     assert html.count("符合偏好") == 8 and html.count("刻意探索") == 2
+
+
+def test_expert_and_user_labels_are_kept_apart(client, db):
+    seed_demo(db)
+    url = "/api/papers/1/feedback"
+    body = {"context": "calibration", "worth_reading": True}
+    client.post(url, json={**body, "rater": "expert", "note": "專家理由"})
+
+    expert_page = client.get("/calibration?rater=expert").text
+    assert "專家代評" in expert_page and "Budgeted Agentic Search" in expert_page
+    assert 'data-rater="expert"' in expert_page and "rater=expert&amp;n=3" in expert_page
+
+    # 一般網址仍從第 1 篇開始，並說明已有代評。
+    page = client.get("/calibration").text
+    assert "Verifying Retrieval" in page and "專家已代評 1 篇" in page
+    assert 'data-rater="user"' in page and "rater=expert" not in page
+    assert client.get("/").text.count('aria-pressed="true"') == 0
+    assert "專家代評為值得讀（1）" in client.get("/history").text
+    assert "TY  - " not in client.get("/worth-reading.ris").text
+    assert "TY  - " in client.get("/worth-reading.ris?rater=expert").text
+
+    # 一般頁面以文字說明專家的判斷，按鈕不預先選取。
+    assert "專家代評：值得讀" in client.get("/").text and "專家理由" in page
+    assert client.get("/calibration?rater=robot").status_code == 422
+
+    # 使用者的結論和專家相同，也要留下自己的紀錄。
+    assert client.post(url, json=body).json()["note"] is None
+    rows = db.all("SELECT rater, worth_reading FROM feedback ORDER BY id")
+    assert [tuple(r) for r in rows] == [("expert", 1), ("user", 1)]
+    assert "你標記為值得讀（1）" in client.get("/history").text
+    # 專家之後改變看法，不影響使用者的判斷。
+    client.post(url, json={**body, "rater": "expert", "worth_reading": False, "reason": "短理由"})
+    latest = db.one("SELECT rater, worth_reading FROM latest_feedback WHERE paper_id = 1")
+    assert tuple(latest) == ("user", 1)
+    assert "短理由" in client.get("/calibration?rater=expert&n=1").text
+    assert "短理由" not in client.get("/").text
+    assert client.post(url, json={**body, "rater": "robot"}).status_code == 422
+
+
+def test_expert_only_preference_is_not_called_yours(client, db):
+    seed_demo(db)
+    db.execute("UPDATE runs SET ranker_version_id = 1")
+    db.execute(
+        """UPDATE ranker_versions SET params = '{"preference": {"raters": {"expert": 50}}}'"""
+    )
+    html = client.get("/").text
+    assert html.count("符合專家標記") == 8 and "符合偏好" not in html
+
+
+def test_deep_list_says_which_papers_were_read_in_full(client, db):
+    seed_demo(db, depth="deep")
+    db.execute(
+        """UPDATE recommendations SET evidence = '[{"quote": "some words from the full text", """
+        """"source": "fulltext"}]' WHERE position = 1"""
+    )
+    notes = {
+        "closest": [
+            {"paper_id": 2, "difference_zh": "差在評估方式"},
+            {"paper_id": 99, "difference_zh": "x"},
+        ],
+        "limitation_zh": "只測英文",
+        "next_step_zh": "加入中文資料",
+    }
+    for paper_id in (1, 3):
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result, "
+            "created_at) VALUES (?, 'deep', 'fake', 'm', 'v', ?, '2026-01-01T00:00:00Z')",
+            (paper_id, json.dumps(notes)),
+        )
+    html = client.get("/").text
+    assert "1 篇讀過全文，9 篇找不到免費全文" in html
+    assert html.count("只依據摘要") == 9 and html.count("只測英文") == 1
+    assert "差在評估方式" in html and "加入中文資料" in html

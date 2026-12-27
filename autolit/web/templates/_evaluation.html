@@ -1,5 +1,6 @@
+{% macro raters(r) %}依據：專家代評 {{ r.expert or 0 }} 篇、你的標記 {{ r.user or 0 }} 篇。{% endmacro %}
 {% if error %}<p class="weak">無法計算：{{ error }}</p>
-{% elif not report.sufficient %}<p>{{ report.message }}</p><p class="scope">目前標記 {{ report.labels }} 篇，其中「值得讀」{{ report.worth_reading }} 篇。</p>
+{% elif not report.sufficient %}<p>{{ report.message }}</p><p class="scope">目前標記 {{ report.labels }} 篇，其中「值得讀」{{ report.worth_reading }} 篇。{{ raters(report.raters) }}</p>
 {% else %}
 <div class="scroll"><table>
   <thead><tr><th>排序方法</th><th>排序準度（AUC）</th><th>95% 信賴區間</th></tr></thead>
@@ -8,5 +9,5 @@
   <tr><td>隨機排序</td><td>0.50</td><td>比較基準</td></tr>
   </tbody>
 </table></div>
-<p class="scope">{{ report.message }} 使用 {{ report.compared_on }} 篇標記過的論文。</p>
+<p class="scope">{{ report.message }} 使用 {{ report.compared_on }} 篇標記過的論文。{{ raters(report.raters) }}{% if report.raters.expert %}結果包含專家的判斷，不能只解讀為你的偏好。{% endif %}</p>
 {% endif %}
