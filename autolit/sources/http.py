@@ -24,6 +24,7 @@ _INTERVALS = {
     "arxiv.org": 3.1,
     "api.dblp.org": 1.1,
     "api.openalex.org": 1.1,
+    "api.semanticscholar.org": 1.1,
 }
 _DEFAULT_INTERVAL = 0.2
 # 同一網站連續幾次重試到底仍失敗，就暫停一段時間不再連線，避免整個流程卡住數小時。

@@ -239,7 +239,13 @@ def research(db, monkeypatch):
         state["prompts"].append(prompt)
         return verified(prompt, **state["verify"])
 
+    def citing(http, paper):
+        if state.get("offline"):
+            raise SourceError("連線逾時")
+        return [Paper(title=f"Follow-up of {paper.title}", abstract="a")]
+
     monkeypatch.setattr(proposals, "_arxiv", arxiv)
+    monkeypatch.setattr(proposals, "_citing", citing)
     monkeypatch.setattr(proposals.embedding, "embed", lambda s, texts: np.ones((len(texts), 4)))
     monkeypatch.setattr(proposals.embedding, "paper_vectors", lambda *a: {})
     monkeypatch.setattr(sources.fulltext, "read", lambda http, s, urls: "FULL " * 200)
@@ -254,13 +260,15 @@ def test_proposals_are_rewritten_after_reading_and_checked_twice(db, settings, r
     assert len(research["prompts"]) == 1 and '"excerpt"' in research["prompts"][0]
     row = db.one("SELECT * FROM proposals")
     body = json.loads(row["body"])
+    title = db.one("SELECT title FROM papers WHERE id = ?", (research["ids"][0],))[0]
     assert row["status"] == "pending" and body["basis"] == "feedback"
     assert (row["title"], body["hypothesis"]) == ("改寫後", "h2")
-    assert [p["title"] for p in body["prior"]] == ["Existing work"]
+    assert [p["title"] for p in body["prior"]] == [f"Follow-up of {title}"]
     assert (
         body["prior"][0]["fulltext"] and [s["level"] for s in body["support"]].count("direct") == 1
     )
-    assert body["search"]["scope"] == "本機資料庫與 arXiv"
+    assert body["search"]["scope"] == "本機資料庫與 arXiv，以及引用相關論文的後續研究"
+    assert "Existing work" in research["prompts"][0]
     assert "second round" in research["queries"] and "second round" in body["search"]["queries"]
 
 
@@ -310,6 +318,20 @@ def test_failed_searches_are_retried_and_disclosed(db, settings, research):
     assert research["queries"].count("passage conflict") == 3  # 兩個方向各一次，加上補查。
     body = json.loads(db.one("SELECT body FROM proposals")[0])
     assert "只有本機資料庫" in body["search"]["scope"]
+    assert "查不到引用紀錄" in body["search"]["scope"]
+
+
+def test_earlier_directions_are_given_to_the_model(db, settings, research):
+    db.execute("INSERT INTO proposals (title, body, status) VALUES ('舊方向', '{}', 'rejected')")
+    prompts = []
+
+    def reply(prompt):
+        prompts.append(prompt)
+        raise LLMError("停")
+
+    with pytest.raises(LLMError):
+        iterate.propose_directions(db, settings, FakeProvider(reply))
+    assert "舊方向" in prompts[0]
 
 
 def test_outline_covers_every_section():

@@ -20,6 +20,7 @@ from autolit.core import (
     get_papers,
     quote_in_text,
 )
+from autolit.core.text import title_key
 from autolit.iterate import learning
 from autolit.ranking import embedding
 
@@ -28,8 +29,10 @@ MIN_SUPPORT = 3
 BASES = ("feedback", "expert", "recommendations")
 _MAX_PAPERS = 30
 _PER_QUERY = 8
+_CITING = 100  # 每篇依據論文最多看幾篇引用它的論文
 _NEAREST = 12  # 每個方向另外用語意相近度從本機找幾篇
 _KEEP = 14  # 每個方向交給模型查核的論文上限
+_TITLES = 100  # 其餘論文最多列到第幾名的標題
 _CHECK_CHARS = 1_200
 # 讀全文時，每個方向讀全部依據論文與最接近的幾篇，每篇只取各節開頭。
 _CLOSEST = 3
@@ -48,10 +51,15 @@ _DRAFT = """你協助研究生從近期論文找出研究方向。主題：{topi
 - gap：這些論文共同留下什麼問題，2 到 3 句。
 - hypothesis：可以被實驗推翻的一句假設。
 - support：至少 3 篇不同論文。quote 要從該篇摘要逐字複製一段連續英文，8 到 40 個詞，不改寫。why 說明它如何支持這個缺口。
+- 「已提過的方向」不要重複，也不要換個說法再提一次。
 - queries：5 組英文檢索詞，每組 2 到 4 個詞，用來找「已經有人解決這個問題」的論文。前 3 組針對問題本身，其中至少 1 組用不同說法的同義詞；後 2 組用任務或評測名稱。
 
 {rules}
 
+已提過的方向：
+{earlier}
+
+論文：
 {papers}
 """
 
@@ -59,7 +67,7 @@ _CHECK = """你是嚴格的研究審查員。下方每個研究方向都附上�
 
 - index：照抄方向的編號。
 - status：solved（已有直接解法）、partial（有部分解法）、not_found（在提供的論文中沒有看到直接解法）。
-- closest：最接近的 1 到 3 篇，ref 照抄論文的 ref。沒有相關論文就給空陣列。
+- closest：最接近的 1 到 3 篇，ref 照抄論文的 ref。也可以從 other_titles 挑選，挑中的會在下一步讀全文。沒有相關論文就給空陣列。
 - objection：最強的反對理由，一到兩句。
 - queries：4 組英文檢索詞，每組 2 到 4 個詞。依照這個反對理由，換用不同的說法、相關任務名稱或方法名稱，去找還沒出現在清單中的既有研究。
 
@@ -168,6 +176,7 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
         topic=settings.topics.description.strip(),
         count=n + 2,
         rules=_RULES,
+        earlier=json.dumps(_earlier(db), ensure_ascii=False),
         papers=json.dumps(
             [{"id": p.id, "title": p.title, "abstract": p.abstract} for p in papers],
             ensure_ascii=False,
@@ -183,6 +192,7 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
     with Http(settings.data_dir / "cache" / "http") as http:
         searches = [_Search(db, settings, http, i, draft) for i, draft in enumerate(drafts)]
         for search, draft in zip(searches, drafts, strict=True):
+            search.cited_by([by_id[s["id"]] for s in draft["support"]])
             search.run(draft["queries"][:5])
         checks = _check(db, llm, drafts, searches)
         ids: list[int] = []
@@ -194,6 +204,8 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
                 break
             search = searches[index]
             # 用第一輪的反對理由再查一輪，並補查先前失敗的。
+            refs = checks[index]["closest"][:_CLOSEST]
+            search.cited_by([search.found[ref] for ref in refs if ref in search.found])
             search.run(checks[index]["queries"][:4])
             search.retry()
             try:
@@ -243,6 +255,14 @@ def _source_papers(db: Database) -> tuple[list[Paper], str]:
     return [p for p in get_papers(db, recent) if p.abstract], basis
 
 
+def _earlier(db: Database) -> list[dict[str, str]]:
+    rows = db.all("SELECT title, body FROM proposals ORDER BY id DESC LIMIT 30")
+    return [
+        {"title": row["title"], "hypothesis": json.loads(row["body"]).get("hypothesis", "")}
+        for row in rows
+    ]
+
+
 def _verified(support: list[dict[str, Any]], papers: dict[int, Paper]) -> list[dict[str, Any]]:
     kept: dict[int, dict[str, Any]] = {}
     for item in support:
@@ -260,22 +280,28 @@ class _Search:
     ) -> None:
         self._db, self._settings, self._http, self._index = db, settings, http, index
         self._support = {s["id"] for s in draft["support"]}
-        self._goal = f"{draft['title']}\n{draft['gap']}\n{draft['hypothesis']}"
+        self._goal_text = f"{draft['title']}\n{draft['gap']}\n{draft['hypothesis']}"
         self._refs: dict[str, str] = {}
         self._failed: list[list[str]] = []
         self._online = 0
+        self._uncited = 0
         self._goal_vector: np.ndarray | None = None
         self.queries: list[str] = []
         self.found: dict[str, Paper] = {}
         self.scores: dict[str, float] = {}
 
-    def run(self, queries: list[str]) -> None:
+    def cited_by(self, papers: list[Paper]) -> None:
+        """加入引用這些論文的後續研究。後續研究最可能已經處理同一個缺口，用詞卻常常不同。"""
         hits: list[Paper] = []
-        if self._goal_vector is None:
-            self._goal_vector = embedding.embed(
-                self._settings, [f"Instruct: {_TASK}\nQuery:{self._goal}"]
-            )[0]
-            hits += self._nearest()
+        for paper in papers:
+            try:
+                hits += _citing(self._http, paper)
+            except Exception:  # 免費介面常限制流量，查不到就標明範圍，不中斷。
+                self._uncited += 1
+        self._add(hits)
+
+    def run(self, queries: list[str]) -> None:
+        hits = [] if self.queries else self._nearest()
         for query in queries:
             words = "".join(c if c.isalnum() else " " for c in query).split()
             if not words:
@@ -295,6 +321,12 @@ class _Search:
         order = sorted(self.found, key=lambda ref: -self.scores[ref])[:_KEEP]
         return {ref: self.found[ref] for ref in order}
 
+    def others(self) -> list[dict[str, str]]:
+        """其餘論文只列標題，讓模型能挑出向量漏排的相近研究。"""
+        top = self.top()
+        order = sorted(self.found, key=lambda ref: -self.scores[ref])[:_TITLES]
+        return [{"ref": r, "title": self.found[r].title} for r in order if r not in top]
+
     def summary(self) -> dict[str, Any]:
         if not self._failed:
             scope = "本機資料庫與 arXiv"
@@ -302,6 +334,10 @@ class _Search:
             scope = f"本機資料庫與部分 arXiv（{len(self._failed)} 次查詢失敗，範圍較小）"
         else:
             scope = "只有本機資料庫（arXiv 查詢失敗，範圍較小）"
+        if self._uncited:
+            scope += f"；有 {self._uncited} 篇論文查不到引用紀錄"
+        else:
+            scope += "，以及引用相關論文的後續研究"
         return {
             "date": date.today().isoformat(),
             "queries": self.queries,
@@ -318,6 +354,12 @@ class _Search:
         self._online += 1
         return papers
 
+    def _goal(self) -> np.ndarray:
+        if self._goal_vector is None:
+            text = f"Instruct: {_TASK}\nQuery:{self._goal_text}"
+            self._goal_vector = embedding.embed(self._settings, [text])[0]
+        return self._goal_vector
+
     def _nearest(self) -> list[Paper]:
         rows = self._db.all(
             "SELECT paper_id, vector FROM embeddings WHERE model = ?",
@@ -327,7 +369,7 @@ class _Search:
         if not rows:
             return []
         matrix = np.stack([np.frombuffer(row["vector"], dtype=np.float32) for row in rows])
-        order = np.argsort(-(matrix @ self._goal_vector))[:_NEAREST]
+        order = np.argsort(-(matrix @ self._goal()))[:_NEAREST]
         return get_papers(self._db, [rows[i]["paper_id"] for i in order])
 
     def _add(self, hits: list[Paper]) -> None:
@@ -339,7 +381,12 @@ class _Search:
         if not fresh:
             return
         texts = [f"{p.title}\n{p.abstract or ''}" for p in fresh.values()]
-        scores = embedding.embed(self._settings, texts) @ self._goal_vector
+        scores = np.concatenate(
+            [
+                embedding.embed(self._settings, texts[i : i + 32]) @ self._goal()
+                for i in range(0, len(texts), 32)
+            ]
+        )
         for (key, paper), score in zip(fresh.items(), scores, strict=True):
             ref = f"{self._index}-{len(self._refs) + 1}"
             self._refs[key] = ref
@@ -348,7 +395,8 @@ class _Search:
 
 
 def _key(paper: Paper) -> str:
-    return paper.arxiv_id or paper.title.casefold()
+    # 同一篇的會議版與預印本，識別碼不同但標題相同。
+    return title_key(paper.title)
 
 
 def _local(db: Database, words: list[str], exclude: set[int]) -> list[Paper]:
@@ -374,6 +422,37 @@ def _arxiv(http: Any, words: list[str]) -> list[Paper]:
     return [record.paper for record in records]
 
 
+def _citing(http: Any, paper: Paper) -> list[Paper]:
+    """引用這篇論文的研究，來自 Semantic Scholar 的免費介面，不需要金鑰。"""
+    from autolit.sources.http import NotFound
+
+    ids = (("ARXIV", paper.arxiv_id), ("ACL", paper.acl_id), ("DOI", paper.doi))
+    key = next((f"{kind}:{value}" for kind, value in ids if value), None)
+    if key is None:
+        return []
+    fields = {"fields": "title,abstract,externalIds,url,year", "limit": str(_CITING)}
+    try:
+        body = http.get(f"https://api.semanticscholar.org/graph/v1/paper/{key}/citations", fields)
+    except NotFound:
+        return []
+    found = []
+    for item in json.loads(body)["data"]:
+        work = item["citingPaper"]
+        if work.get("title") and work.get("abstract"):
+            arxiv = (work.get("externalIds") or {}).get("ArXiv")
+            url = f"https://arxiv.org/abs/{arxiv}" if arxiv else work.get("url")
+            found.append(
+                Paper(
+                    title=work["title"],
+                    abstract=work["abstract"],
+                    arxiv_id=arxiv,
+                    year=work.get("year"),
+                    landing_url=url,
+                )
+            )
+    return found
+
+
 def _brief(ref: str, paper: Paper) -> dict[str, Any]:
     return {"ref": ref, "title": paper.title, "abstract": (paper.abstract or "")[:_CHECK_CHARS]}
 
@@ -388,6 +467,7 @@ def _check(
             "gap": draft["gap"],
             "hypothesis": draft["hypothesis"],
             "found_papers": [_brief(ref, p) for ref, p in searches[index].top().items()],
+            "other_titles": searches[index].others(),
         }
         for index, draft in enumerate(drafts)
     ]
