@@ -119,11 +119,14 @@ def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
         "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],)
     ):
         paper = get_paper(db, row["paper_id"])
+        lines = row["reason_zh"].split("\n")
         cards.append(
             {
                 "paper": paper,
                 "run": run,
                 "rec": row,
+                # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。
+                "reason": lines if len(lines) == 3 else None,
                 "evidence": _evidence(row["evidence"], paper),
                 "state": feedback.state(db, paper.id),
                 "expert": feedback.state(db, paper.id, "expert"),

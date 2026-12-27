@@ -23,6 +23,38 @@ def test_proposal_shows_basis_and_scope(client, db):
     assert "javascript:" not in client.get("/proposals").text
 
 
+def test_proposal_marks_support_level_and_reading(client, db):
+    def support(**extra):
+        return {"paper_id": 1, "title": "[示範] 論文", "quote": "q", "why": "w", **extra}
+
+    prior = {"title": "[示範] 既有研究", "url": None, "difference": "d"}
+    labels = ("直接支持", "間接支持", "讀過全文摘錄", "只看摘要", "範圍較小")
+    # 舊提案沒有這些欄位，不能猜。
+    seed_proposal(db)
+    html = client.get("/proposals").text
+    assert not any(text in html for text in labels)
+
+    db.execute("DELETE FROM proposals")
+    seed_proposal(
+        db,
+        support=[
+            support(level="direct", fulltext=True),
+            support(level="indirect", fulltext=False),
+            support(level="indirect", fulltext=True),
+        ],
+        prior=[{**prior, "fulltext": False}],
+        search={
+            "date": "2026-12-28",
+            "queries": ["q"],
+            "found": 1,
+            "scope": "只有本機資料庫（arXiv 查詢失敗，範圍較小）",
+        },
+    )
+    html = client.get("/proposals").text
+    assert [html.count(text) for text in labels[:4]] == [1, 2, 2, 2]
+    assert "可能漏掉已經解決這個問題的研究" in html
+
+
 def test_decision_and_reason_are_saved_separately(client, db):
     pid = seed_proposal(db)
     url = f"/api/proposals/{pid}"

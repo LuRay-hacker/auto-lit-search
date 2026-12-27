@@ -8,16 +8,23 @@
     {{ p.meta(c.paper) }}
     <section class="reason">
       <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="slot">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
+      {% if c.reason %}
+      <p>{{ c.reason[0] }}</p>
+      <h4>論文做了什麼</h4><p>{{ c.reason[1] }}</p>
+      {% else %}
       <p>{{ c.rec.reason_zh }}</p>
+      <p class="guess">後半段的延伸建議（「可……」）是系統的推測，不是論文的結論。</p>
+      {% endif %}
+      {% if c.reading and c.reading.limitation %}<h4>主要限制</h4><p>{{ c.reading.limitation }}</p>{% endif %}
       {% for e in c.evidence %}
       <blockquote><span lang="en">{{ e.quote }}</span><cite>{{ e.source }}原文{% if not e.ok %}，無法核對{% endif %}</cite></blockquote>
       {% else %}
       <p class="weak">依據不足：沒有可核對的原文引句。</p>
       {% endfor %}
+      {% if c.reason %}<div class="guess"><h4>系統推測可以怎麼延伸（不是論文的結論）</h4><p>{{ c.reason[2] }}</p></div>{% endif %}
     </section>
     {% if c.reading %}
-    <details><summary>限制、下一步與最接近的研究</summary>
-      {% if c.reading.limitation %}<h4>限制</h4><p>{{ c.reading.limitation }}</p>{% endif %}
+    <details><summary>下一步與最接近的研究</summary>
       {% if c.reading.next_step %}<h4>可驗證的下一步</h4><p>{{ c.reading.next_step }}</p>{% endif %}
       <h4>最接近的研究</h4>
       {% for r in c.reading.closest %}<p>{% if r.paper.landing_url %}<a href="{{ r.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.paper.title }}</a>{% else %}<span lang="en">{{ r.paper.title }}</span>{% endif %}<br>{{ r.difference }}</p>{% else %}<p>在本機資料庫中沒有找到相近的論文。</p>{% endfor %}
@@ -54,6 +61,7 @@ uv run autolit recommend</pre>
   </div>
   {% if cards %}<p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>{% endif %}
 </div>
+<p class="scope">排序同分時，先比主題相關度，再比本地初篩分數。</p>
 {% set recent = others | rejectattr("daily") | first %}
 {% if merged and recent and (today - recent.date).days < 7 %}<p class="notice info">最近一份每週清單有 {{ recent.count }} 篇，<a href="/runs/{{ recent.id }}">在這裡查看</a>。</p>{% endif %}
 {% for section in sections %}

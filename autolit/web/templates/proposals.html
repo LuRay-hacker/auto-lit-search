@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% import "_paper.html" as p %}
 {% block title %}研究方向{% endblock %}
+{# 舊提案沒有 level 和 fulltext，沒有記錄就不顯示，避免誤標。 #}
+{% macro basis(source) %}
+{% set level = {"direct": "直接支持", "indirect": "間接支持"}.get(source.level) %}
+{% if level or source.fulltext is defined %}<p class="meta">{% if level %}<span class="status">{{ level }}</span>{% endif %}{% if source.fulltext is defined %}<span>{{ "讀過全文摘錄" if source.fulltext else "只看摘要" }}</span>{% endif %}</p>{% endif %}
+{% endmacro %}
 {% block main %}
 <div class="heading"><div><h1>研究方向</h1><p>系統從論文整理出的提案，是否採用由你決定。</p></div></div>
 {% if not items %}
@@ -18,14 +23,15 @@
     <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
     {% if b.basis == "recommendations" %}<p class="weak">「值得讀」的標記還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
     {% if b.basis == "expert" %}<p class="weak">依專家代評值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {% if "範圍較小" in b.search.scope %}<p class="weak">這次有部分檢索沒有成功，範圍較小，可能漏掉已經解決這個問題的研究。採用前請自行再查一次。</p>{% endif %}
     <h3>共同缺口</h3><p>{{ b.gap }}</p>
     <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>
     <h3>最強的反對理由</h3><p>{{ b.counter_evidence }}</p>
     <details><summary>論文依據（{{ b.support | length }} 篇）</summary>
-      {% for s in b.support %}<div class="source"><strong lang="en">{{ s.title }}</strong><blockquote><span lang="en">{{ s.quote }}</span></blockquote><p>{{ s.why }}</p></div>{% endfor %}
+      {% for s in b.support %}<div class="source"><strong lang="en">{{ s.title }}</strong>{{ basis(s) }}<blockquote><span lang="en">{{ s.quote }}</span></blockquote><p>{{ s.why }}</p></div>{% endfor %}
     </details>
     <details><summary>最接近的既有研究（{{ b.prior | length }} 篇）</summary>
-      {% for r in b.prior %}<div class="source">{% if r.url and r.url.startswith(("https://", "http://")) %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.title }}</a>{% else %}<strong lang="en">{{ r.title }}</strong>{% endif %}<p>{{ r.difference }}</p></div>{% else %}<p>這次檢索沒有找到相近的論文。</p>{% endfor %}
+      {% for r in b.prior %}<div class="source">{% if r.url and r.url.startswith(("https://", "http://")) %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.title }}</a>{% else %}<strong lang="en">{{ r.title }}</strong>{% endif %}{{ basis(r) }}<p>{{ r.difference }}</p></div>{% else %}<p>這次檢索沒有找到相近的論文。</p>{% endfor %}
     </details>
     <details><summary>最小可行實驗、資源與風險</summary>
       <h3>實驗</h3><p>{{ b.experiment }}</p>

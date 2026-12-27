@@ -74,3 +74,17 @@ def test_daily_list_does_not_reveal_ranker_version(client, db):
     db.execute("INSERT INTO ranker_versions (id, note, status) VALUES (777, '機密', 'candidate')")
     db.execute("UPDATE recommendations SET ranker_version_id = 777 WHERE paper_id = 1")
     assert client.get("/").text == before
+
+
+def test_reason_separates_paper_content_from_guess(client, db):
+    seed_demo(db)
+    daily_run(db, [1, 2])
+    text = "白話\n做法\n延伸"
+    db.execute("UPDATE recommendations SET reason_zh = ? WHERE paper_id = 1", (text,))
+    new, old = client.get("/").text.split("</article>")[:2]
+    assert new.index("<p>白話</p>") < new.index("論文做了什麼") < new.index("<p>做法</p>")
+    assert new.index("不是論文的結論）") < new.index("<p>延伸</p>")
+    # 舊評估只有一行，整段顯示並註明後半段是推測。
+    assert "<p>每日理由</p>" in old and "是系統的推測，不是論文的結論" in old
+    assert "論文做了什麼" not in old and "是系統的推測，不是論文的結論" not in new
+    assert "先比主題相關度，再比本地初篩分數" in new
