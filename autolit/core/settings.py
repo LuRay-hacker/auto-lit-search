@@ -48,6 +48,8 @@ class Daily(_Section):
     evaluate: int = Field(gt=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
+    backlog: int = Field(ge=0)
+    backlog_quiet: int = Field(ge=0)
     min_quality: int = Field(ge=0, le=20)
 
 

@@ -62,6 +62,18 @@ def candidate_pool(
     return [row["id"] for row in rows]
 
 
+def new_papers(db: Database, settings: Settings, pool: list[int]) -> list[int]:
+    """候選池中的新論文，由新到舊：所有預印本，以及最近才發表的正式論文。"""
+    cutoff = (datetime.now(UTC).date() - timedelta(days=settings.sources.since_days)).isoformat()
+    rows = db.all(
+        "SELECT id FROM papers WHERE pub_status <> 'published' OR published_at >= ? "
+        "ORDER BY coalesce(published_at, created_at) DESC, id DESC",
+        (cutoff,),
+    )
+    allowed = set(pool)
+    return [row["id"] for row in rows if row["id"] in allowed]
+
+
 def topic_terms(settings: Settings, params: RankerParams) -> list[str]:
     topics = settings.topics
     return list(dict.fromkeys([*topics.core_terms, *topics.adjacent_terms, *params.extra_terms]))

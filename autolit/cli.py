@@ -97,12 +97,12 @@ def serve(
     uvicorn.run(web.create_app(settings), host=host, port=port, log_level="warning")
 
 
-IfDue = Annotated[bool, typer.Option("--if-due", help="時間還沒到就不執行，供排程使用")]
+IfDue = Annotated[bool, typer.Option("--if-due", help="還沒到期或沒有網路就不執行，供排程使用")]
 
 
 @app.command()
 def daily(if_due: IfDue = False) -> None:
-    """執行一次每日流程：少量分析，最多推薦 2 篇。中斷後再次執行會續跑。"""
+    """執行一次每日流程：看過新論文的摘要，推薦所有達到門檻的。中斷後再次執行會續跑。"""
     _run("daily", if_due)
 
 
@@ -118,9 +118,10 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     settings = load_settings()
     if if_due:
         with open_db(settings) as db:
-            if not iterate.due(db, settings, mode):
-                typer.echo("時間還沒到，這次不執行。")
+            # 排程一天會檢查很多次，不執行時不留紀錄。
+            if not iterate.due(db, settings, mode) or not iterate.online():
                 return
+        typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {MODES[mode]}流程開始")
     try:
         run_id = iterate.run_weekly(settings, mode)
     except iterate.AlreadyRunning as exc:
@@ -135,18 +136,17 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
 def schedule(
     action: Annotated[Literal["on", "off", "status"], typer.Argument()] = "status",
     mode: Annotated[Literal["daily", "weekly"], typer.Option(help="每日或每週")] = "daily",
-    at: Annotated[datetime, typer.Option(formats=["%H:%M"], help="每天啟動的時間")] = "09:00",
 ) -> None:
-    """設定自動執行。再執行一次 on 就能切換模式或時間。"""
+    """設定自動執行。開機登入後會盡快執行，再執行一次 on 就能切換模式。"""
     from autolit.iterate import schedule as tasks
 
     if action == "on":
-        tasks.enable(f"{at:%H:%M}", mode)
+        tasks.enable(mode)
     elif action == "off":
         tasks.disable()
     state = tasks.status()
     typer.echo(
-        f"自動執行：{MODES[state['mode']]}模式，下次啟動 {state['next']}"
+        f"自動執行：{MODES[state['mode']]}模式，下次檢查 {state['next']}"
         if state
         else "自動執行：未開啟"
     )
@@ -229,7 +229,8 @@ def _log_to_file() -> None:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{datetime.now():%Y-%m}.log"
     sys.stdout = sys.stderr = path.open("a", encoding="utf-8", buffering=1)
-    print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {' '.join(sys.argv[1:])}")
+    if "--if-due" not in sys.argv:
+        print(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {' '.join(sys.argv[1:])}")
 
 
 def main() -> None:

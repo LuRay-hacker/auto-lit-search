@@ -5,18 +5,22 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from autolit.core import Database, Settings, open_db
+from autolit.core.day import day_of, day_start
 from autolit.iterate import proposals, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
 _PROPOSAL_RETRY = timedelta(days=6, hours=12)
 _FULL_FETCH = timedelta(days=6, hours=12)
+# 失敗後隔多久才讓排程再試，避免一直重複連線。
+_RETRY = timedelta(hours=1)
 
 Mode = Literal["daily", "weekly"]
 
@@ -71,7 +75,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 )
         except BaseException as exc:
             db.execute(
-                "UPDATE runs SET status = 'failed', error = ? WHERE id = ?",
+                "UPDATE runs SET status = 'failed', error = ?, "
+                "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
                 (str(exc)[:500] or type(exc).__name__, run_id),
             )
             raise
@@ -83,20 +88,33 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         return recommended
 
 
-def due(db: Database, settings: Settings, mode: Mode = "weekly") -> bool:
-    """這次該不該執行。排程每天檢查一次，關機錯過時會在開機後補跑。"""
-    if mode == "daily":
-        last = db.one(
-            "SELECT max(started_at) FROM runs WHERE kind IN ('daily', 'weekly') AND status = 'done'"
-        )[0]
-        today = datetime.now().astimezone().date()
-        return not last or datetime.fromisoformat(last).astimezone().date() < today
-    last = db.one("SELECT max(started_at) FROM runs WHERE kind = 'weekly' AND status = 'done'")[0]
+def due(
+    db: Database, settings: Settings, mode: Mode = "weekly", *, now: datetime | None = None
+) -> bool:
+    """這次該不該執行。排程在登入後和每隔幾分鐘各問一次，到期就盡快執行。"""
+    now = (now or datetime.now(UTC)).astimezone()
+    latest = db.one(
+        "SELECT status, finished_at FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,)
+    )
+    if latest and latest["status"] == "failed" and latest["finished_at"]:
+        if now - datetime.fromisoformat(latest["finished_at"]) < _RETRY:
+            return False
+    kinds = "('daily', 'weekly')" if mode == "daily" else "('weekly')"
+    last = db.one(f"SELECT max(started_at) FROM runs WHERE kind IN {kinds} AND status = 'done'")[0]
     if not last:
         return True
     # 以日期計算，每週固定在同一天，不會隨執行時刻越來越早或越來越晚。
-    passed = datetime.now().astimezone().date() - datetime.fromisoformat(last).astimezone().date()
-    return passed.days >= settings.sources.since_days
+    passed = day_of(now) - day_of(datetime.fromisoformat(last))
+    return passed.days >= (1 if mode == "daily" else settings.sources.since_days)
+
+
+def online() -> bool:
+    """剛開機或喚醒時，網路可能還沒連上。"""
+    try:
+        socket.create_connection(("github.com", 443), timeout=10).close()
+    except OSError:
+        return False
+    return True
 
 
 def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:
@@ -158,15 +176,16 @@ def _open(db: Database, settings: Settings, mode: Mode) -> tuple[int, dict[str, 
     with db.tx():
         last = db.one("SELECT * FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,))
         if last and last["status"] != "done":
-            age = datetime.now(UTC) - datetime.fromisoformat(last["started_at"])
-            window = (
-                timedelta(hours=20)
+            oldest = (
+                day_start()
                 if mode == "daily"
-                else timedelta(days=settings.sources.since_days)
+                else datetime.now(UTC) - timedelta(days=settings.sources.since_days)
             )
-            if age < window:
+            if datetime.fromisoformat(last["started_at"]) >= oldest:
                 db.execute(
-                    "UPDATE runs SET status = 'running', error = NULL WHERE id = ?", (last["id"],)
+                    "UPDATE runs SET status = 'running', error = NULL, finished_at = NULL "
+                    "WHERE id = ?",
+                    (last["id"],),
                 )
                 return last["id"], json.loads(last["stats"]).get("steps", {})
             db.execute("UPDATE runs SET status = 'failed' WHERE id = ?", (last["id"],))

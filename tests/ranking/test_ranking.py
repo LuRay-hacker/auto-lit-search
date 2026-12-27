@@ -22,6 +22,7 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
+from autolit.llm.quota import QuotaWindow
 from autolit.ranking import (
     RankingError,
     abstract_eval,
@@ -524,6 +525,8 @@ def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
     no_fulltext.update(ids[::5])
     monkeypatch.setattr(settings.llm, "reviewer", None)
     monkeypatch.setattr(settings.daily, "min_quality", 10)
+    monkeypatch.setattr(settings.daily, "evaluate", 8)
+    monkeypatch.setattr(settings.daily, "deep", 2)
     picked = []
     for _ in range(5):
         llm = FakeProvider(read)
@@ -623,6 +626,7 @@ def test_unreachable_papers_are_replaced_the_same_day(db, settings, monkeypatch)
     for i in range(12):
         add(db, i)
     monkeypatch.setattr(settings.daily, "min_quality", 0)
+    monkeypatch.setattr(settings.daily, "deep", 2)
     calls = []
 
     def get(db, settings, paper_id):
@@ -688,3 +692,79 @@ def test_quotes_with_pdf_line_breaks_are_cleaned():
     assert evidence == [
         {"quote": "long representations of queries still fail", "source": "fulltext"}
     ]
+
+
+def preprint(db, i, days=0, **fields):
+    when = f"{datetime.now(UTC) - timedelta(days=days):%Y-%m-%d}"
+    extra = {"pub_status": PubStatus.PREPRINT, "arxiv_id": f"2612.{i:05}", "published_at": when}
+    return add(db, i, **extra, **fields)
+
+
+def same_score(prompt):
+    """每篇都給一樣的高分，方便檢查數量。"""
+    if '"fulltext"' in prompt:
+        return read(prompt) | {
+            "novelty": 8,
+            "extension": dict.fromkeys(abstract_eval.EXTENSION_ITEMS, 2),
+        }
+    extension = dict.fromkeys(abstract_eval.EXTENSION_ITEMS, 2)
+    return judge(prompt, novelty=8, extension=extension, topic="retrieval")
+
+
+def test_daily_recommends_every_new_paper_that_passes(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    old = [add(db, i) for i in range(20)]
+    new = [preprint(db, i) for i in range(20, 29)]
+    off = preprint(db, 29, off_topic=True)
+    llm = FakeProvider(same_score)
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    picked = [r["paper_id"] for r in recs(db, run)]
+    # 同一主題的新論文也不限篇數，較早發表的只補三篇，而且排在後面。
+    assert set(picked[:9]) == set(new) and off not in picked
+    assert len(picked[9:]) == 3 and set(picked[9:]) <= set(old)
+    assert sum('"fulltext"' in p for p in llm.prompts) == settings.daily.deep
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])
+    assert stats["new_arxiv"] == 10 and stats["new_waiting"] == 0
+    # 沒讀全文的只依摘要，引句來源要能分辨。
+    kinds = {json.loads(r["evidence"])[0]["source"] for r in recs(db, run)}
+    assert kinds == {"abstract", "fulltext"}
+
+    # 隔天沒有新論文，改推較多先前收錄的。
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    assert len(recs(db, run)) == settings.daily.backlog_quiet
+    assert json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])["new_arxiv"] == 0
+
+
+def test_daily_leaves_what_it_cannot_finish_for_tomorrow(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "evaluate", 6)
+    add(db, 50)
+    new = [preprint(db, i, days=i // 2) for i in range(10)]
+    first = ranking.recommend(
+        db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
+    )
+    day1 = {r["paper_id"] for r in recs(db, first)}
+    assert len(day1) == 6 and day1.isdisjoint(new[6:])  # 由新到舊
+    second = ranking.recommend(
+        db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
+    )
+    assert set(new[6:]) <= {r["paper_id"] for r in recs(db, second)}
+
+
+@pytest.mark.parametrize(
+    ("five_hours", "week", "expected"), [(0.9, 0.9, 5), (0.27, 0.9, 2), (0.9, 0.24, 2), (0.1, 1, 0)]
+)
+def test_daily_reads_less_when_quota_is_low(
+    db, settings, monkeypatch, no_fulltext, five_hours, week, expected
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    new = [preprint(db, i) for i in range(8)]
+    llm = FakeProvider(same_score)
+    in_four_days = datetime.now(UTC) + timedelta(days=4)
+    llm.quota = lambda: [
+        QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours),
+        QuotaWindow(name="ChatGPT 每週", remaining=week, resets_at=in_four_days),
+    ]
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    assert sum('"fulltext"' in p for p in llm.prompts) == expected
+    assert {r["paper_id"] for r in recs(db, run)} == set(new)

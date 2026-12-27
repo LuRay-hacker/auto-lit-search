@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -411,7 +412,7 @@ def test_weekly_resumes_after_failure(settings, flow):
 def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
     flow["fail"] = False
     iterate.run_weekly(settings, "daily")
-    assert flow["limit"] == 2
+    assert flow["limit"] == settings.daily.recommend
     # 雲端正常時，電腦只抓雲端沒有的來源。
     assert set(flow["sources"]) == set(sources.SOURCES) - {"arxiv", "openalex"}
     with open_db(settings) as db:
@@ -437,6 +438,26 @@ def test_daily_runs_once_a_day_and_keeps_heavy_work_rare(settings, flow):
     with open_db(settings) as db:
         rows = db.all("SELECT stats FROM runs WHERE kind = 'daily' ORDER BY id")
         assert ["proposals" in json.loads(r["stats"])["steps"] for r in rows] == [True, False]
+
+
+def test_daily_day_starts_at_five_and_failures_wait_an_hour(db, settings):
+    def at(day, hour):
+        return datetime(2026, 12, day, hour).astimezone()
+
+    def run(when, status):
+        text = f"{when.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+        db.execute(
+            "INSERT INTO runs (kind, status, started_at, finished_at) VALUES ('daily', ?, ?, ?)",
+            (status, text, text),
+        )
+
+    run(at(28, 9), "done")
+    assert not iterate.due(db, settings, "daily", now=at(28, 23))
+    assert not iterate.due(db, settings, "daily", now=at(29, 3))
+    assert iterate.due(db, settings, "daily", now=at(29, 5))
+    run(at(29, 8), "failed")
+    assert not iterate.due(db, settings, "daily", now=at(29, 8) + timedelta(minutes=30))
+    assert iterate.due(db, settings, "daily", now=at(29, 9))
 
 
 def test_interruption_after_saving_does_not_make_a_second_list(settings, flow):
