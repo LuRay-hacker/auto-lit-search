@@ -101,6 +101,10 @@ def create_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["local_time"] = _local_time
+    # 啟動時就載入全部畫面檔。否則更新程式後，執行中的舊程式會讀到新畫面而出錯。
+    templates.env.auto_reload = False
+    for name in templates.env.list_templates():
+        templates.env.get_template(name)
     templates.env.globals["asset_version"] = int(
         max(path.stat().st_mtime for path in (HERE / "static").iterdir())
     )
