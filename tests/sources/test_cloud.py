@@ -151,11 +151,11 @@ def test_missing_or_stale_cloud_asks_for_direct_fetch(db, settings, net):
 
 
 def test_any_boot_time_gets_the_latest_arxiv_update(db, settings, net):
-    """雲端在 17:17 UTC 抓取。arXiv 在 05:00 UTC 更新後，要改由電腦直接抓。"""
+    """雲端在 17:17 UTC 抓取。arXiv 更新（夏季 04:00 UTC）後，要改由電腦直接抓。"""
     night = datetime(2026, 12, 27, 17, 17, tzinfo=UTC)
     cloud.export(net.folder, now=night)
     assert pull(db, settings, night + timedelta(hours=6)).errors == {}  # 台灣時間 07:17
-    late = pull(db, settings, night + timedelta(hours=13))  # 台灣時間 14:17
+    late = pull(db, settings, night + timedelta(hours=11))  # 台灣時間 12:17，夏季已更新
     assert list(late.errors) == ["arxiv"]
     assert "最近一次更新" in late.errors["arxiv"]
 

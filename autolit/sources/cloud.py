@@ -36,8 +36,9 @@ OVERLAP = timedelta(days=7)
 KEEP = timedelta(days=60)
 # 提早這段時間就算到期。用經過時間而不用日期判斷，排程延後跨過 UTC 午夜時，隔天才不會被略過。
 EARLY = timedelta(hours=12)
-# arXiv API 每天在美東午夜更新一次，冬季是 05:00 UTC（台灣時間 13:00），夏季早一小時。
-API_UPDATE_HOUR = 5
+# arXiv API 每天在美東午夜更新一次：夏季 04:00 UTC（台灣時間 12:00），冬季晚一小時。
+# 一律用較早的時間，冬季那一小時只會多抓一次，不會漏掉新的一批。
+API_UPDATE_HOUR = 4
 _FILE_NAME = re.compile(r"papers-[0-9TZ-]+\.jsonl")
 
 
