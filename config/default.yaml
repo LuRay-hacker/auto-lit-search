@@ -23,8 +23,8 @@ topics:
 sources:
   arxiv_categories: [cs.CL, cs.IR, cs.AI, cs.LG]
   since_days: 7
-  acl_events: [acl-2026, emnlp-2026, eacl-2026, findings-2026]
-  paperlists: [icml2026, nips2025]
+  acl_events: [acl-2026, emnlp-2026, eacl-2026, aacl-2026, findings-2026, tacl-2026, cl-2026]
+  paperlists: [iclr2026, icml2026, nips2026, colm2026, nips2025]
 
 funnel:
   prefilter: 60

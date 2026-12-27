@@ -77,11 +77,24 @@ def serve() -> None:
 
 
 @app.command()
-def weekly() -> None:
-    """執行一次每週流程。"""
+def weekly(
+    if_due: Annotated[bool, typer.Option("--if-due", help="未滿一週時不執行，供排程使用")] = False,
+) -> None:
+    """執行一次每週流程。中斷後再次執行會續跑。"""
     from autolit import iterate
 
-    typer.echo(f"每週流程完成（第 {iterate.run_weekly(load_settings())} 次執行）。")
+    settings = load_settings()
+    if if_due:
+        with open_db(settings) as db:
+            if not iterate.due(db, settings):
+                typer.echo("距離上次未滿一週，這次不執行。")
+                return
+    try:
+        run_id = iterate.run_weekly(settings)
+    except iterate.AlreadyRunning as exc:
+        typer.echo(str(exc))
+        return
+    typer.echo(f"每週流程完成（第 {run_id} 次執行）。執行 autolit serve 查看。")
 
 
 @app.command()
@@ -93,6 +106,30 @@ def evaluate() -> None:
     with open_db(settings) as db:
         for name, value in iterate.evaluate(db, settings).items():
             typer.echo(f"{name}: {value}")
+
+
+@app.command("compare-models")
+def compare_models() -> None:
+    """用標記過的論文比較主分析與複查模型。會消耗兩邊的額度。"""
+    from autolit import iterate
+
+    settings = load_settings()
+    with open_db(settings) as db:
+        for name, value in iterate.compare_models(db, settings).items():
+            typer.echo(f"{name}: {value}")
+
+
+@app.command()
+def restore(version: Annotated[int, typer.Argument(help="排序版本編號")]) -> None:
+    """切換到指定的排序版本。"""
+    from autolit import iterate
+
+    with open_db(load_settings()) as db:
+        try:
+            iterate.activate(db, version)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"目前使用第 {version} 版")
 
 
 @app.command()
