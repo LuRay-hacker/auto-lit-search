@@ -15,8 +15,8 @@ from autolit.core import (
     QuotaExhausted,
     Settings,
     complete_and_log,
-    quote_in_text,
 )
+from autolit.ranking import evaluations
 
 BATCH_SIZE = 10
 TOPICS = [
@@ -69,7 +69,7 @@ extension 五項，各給 0、1 或 2：
 """
 
 
-def _object(properties: dict[str, Any]) -> dict[str, Any]:
+def object_schema(properties: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "object",
         "properties": properties,
@@ -78,21 +78,23 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _integer(high: int) -> dict[str, Any]:
+def integer_schema(high: int) -> dict[str, Any]:
     return {"type": "integer", "minimum": 0, "maximum": high}
 
 
-SCHEMA = _object(
+SCHEMA = object_schema(
     {
         "papers": {
             "type": "array",
-            "items": _object(
+            "items": object_schema(
                 {
                     "id": {"type": "integer"},
-                    "relevance": _integer(10),
-                    "novelty": _integer(10),
+                    "relevance": integer_schema(10),
+                    "novelty": integer_schema(10),
                     "novelty_type": {"type": "string", "enum": NOVELTY_TYPES},
-                    "extension": _object({name: _integer(2) for name in EXTENSION_ITEMS}),
+                    "extension": object_schema(
+                        {name: integer_schema(2) for name in EXTENSION_ITEMS}
+                    ),
                     "topic": {"type": "string", "enum": TOPICS},
                     "reason_zh": {"type": "string", "minLength": 1},
                     "novelty_quote": {"type": "string"},
@@ -106,11 +108,11 @@ SCHEMA = _object(
 
 def prompt_version(settings: Settings) -> str:
     """提示、格式或主題改變時會得到新版本，舊評估不會被誤用。"""
-    content = _PROMPT + json.dumps(SCHEMA, sort_keys=True) + _topic_text(settings)
+    content = _PROMPT + json.dumps(SCHEMA, sort_keys=True) + topic_text(settings)
     return "abstract-" + hashlib.sha256(content.encode()).hexdigest()[:10]
 
 
-def _topic_text(settings: Settings) -> str:
+def topic_text(settings: Settings) -> str:
     topics = settings.topics
     return f"{topics.description.strip()}\n子題：{', '.join(topics.core_terms + topics.adjacent_terms)}"
 
@@ -118,89 +120,72 @@ def _topic_text(settings: Settings) -> str:
 def build_prompt(settings: Settings, papers: list[Paper]) -> str:
     data = [{"id": p.id, "title": p.title, "abstract": p.abstract} for p in papers]
     return _PROMPT.format(
-        topic=_topic_text(settings), papers=json.dumps(data, ensure_ascii=False, indent=1)
+        topic=topic_text(settings), papers=json.dumps(data, ensure_ascii=False, indent=1)
     )
-
-
-def load_evaluations(
-    db: Database, settings: Settings, llm: LLMProvider, paper_ids: list[int]
-) -> dict[int, dict[str, Any]]:
-    rows = db.all(
-        "SELECT paper_id, result FROM evaluations WHERE stage = 'abstract' AND provider = ? "
-        "AND model = ? AND prompt_version = ?",
-        (llm.name, llm.model, prompt_version(settings)),
-    )
-    wanted = set(paper_ids)
-    return {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
 
 
 def evaluate_abstracts(
     db: Database, settings: Settings, llm: LLMProvider, papers: list[Paper]
 ) -> dict[int, dict[str, Any]]:
     """評估論文，已評估過的直接沿用。結果可能少於輸入，缺少的代表評估失敗。"""
-    results = load_evaluations(db, settings, llm, [p.id for p in papers])
-    todo = [p for p in papers if p.id not in results]
+    version = prompt_version(settings)
+    ids = [p.id for p in papers]
+    todo = [p for p in papers if p.id not in evaluations.load(db, "abstract", llm, version, ids)]
     # 打散順序，避免初篩排名影響同一批內的評分。
     random.Random(len(todo)).shuffle(todo)
-    last_error: LLMError | None = None
-    for start in range(0, len(todo), BATCH_SIZE):
-        pending = {p.id: p for p in todo[start : start + BATCH_SIZE]}
-        for final in (False, True):
-            if not pending:
-                break
-            try:
-                reply = complete_and_log(
-                    db, llm, build_prompt(settings, list(pending.values())), SCHEMA,
-                    purpose="abstract",
-                )  # fmt: skip
-            except QuotaExhausted:
-                raise
-            except LLMError as exc:
-                last_error = exc
-                continue
-            for item in reply.data["papers"]:
-                paper = pending.get(item["id"])
-                if paper is None:
-                    continue
-                result = _to_result(item, paper)
-                # 引句對不上時重做一次，再失敗才存成依據不足。
-                if result["grounded"] or final:
-                    _store(db, settings, llm, paper.id, result)
-                    results[paper.id] = result
-                    del pending[paper.id]
+    batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
+    errors = evaluations.run_parallel(
+        settings, batches, lambda conn, batch: _evaluate_batch(conn, settings, llm, batch)
+    )
+    results = evaluations.load(db, "abstract", llm, version, ids)
     if papers and len(results) * 2 < len(papers):
-        raise last_error or LLMError(f"{len(papers)} 篇論文只完成 {len(results)} 篇摘要評估")
+        raise next(filter(None, errors), None) or LLMError(
+            f"{len(papers)} 篇論文只完成 {len(results)} 篇摘要評估"
+        )
     return results
 
 
+def _evaluate_batch(
+    db: Database, settings: Settings, llm: LLMProvider, batch: list[Paper]
+) -> LLMError | None:
+    """評估一批並存檔。單次失敗會重試；仍失敗則回傳錯誤，讓其他批次繼續。"""
+    pending = {p.id: p for p in batch}
+    error: LLMError | None = None
+    for final in (False, True):
+        if not pending:
+            break
+        prompt = build_prompt(settings, list(pending.values()))
+        try:
+            reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="abstract")
+        except QuotaExhausted:
+            raise
+        except LLMError as exc:
+            error = exc
+            continue
+        for item in reply.data["papers"]:
+            paper = pending.get(item["id"])
+            if paper is None:
+                continue
+            result = _to_result(item, paper)
+            # 引句對不上時重做一次，再失敗才存成依據不足。
+            if result["grounded"] or final:
+                evaluations.store(db, "abstract", llm, prompt_version(settings), paper.id, result)
+                del pending[paper.id]
+    return error
+
+
 def _to_result(item: dict[str, Any], paper: Paper) -> dict[str, Any]:
-    quotes = list(dict.fromkeys([item["novelty_quote"].strip(), item["extension_quote"].strip()]))
-    valid = [q for q in quotes if quote_in_text(q, paper.abstract or "")]
+    evidence, grounded = evaluations.check_quotes(
+        [item["novelty_quote"], item["extension_quote"]], {"abstract": paper.abstract}
+    )
     return {
         "relevance": item["relevance"],
         "novelty": item["novelty"],
         "extension": sum(item["extension"].values()),
         "reason_zh": item["reason_zh"].strip(),
-        "evidence": [{"quote": q, "source": "abstract"} for q in valid],
-        "grounded": len(valid) == len(quotes),
+        "evidence": evidence,
+        "grounded": grounded,
         "novelty_type": item["novelty_type"],
         "extension_items": item["extension"],
         "topic": item["topic"],
     }
-
-
-def _store(
-    db: Database, settings: Settings, llm: LLMProvider, paper_id: int, result: dict[str, Any]
-) -> None:
-    db.execute(
-        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
-        "VALUES (?, 'abstract', ?, ?, ?, ?) "
-        "ON CONFLICT (paper_id, stage, provider, model, prompt_version) DO NOTHING",
-        (
-            paper_id,
-            llm.name,
-            llm.model,
-            prompt_version(settings),
-            json.dumps(result, ensure_ascii=False),
-        ),
-    )

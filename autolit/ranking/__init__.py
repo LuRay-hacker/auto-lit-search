@@ -6,7 +6,8 @@ from typing import Literal
 
 import numpy as np
 
-from autolit.core import Database, LLMProvider, Settings
+from autolit.core import Database, LLMError, LLMProvider, Settings
+from autolit.llm import get_llm
 from autolit.ranking import calibration, pipeline
 from autolit.ranking.embedding import paper_vectors
 from autolit.ranking.errors import RankingError
@@ -22,9 +23,13 @@ def recommend(
     limit: int = 10,
 ) -> int:
     """選出推薦論文，回傳 run_id。有未完成的同類流程時續跑，不重複呼叫模型。"""
-    if depth == "deep":
-        raise NotImplementedError("全文深讀尚未完成")
-    return pipeline.run_recommend(db, settings, llm, depth=depth, limit=limit)
+    reviewer = None
+    if depth == "deep" and settings.llm.reviewer:
+        try:
+            reviewer = get_llm(settings, "reviewer")
+        except LLMError:
+            reviewer = None  # 沒有安裝複查工具時，仍以主分析完成推薦
+    return pipeline.run_recommend(db, settings, llm, depth=depth, limit=limit, reviewer=reviewer)
 
 
 def calibration_sample(db: Database, settings: Settings, n: int = 50) -> list[int]:

@@ -3,93 +3,103 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 from autolit.core import (
     Database,
+    LLMError,
     LLMProvider,
+    Paper,
     RankerParams,
     RankerVersion,
     Settings,
     final_scores,
+    get_paper,
     get_papers,
+    interleave,
     ranker_version,
 )
 from autolit.ranking.abstract_eval import evaluate_abstracts
+from autolit.ranking.deep_eval import DeepItem, evaluate_deep, review
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
 from autolit.ranking.prefilter import candidate_pool, cut, rank_pool, topic_terms
-from autolit.ranking.select import Candidate, Selection, select
+from autolit.ranking.select import Candidate, Selection, select, shortlist
 
 _RECENT_DAYS = 56
+# qwen3-embedding:0.6b 實測：初篩前 200 名的兩兩相似度，99.9% 低於 0.83。
+_RECENT_SIMILARITY = 0.85
+_NEIGHBORS = 8
+
+Results = dict[int, dict[str, Any]]
+# （階段, 論文, 分數, 淘汰原因）
+Row = tuple[str, int, float | None, str | None]
+
+
+@dataclass
+class _Run:
+    """一次執行中各步驟共用的資料。"""
+
+    db: Database
+    settings: Settings
+    id: int
+    versions: dict[str, RankerVersion]
+    pools: dict[str, dict[int, float]] = field(default_factory=dict)
+    vectors: dict[int, np.ndarray] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _Ranking:
+    candidates: dict[int, Candidate]
+    scores: dict[str, dict[int, float]]
+    orders: dict[str, list[int]]
+
+    def merged(self, seed: int) -> list[int]:
+        """決定要深讀或複查哪些論文時使用。有新版本時兩版輪流取。"""
+        active, candidate = self.orders["active"], self.orders.get("candidate")
+        if candidate is None:
+            return active
+        return [pid for pid, _ in interleave(active, candidate, len(self.candidates), seed)]
 
 
 def run_recommend(
-    db: Database, settings: Settings, llm: LLMProvider, *, depth: str, limit: int
+    db: Database,
+    settings: Settings,
+    llm: LLMProvider,
+    *,
+    depth: str,
+    limit: int,
+    reviewer: LLMProvider | None = None,
 ) -> int:
     run_id, versions = _open_run(db, settings, depth)
+    run = _Run(db, settings, run_id, versions)
+    if "candidate" in versions:
+        run.stats["candidate_version_id"] = versions["candidate"].id
     try:
-        # 新舊版本各自初篩，只評估一次聯集。
-        pools = {
-            name: _prefilter(db, settings, version.params, run_id, name)
-            for name, version in versions.items()
-        }
-        papers = get_papers(db, dict.fromkeys(pid for pool in pools.values() for pid in pool))
-        results = evaluate_abstracts(db, settings, llm, papers)
-        failed = _failures(settings, [p.id for p in papers], results)
-        passed = [p for p in papers if p.id not in failed]
-        if not passed:
-            raise RankingError("沒有論文通過摘要評估")
-
-        vectors = paper_vectors(db, settings, [p.id for p in passed])
-        similarity, _ = topic_similarity(
-            settings, vectors, topic_terms(settings, versions["active"].params)
-        )
-        candidates = {
-            p.id: Candidate(
-                p.id, results[p.id]["topic"], p.authors, vectors[p.id], similarity[p.id]
-            )
-            for p in passed
-        }
-        scores: dict[str, dict[int, float]] = {}
-        orders: dict[str, list[int]] = {}
-        for name, version in versions.items():
-            own = {pid: results[pid] for pid in pools[name] if pid in candidates}
-            scores[name] = _score(settings, version.params, own, vectors)
-            orders[name] = _order(scores[name], own, pools[name])
+        ranking, results, rows = _abstract_stage(run, llm)
+        if depth == "deep":
+            ranking, results, deep_rows = _deep_stage(run, llm, reviewer, ranking, results, rows)
+            rows += deep_rows
         selection = select(
-            candidates,
-            orders["active"],
+            ranking.candidates,
+            ranking.orders["active"],
             settings.funnel,
             limit,
-            _recent_vectors(db, settings),
-            challenger=orders.get("candidate"),
+            challenger=ranking.orders.get("candidate"),
             seed=run_id,
         )
-        if not selection.picked:
-            raise RankingError("通過評估的論文都與近 8 週的推薦過度相似")
-
-        best = {**scores.get("candidate", {}), **scores["active"]}
-        stats = {
-            "prefilter": len(papers),
-            "evaluated": len(results),
-            "passed": len(passed),
-            "recommended": len(selection.picked),
-            "relaxed": selection.relaxed,
-        }
-        if "candidate" in versions:
-            stats["candidate_version_id"] = versions["candidate"].id
+        run.stats |= {"recommended": len(selection.picked), "relaxed": selection.relaxed}
         with db.tx():
-            _record(db, run_id, "abstract", ((pid, None, why) for pid, why in failed.items()))
-            _record(db, run_id, "abstract", ((pid, best.get(pid), None) for pid in candidates))
-            _save(db, run_id, versions, selection, results, scores)
+            _record(db, run_id, rows)
+            _save(run, selection, results, ranking.scores)
             db.execute(
                 "UPDATE runs SET status = 'done', error = NULL, stats = ?, "
                 "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
-                (json.dumps(stats), run_id),
+                (json.dumps(run.stats, ensure_ascii=False), run_id),
             )
         return run_id
     except Exception as exc:
@@ -97,6 +107,173 @@ def run_recommend(
             "UPDATE runs SET status = 'failed', error = ? WHERE id = ?", (str(exc)[:500], run_id)
         )
         raise
+
+
+def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
+    db, settings = run.db, run.settings
+    # 新舊版本各自初篩，只評估一次聯集。
+    run.pools = {
+        name: _prefilter(run, version.params, name) for name, version in run.versions.items()
+    }
+    papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
+    results = evaluate_abstracts(db, settings, llm, papers)
+    run.vectors = paper_vectors(db, settings, [p.id for p in papers])
+    failed = _failures(settings, [p.id for p in papers], results)
+    recent = _recent_vectors(db, settings)
+    for paper in papers:
+        vector = run.vectors[paper.id]
+        if paper.id not in failed and any(float(vector @ r) > _RECENT_SIMILARITY for r in recent):
+            failed[paper.id] = "與近 8 週推薦過度相似"
+    passed = [p for p in papers if p.id not in failed]
+    run.stats |= {"prefilter": len(papers), "evaluated": len(results), "passed": len(passed)}
+    if not passed:
+        raise RankingError("沒有論文通過摘要評估，請先抓取更多論文")
+    ranking = _rank(run, passed, results)
+    return ranking, results, _rows("abstract", ranking, failed)
+
+
+def _deep_stage(
+    run: _Run,
+    llm: LLMProvider,
+    reviewer: LLMProvider | None,
+    ranking: _Ranking,
+    abstracts: Results,
+    rows: list[Row],
+) -> tuple[_Ranking, Results, list[Row]]:
+    funnel = run.settings.funnel
+    items, unavailable = _collect_fulltext(run, _reading_queue(run, ranking))
+    run.stats |= {"no_fulltext": len(unavailable), "deep_read": len(items)}
+    if not items:
+        raise RankingError("候選論文都無法取得全文")
+    reading = {item.paper.id for item in items}
+    for index, (stage, pid, score, reason) in enumerate(rows):
+        if reason is None and pid not in reading:
+            rows[index] = (stage, pid, score, unavailable.get(pid, "摘要排名未進深讀名單"))
+
+    results = evaluate_deep(run.db, run.settings, llm, items)
+    failed = _failures(run.settings, list(reading), results)
+    passed = [item.paper for item in items if item.paper.id not in failed]
+    if not passed:
+        raise RankingError("沒有論文通過深讀評估")
+    ranking = _rank(run, passed, results)
+
+    finalists = shortlist(ranking.candidates, ranking.merged(run.id), funnel, funnel.deep_keep)
+    for pid in ranking.candidates:
+        if pid not in finalists:
+            failed[pid] = f"深讀排名未進前 {funnel.deep_keep}"
+    passed = [p for p in passed if p.id in finalists]
+    if reviewer:
+        results = _apply_review(run, reviewer, passed, results)
+        for pid, reason in _failures(run.settings, finalists, results).items():
+            failed[pid] = f"複查後{reason}"
+        passed = [p for p in passed if p.id not in failed]
+        if not passed:
+            raise RankingError("沒有論文通過複查")
+    ranking = _rank(run, passed, results)
+    return ranking, results, _rows("deep", ranking, failed)
+
+
+def _reading_queue(run: _Run, ranking: _Ranking) -> list[int]:
+    """深讀順序。前段依排名並保留名額給離主題較遠者，其餘是拿不到全文時的遞補。"""
+    funnel, candidates = run.settings.funnel, ranking.candidates
+    order = ranking.merged(run.id)
+    explore = min(funnel.abstract_explore, funnel.abstract_keep - 1)
+    main = shortlist(candidates, order, funnel, funnel.abstract_keep - explore, scale=2)
+    middle = np.median([c.topic_similarity for c in candidates.values()])
+    rest = [pid for pid in order if pid not in main]
+    far = [pid for pid in rest if candidates[pid].topic_similarity <= middle][:explore]
+    return main + far + [pid for pid in rest if pid not in far]
+
+
+def _collect_fulltext(run: _Run, queue: list[int]) -> tuple[list[DeepItem], dict[int, str]]:
+    """依序取得全文。來源有連線間隔限制，因此不平行處理。"""
+    from autolit import sources
+
+    keep = run.settings.funnel.abstract_keep
+    items: list[DeepItem] = []
+    unavailable: dict[int, str] = {}
+    corpus = _Corpus(run)
+    for pid in queue[: keep * 2]:
+        if len(items) >= keep:
+            break
+        try:
+            text = sources.get_fulltext(run.db, run.settings, pid)
+        except sources.SourceError:
+            unavailable[pid] = "暫時無法取得全文"
+            continue
+        # 補資料時可能併入另一筆重複論文。
+        paper = get_paper(run.db, pid)
+        if text and paper:
+            items.append(DeepItem(paper, text, corpus.neighbors(paper)))
+        else:
+            unavailable[pid] = "沒有可合法取得的免費全文"
+    return items, unavailable
+
+
+class _Corpus:
+    """資料庫中已有向量的論文，用來找相近的既有研究。"""
+
+    def __init__(self, run: _Run) -> None:
+        self._db = run.db
+        model = run.settings.embedding.model
+        rows = run.db.all("SELECT paper_id, vector FROM embeddings WHERE model = ?", (model,))
+        self._ids = [row["paper_id"] for row in rows]
+        self._matrix = np.stack([np.frombuffer(row["vector"], dtype=np.float32) for row in rows])
+
+    def neighbors(self, paper: Paper) -> list[Paper]:
+        """最相近且沒有比本文更晚發表的論文。"""
+        vector = self._matrix[self._ids.index(paper.id)]
+        found = []
+        for index in np.argsort(-(self._matrix @ vector)):
+            other = get_paper(self._db, self._ids[index])
+            if other is None or other.id == paper.id or _later(other, paper):
+                continue
+            found.append(other)
+            if len(found) == _NEIGHBORS:
+                break
+        return found
+
+
+def _later(other: Paper, paper: Paper) -> bool:
+    if other.published_at and paper.published_at:
+        return other.published_at > paper.published_at
+    return bool(other.year and paper.year and other.year > paper.year)
+
+
+def _apply_review(
+    run: _Run, reviewer: LLMProvider, papers: list[Paper], results: Results
+) -> Results:
+    """兩個模型的分數取平均。複查只是第二意見，失敗時照常推薦並留下紀錄。"""
+    try:
+        opinions = review(run.db, run.settings, reviewer, papers, results)
+    except LLMError as exc:
+        run.stats |= {"reviewed": 0, "review_error": str(exc)[:200]}
+        return results
+    run.stats["reviewed"] = len(opinions)
+    merged = dict(results)
+    for pid, opinion in opinions.items():
+        average = {
+            k: (results[pid][k] + opinion[k]) / 2 for k in ("relevance", "novelty", "extension")
+        }
+        merged[pid] = results[pid] | average
+    return merged
+
+
+def _rank(run: _Run, papers: list[Paper], results: Results) -> _Ranking:
+    settings = run.settings
+    vectors = {p.id: run.vectors[p.id] for p in papers}
+    similarity, _ = topic_similarity(
+        settings, vectors, topic_terms(settings, run.versions["active"].params)
+    )
+    candidates = {
+        p.id: Candidate(p.id, results[p.id]["topic"], p.authors, similarity[p.id]) for p in papers
+    }
+    ranking = _Ranking(candidates, {}, {})
+    for name, version in run.versions.items():
+        own = {pid: results[pid] for pid in run.pools[name] if pid in candidates}
+        ranking.scores[name] = _score(settings, version.params, own, vectors)
+        ranking.orders[name] = _order(ranking.scores[name], own, run.pools[name])
+    return ranking
 
 
 def _open_run(db: Database, settings: Settings, depth: str) -> tuple[int, dict[str, RankerVersion]]:
@@ -139,38 +316,35 @@ def _version(db: Database, version_id: int) -> RankerVersion:
     return RankerVersion(id=row["id"], params=RankerParams(**json.loads(row["params"])))
 
 
-def _prefilter(
-    db: Database, settings: Settings, params: RankerParams, run_id: int, name: str
-) -> dict[int, float]:
+def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
     """回傳留下的論文與分數，依名次排序。續跑時沿用同一批候選。"""
+    db, settings = run.db, run.settings
     stage = "prefilter" if name == "active" else f"prefilter_{name}"
     query = (
         "SELECT paper_id, score FROM run_candidates WHERE run_id = ? AND stage = ? "
         "AND kept = 1 ORDER BY score DESC, paper_id"
     )
-    if not (rows := db.all(query, (run_id, stage))):
+    if not (rows := db.all(query, (run.id, stage))):
         ranked = rank_pool(db, settings, params, candidate_pool(db, settings))
         if not ranked:
             raise RankingError("沒有可推薦的候選論文，請先抓取新論文")
         dropped = cut(ranked, settings.funnel.prefilter)
         with db.tx():
             _record(
-                db, run_id, stage, ((r.paper_id, r.score, dropped.get(r.paper_id)) for r in ranked)
+                db, run.id, [(stage, r.paper_id, r.score, dropped.get(r.paper_id)) for r in ranked]
             )
-        rows = db.all(query, (run_id, stage))
+        rows = db.all(query, (run.id, stage))
     return {row["paper_id"]: row["score"] for row in rows}
 
 
-def _failures(
-    settings: Settings, paper_ids: list[int], results: dict[int, dict[str, Any]]
-) -> dict[int, str]:
+def _failures(settings: Settings, paper_ids: list[int], results: Results) -> dict[int, str]:
     failed = {}
     for pid in paper_ids:
         result = results.get(pid)
         if result is None:
             failed[pid] = "模型未完成評估"
         elif result["relevance"] < settings.funnel.min_relevance:
-            failed[pid] = f"主題相關度 {result['relevance']}，低於門檻"
+            failed[pid] = f"主題相關度 {result['relevance']:g}，低於門檻"
         elif not result["grounded"]:
             failed[pid] = "依據不足：引句無法在原文中找到"
     return failed
@@ -179,7 +353,7 @@ def _failures(
 def _score(
     settings: Settings,
     params: RankerParams,
-    results: dict[int, dict[str, Any]],
+    results: Results,
     vectors: dict[int, np.ndarray],
 ) -> dict[int, float]:
     liking = None
@@ -188,20 +362,22 @@ def _score(
     return final_scores(results, params, liking)
 
 
-def _order(
-    scores: dict[int, float], results: dict[int, dict[str, Any]], prefilter: dict[int, float]
-) -> list[int]:
+def _order(scores: dict[int, float], results: Results, prefilter: dict[int, float]) -> list[int]:
     """同分時先看相關度，再看初篩分數。"""
     return sorted(
         scores, key=lambda pid: (-scores[pid], -results[pid]["relevance"], -prefilter[pid], pid)
     )
 
 
-def _record(
-    db: Database, run_id: int, stage: str, rows: Iterable[tuple[int, float | None, str | None]]
-) -> None:
+def _rows(stage: str, ranking: _Ranking, failed: dict[int, str]) -> list[Row]:
+    scores = {**ranking.scores.get("candidate", {}), **ranking.scores["active"]}
+    kept: list[Row] = [(stage, pid, scores.get(pid), None) for pid in ranking.candidates]
+    return kept + [(stage, pid, None, reason) for pid, reason in failed.items()]
+
+
+def _record(db: Database, run_id: int, rows: list[Row]) -> None:
     """寫入每篇的去留。有原因代表淘汰。"""
-    for paper_id, score, reason in rows:
+    for stage, paper_id, score, reason in rows:
         db.execute(
             "INSERT OR REPLACE INTO run_candidates (run_id, paper_id, stage, score, kept, reason) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -219,24 +395,20 @@ def _recent_vectors(db: Database, settings: Settings) -> list[np.ndarray]:
 
 
 def _save(
-    db: Database,
-    run_id: int,
-    versions: dict[str, RankerVersion],
-    selection: Selection,
-    results: dict[int, dict[str, Any]],
-    scores: dict[str, dict[int, float]],
+    run: _Run, selection: Selection, results: Results, scores: dict[str, dict[int, float]]
 ) -> None:
-    _record(db, run_id, "select", ((pid, None, why) for pid, why in selection.rejected.items()))
+    rejected = selection.rejected.items()
+    _record(run.db, run.id, [("select", pid, None, why) for pid, why in rejected])
     for position, pick in enumerate(selection.picked, start=1):
         pid, result = pick.paper_id, results[pick.paper_id]
-        version = versions.get(pick.source or "")
+        version = run.versions.get(pick.source or "")
         score = scores["candidate" if pick.source == "candidate" else "active"][pid]
-        _record(db, run_id, "select", [(pid, score, None)])
-        db.execute(
+        _record(run.db, run.id, [("select", pid, score, None)])
+        run.db.execute(
             "INSERT INTO recommendations (run_id, paper_id, position, slot, score, reason_zh, "
             "evidence, ranker_version_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                run_id,
+                run.id,
                 pid,
                 position,
                 pick.slot,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import zlib
@@ -7,7 +8,7 @@ import zlib
 import numpy as np
 import pytest
 
-from autolit import ranking
+from autolit import ranking, sources
 from autolit.core import (
     LLMError,
     Paper,
@@ -19,7 +20,7 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.ranking import RankingError, abstract_eval, embedding, prefilter
+from autolit.ranking import RankingError, abstract_eval, deep_eval, embedding, prefilter
 from autolit.ranking.select import Candidate, select
 
 TOPICS = [t for t in abstract_eval.TOPICS if t != "other"]
@@ -126,12 +127,10 @@ def test_next_run_reuses_evaluations_and_skips_recommended(db, settings):
 def test_quota_stops_and_resumes_without_repeating(db, settings):
     for i in range(30):
         add(db, i)
-    calls = 0
+    calls = itertools.count(1)
 
     def limited(prompt):
-        nonlocal calls
-        calls += 1
-        if calls > 1:
+        if next(calls) > 1:
             raise QuotaExhausted("額度用完")
         return judge(prompt)
 
@@ -241,16 +240,12 @@ def test_prefilter_cut_limits_one_subtopic_but_fills_quota():
 
 
 def candidate(i, topic=None, authors=None, similarity=0.5):
-    vector = np.zeros(64, dtype=np.float32)
-    vector[i] = 1
-    return Candidate(i, topic or f"t{i}", authors or [f"A{i}"], vector, similarity)
+    return Candidate(i, topic or f"t{i}", authors or [f"A{i}"], similarity)
 
 
-def pick(items, settings, recent=(), **kwargs):
+def pick(items, settings, **kwargs):
     pool = {c.paper_id: c for c in items}
-    return select(
-        pool, kwargs.pop("active", list(pool)), settings.funnel, 10, list(recent), **kwargs
-    )
+    return select(pool, kwargs.pop("active", list(pool)), settings.funnel, 10, **kwargs)
 
 
 def test_diversity_limits(settings):
@@ -265,12 +260,11 @@ def test_diversity_limits(settings):
     assert [p.slot for p in result.picked] == ["ranked"] * 8 + ["explore"] * 2
 
 
-def test_limits_relax_when_candidates_run_out_but_repeats_never_return(settings):
+def test_limits_relax_when_candidates_run_out(settings):
     items = [candidate(i, topic="rag") for i in range(12)]
-    result = pick(items, settings, [items[0].vector])
+    result = pick(items, settings)
     picked = {p.paper_id for p in result.picked}
     assert len(picked) == 10 and result.relaxed == 7
-    assert 0 not in picked and "過度相似" in result.rejected[0]
     assert not picked & set(result.rejected)
 
 
@@ -328,3 +322,139 @@ def test_calibration_uses_evaluations_and_refuses_small_pool(db, settings):
     evaluated = {r[0] for r in db.all("SELECT paper_id FROM evaluations")}
     high = {r[0] for r in db.all("SELECT paper_id FROM calibration_items WHERE stratum = 'high'")}
     assert high <= evaluated
+
+
+def test_near_copy_of_recent_recommendation_is_not_repeated(db, settings):
+    for i in range(30):
+        add(db, i)
+    first = ranking.recommend(db, settings, FakeProvider(judge))
+    shown = db.one(
+        "SELECT p.* FROM recommendations r JOIN papers p ON p.id = r.paper_id WHERE run_id = ?",
+        (first,),
+    )
+    copy = add(db, 500, title=shown["title"] + " extended", abstract=shown["abstract"])
+    second = ranking.recommend(db, settings, FakeProvider(judge))
+    assert copy not in {r["paper_id"] for r in recs(db, second)}
+    row = db.one(
+        "SELECT reason FROM run_candidates WHERE paper_id = ? AND stage = 'abstract'", (copy,)
+    )
+    assert "過度相似" in row["reason"]
+
+
+FULLTEXT = (
+    "Our mechanism routes every query through paper specific module number {id} here. "
+    + "Filler text about experiments. " * 50
+    + "A remaining limitation is that module {id} cannot handle very long tables."
+)
+
+
+def read(prompt):
+    """同時回應摘要評估與深讀的提示。"""
+    if '"fulltext"' not in prompt:
+        return judge(prompt)
+    data = json.loads(prompt[prompt.index("\n{\n") : prompt.rindex("}") + 1])
+    module = re.search(r"module number (\d+)", data["fulltext"]).group(1)
+    return {
+        "relevance": 8,
+        "novelty": int(module) % 11,
+        "novelty_type": "new_mechanism",
+        "extension": dict.fromkeys(abstract_eval.EXTENSION_ITEMS, int(module) % 3),
+        "topic": TOPICS[int(module) % len(TOPICS)],
+        "closest": [
+            {"id": data["neighbors"][0]["id"], "difference_zh": "機制不同。"},
+            {"id": 99999, "difference_zh": "不存在的論文。"},
+        ],
+        "limitation_zh": "無法處理長表格。",
+        "next_step_zh": "比較不同表格長度。",
+        "reason_zh": "讀過全文的理由。",
+        "novelty_quote": f"routes every query through paper specific module number {module} here",
+        "extension_quote": f"limitation is that module {module} cannot handle very long tables",
+    }
+
+
+def second_opinion(prompt):
+    return {
+        "papers": [
+            {
+                "id": p["id"],
+                "relevance": 8,
+                "novelty": 5,
+                "extension": dict.fromkeys(abstract_eval.EXTENSION_ITEMS, 1),
+                "reason_zh": "同意。",
+            }
+            for p in papers_in(prompt)
+        ]
+    }
+
+
+@pytest.fixture
+def no_fulltext(monkeypatch):
+    missing = set()
+
+    def get(db, settings, paper_id):
+        return None if paper_id in missing else FULLTEXT.format(id=paper_id)
+
+    monkeypatch.setattr(sources, "get_fulltext", get)
+    return missing
+
+
+def test_deep_reads_fulltext_and_averages_review(db, settings, monkeypatch, no_fulltext):
+    ids = [add(db, i) for i in range(40)]
+    no_fulltext.update(ids[::4])
+    reviewer = FakeProvider(second_opinion)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
+    llm = FakeProvider(read)
+    run_id = ranking.recommend(db, settings, llm, depth="deep")
+
+    rows = recs(db, run_id)
+    assert len(rows) == 10
+    assert not no_fulltext & {r["paper_id"] for r in rows}
+    assert all(r["reason_zh"] == "讀過全文的理由。" for r in rows)
+    assert all(e["source"] == "fulltext" for r in rows for e in json.loads(r["evidence"]))
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    assert stats["deep_read"] == 20 and stats["reviewed"] == 12
+    assert len(reviewer.prompts) == 2
+    deep = json.loads(db.one("SELECT result FROM evaluations WHERE stage = 'deep'")[0])
+    assert len(deep["closest"]) == 1  # 不在清單上的編號會被丟掉
+    assert not db.all("SELECT 1 FROM run_candidates WHERE kept = 0 AND coalesce(reason, '') = ''")
+
+
+def test_deep_continues_when_review_fails(db, settings, monkeypatch, no_fulltext):
+    for i in range(30):
+        add(db, i)
+    broken = FakeProvider(QuotaExhausted("複查額度用完"))
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: broken)
+    run_id = ranking.recommend(db, settings, FakeProvider(read), depth="deep")
+    assert len(recs(db, run_id)) == 10
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    assert stats["reviewed"] == 0 and "額度" in stats["review_error"]
+
+
+def test_deep_resumes_after_quota(db, settings, monkeypatch, no_fulltext):
+    for i in range(30):
+        add(db, i)
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    count = itertools.count()
+
+    def limited(prompt):
+        if '"fulltext"' in prompt and next(count) >= 5:
+            raise QuotaExhausted("額度用完")
+        return read(prompt)
+
+    with pytest.raises(QuotaExhausted):
+        ranking.recommend(db, settings, FakeProvider(limited), depth="deep")
+    done = db.one("SELECT count(*) FROM evaluations WHERE stage = 'deep'")[0]
+    assert done == 5
+    llm = FakeProvider(read)
+    assert len(recs(db, ranking.recommend(db, settings, llm, depth="deep"))) == 10
+    assert len(llm.prompts) == 20 - done
+
+
+def test_condense_drops_references_and_keeps_ends():
+    body = "Intro. " * 200 + "\nReferences\n" + "[1] Someone. " * 40 + "\nAppendix A\nMore limits."
+    text = deep_eval.condense(body)
+    assert "Someone" not in text and "More limits." in text
+    short = deep_eval.condense("start " + "x" * 200_000 + " end")
+    assert short.startswith("start") and short.endswith("end")
+    assert len(short) <= deep_eval.MAX_CHARS + 20

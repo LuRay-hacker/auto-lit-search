@@ -10,16 +10,12 @@ import numpy as np
 from autolit.core import interleave
 from autolit.core.settings import Funnel
 
-# qwen3-embedding:0.6b 實測：初篩前 200 名的兩兩相似度，99.9% 低於 0.83。
-RECENT_SIMILARITY = 0.85
-
 
 @dataclass
 class Candidate:
     paper_id: int
     topic: str
     authors: list[str]
-    vector: np.ndarray
     topic_similarity: float
 
 
@@ -42,20 +38,12 @@ def select(
     active: list[int],
     funnel: Funnel,
     limit: int,
-    recent: list[np.ndarray],
     *,
     challenger: list[int] | None = None,
     seed: int = 0,
 ) -> Selection:
     """active 與 challenger 是新舊版本各自由高到低的排序。"""
     out = Selection()
-    repeated = {
-        pid
-        for pid, c in candidates.items()
-        if any(float(c.vector @ old) > RECENT_SIMILARITY for old in recent)
-    }
-    out.rejected.update(dict.fromkeys(repeated, "與近 8 週推薦過度相似"))
-    active = [pid for pid in active if pid not in repeated]
     ranked_slots = limit - min(funnel.explore, limit // 2)
 
     if challenger is None:
@@ -63,7 +51,6 @@ def select(
         out.picked = [Pick(pid, "ranked", "active") for pid in kept]
         out.rejected.update(blocked)
     else:
-        challenger = [pid for pid in challenger if pid not in repeated]
         out.picked = _interleaved(candidates, active, challenger, funnel, ranked_slots, seed)
 
     # 探索只看排名在前段的論文，優先選還沒出現的主題群與離主題較遠者。
@@ -97,12 +84,21 @@ def select(
     return out
 
 
+def shortlist(
+    candidates: dict[int, Candidate], order: list[int], funnel: Funnel, count: int, scale: int = 1
+) -> list[int]:
+    """取前 count 篇並限制同類論文，後面的步驟才有足夠的多樣性。不足時依序補滿。"""
+    kept, _ = _limit(candidates, order, funnel, count, scale=scale)
+    return kept + [pid for pid in order if pid not in kept][: count - len(kept)]
+
+
 def _limit(
     candidates: dict[int, Candidate],
     order: Iterable[int],
     funnel: Funnel,
     count: int,
     already: Iterable[int] = (),
+    scale: int = 1,
 ) -> tuple[list[int], dict[int, str]]:
     """依序取 count 篇，略過超過主題或團隊上限的論文。回傳入選者與略過原因。"""
     chosen = [candidates[pid] for pid in already]
@@ -112,9 +108,9 @@ def _limit(
         if len(kept) >= count:
             break
         candidate = candidates[pid]
-        if sum(c.topic == candidate.topic for c in chosen) >= funnel.max_per_topic:
+        if sum(c.topic == candidate.topic for c in chosen) >= funnel.max_per_topic * scale:
             blocked[pid] = "同主題群已達上限"
-        elif sum(_same_team(candidate, c) for c in chosen) >= funnel.max_per_team:
+        elif sum(_same_team(candidate, c) for c in chosen) >= funnel.max_per_team * scale:
             blocked[pid] = "同團隊已達上限"
         else:
             chosen.append(candidate)
