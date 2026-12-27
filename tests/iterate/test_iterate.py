@@ -47,12 +47,12 @@ def label(db, pid, worth, rater="user"):
     )
 
 
-def add_evaluation(db, pid, novelty, extension, provider="codex"):
+def add_evaluation(db, pid, novelty, extension, provider="codex", stage="abstract"):
     result = {"relevance": 8, "novelty": novelty, "extension": extension}
     db.execute(
         "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
-        "VALUES (?, 'abstract', ?, 'm', 'v', ?)",
-        (pid, provider, json.dumps(result)),
+        "VALUES (?, ?, ?, 'm', 'v', ?)",
+        (pid, stage, provider, json.dumps(result)),
     )
 
 
@@ -107,6 +107,13 @@ def test_backtest_ignores_other_models_from_the_blind_test(db, settings):
     add_evaluation(db, pid, 7, 7)
     add_evaluation(db, pid, 1, 1, provider="antigravity")
     assert learning.load_evaluations(db, settings, [pid])[pid]["novelty"] == 7
+
+
+def test_backtest_does_not_mix_abstract_and_fulltext_scores(db, settings):
+    pid = add_papers(db, 1)[0]
+    add_evaluation(db, pid, 9, 9)
+    add_evaluation(db, pid, 6, 6, stage="deep")
+    assert learning.load_evaluations(db, settings, [pid])[pid]["novelty"] == 9
 
 
 def test_random_labels_do_not_look_learnable(db, settings, labelled):

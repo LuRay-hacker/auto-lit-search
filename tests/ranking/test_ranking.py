@@ -28,6 +28,7 @@ from autolit.ranking import (
     deep_eval,
     embedding,
     evaluations,
+    pipeline,
     prefilter,
 )
 from autolit.ranking.select import Candidate, select
@@ -459,6 +460,15 @@ def test_deep_reads_fulltext_and_averages_review(db, settings, monkeypatch, no_f
     deep = json.loads(db.one("SELECT result FROM evaluations WHERE stage = 'deep'")[0])
     assert len(deep["closest"]) == 1  # 不在清單上的編號會被丟掉
     assert not db.all("SELECT 1 FROM run_candidates WHERE kept = 0 AND coalesce(reason, '') = ''")
+
+
+def test_abstract_only_papers_are_compared_on_the_fulltext_scale():
+    abstracts = {i: {"novelty": 9, "extension": 10, "topic": "x"} for i in range(6)}
+    deep = {i: {"novelty": 7, "extension": 9} for i in range(5)}
+    scaled = pipeline._on_deep_scale(abstracts, deep, [5])
+    assert scaled == {5: {"novelty": 7, "extension": 9, "topic": "x"}}
+    # 比較的論文太少時不換算。
+    assert pipeline._on_deep_scale(abstracts, {0: deep[0]}, [5]) == {5: abstracts[5]}
 
 
 def test_deep_continues_when_review_fails(db, settings, monkeypatch, no_fulltext):

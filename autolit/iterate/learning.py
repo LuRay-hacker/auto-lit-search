@@ -59,11 +59,14 @@ def enough(labels: dict[int, int]) -> bool:
 def load_evaluations(
     db: Database, settings: Settings, paper_ids: list[int]
 ) -> dict[int, dict[str, Any]]:
-    """每篇取主分析模型的最新結果，深讀優先於摘要評估。盲測留下的其他模型結果不算。"""
+    """每篇取主分析模型最新的摘要評估。盲測留下的其他模型結果不算。
+
+    深讀的給分明顯較嚴，混用會讓讀過全文的好論文看起來較差，使回測結果失真。
+    """
     wanted = set(paper_ids)
     rows = db.all(
-        "SELECT paper_id, result FROM evaluations WHERE stage IN ('abstract', 'deep') "
-        "AND provider = ? ORDER BY stage = 'deep', id",
+        "SELECT paper_id, result FROM evaluations WHERE stage = 'abstract' "
+        "AND provider = ? ORDER BY id",
         (settings.llm.primary,),
     )
     return {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}

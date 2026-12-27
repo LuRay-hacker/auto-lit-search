@@ -43,6 +43,7 @@ _MAX_TRIES = 3
 _SPARE = 4
 
 Results = dict[int, dict[str, Any]]
+_MIN_PAIRS = 5  # 至少有幾篇同時有摘要與深讀評分，才換算兩者的尺度
 # （階段, 論文, 分數, 淘汰原因）
 Row = tuple[str, int, float | None, str | None]
 
@@ -241,7 +242,7 @@ def _deep_stage(
     # 沒有免費全文的論文（多半是付費會議）沿用摘要評估，否則永遠不會被推薦。
     # 引句的 source 是 abstract，介面可據此標示。
     results = known | evaluate_deep(run.db, run.settings, llm, items)
-    results |= {p.id: abstracts[p.id] for p in without}
+    results |= _on_deep_scale(abstracts, results, [p.id for p in without])
     failed = _failures(run.settings, list(reading), results)
     passed = [p for p in chosen if p.id not in failed]
     if not passed:
@@ -389,6 +390,25 @@ def _apply_review(
         return results
     run.stats["reviewed"] = len(opinions)
     return _averaged(results, opinions)
+
+
+def _on_deep_scale(abstracts: Results, deep: Results, paper_ids: list[int]) -> Results:
+    """把摘要評估換算成深讀的尺度。
+
+    讀過全文後給分通常較低，不換算的話，沒有全文的論文反而會排在讀過全文的前面。
+    """
+    pairs = [(deep[pid], abstracts[pid]) for pid in deep if pid in abstracts]
+    if len(pairs) < _MIN_PAIRS:
+        return {pid: abstracts[pid] for pid in paper_ids}
+    drop = {
+        key: sum(after[key] - before[key] for after, before in pairs) / len(pairs)
+        for key in ("novelty", "extension")
+    }
+    return {
+        pid: abstracts[pid]
+        | {key: min(10.0, max(0.0, abstracts[pid][key] + drop[key])) for key in drop}
+        for pid in paper_ids
+    }
 
 
 def _averaged(results: Results, opinions: Results) -> Results:
