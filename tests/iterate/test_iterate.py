@@ -37,12 +37,12 @@ def label(db, pid, worth, rater="user"):
     )
 
 
-def add_evaluation(db, pid, novelty, extension):
+def add_evaluation(db, pid, novelty, extension, provider="codex"):
     result = {"relevance": 8, "novelty": novelty, "extension": extension}
     db.execute(
         "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
-        "VALUES (?, 'abstract', 'fake', 'm', 'v', ?)",
-        (pid, json.dumps(result)),
+        "VALUES (?, 'abstract', ?, 'm', 'v', ?)",
+        (pid, provider, json.dumps(result)),
     )
 
 
@@ -90,6 +90,13 @@ def test_backtest_and_first_candidate(db, settings, labelled):
     assert candidate.params.preference and candidate.params.final_preference_weight == 1
     # 回測再好也不會直接切換。
     assert ranker_version(db, "active").id == 1
+
+
+def test_backtest_ignores_other_models_from_the_blind_test(db, settings):
+    pid = add_papers(db, 1)[0]
+    add_evaluation(db, pid, 7, 7)
+    add_evaluation(db, pid, 1, 1, provider="antigravity")
+    assert learning.load_evaluations(db, settings, [pid])[pid]["novelty"] == 7
 
 
 def test_random_labels_do_not_look_learnable(db, settings, labelled):

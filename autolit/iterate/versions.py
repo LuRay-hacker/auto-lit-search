@@ -90,7 +90,7 @@ def _propose(db: Database, settings: Settings, *, wait: bool = True) -> str:
 
     active = ranker_version(db, "active")
     vectors = ranking.embed_papers(db, settings, sorted(labels))
-    evaluations = learning.load_evaluations(db, sorted(labels))
+    evaluations = learning.load_evaluations(db, settings, sorted(labels))
     scored = {pid: label for pid, label in labels.items() if pid in evaluations}
     if not learning.enough(scored):
         return "標記過的論文中，已完成評估的太少，無法回測"

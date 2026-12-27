@@ -56,12 +56,15 @@ def enough(labels: dict[int, int]) -> bool:
     return min(positive, len(labels) - positive) >= MIN_PER_CLASS
 
 
-def load_evaluations(db: Database, paper_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """每篇取最新的主分析結果，深讀優先於摘要評估。"""
+def load_evaluations(
+    db: Database, settings: Settings, paper_ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """每篇取主分析模型的最新結果，深讀優先於摘要評估。盲測留下的其他模型結果不算。"""
     wanted = set(paper_ids)
     rows = db.all(
         "SELECT paper_id, result FROM evaluations WHERE stage IN ('abstract', 'deep') "
-        "ORDER BY stage = 'deep', id"
+        "AND provider = ? ORDER BY stage = 'deep', id",
+        (settings.llm.primary,),
     )
     return {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
 
@@ -139,7 +142,7 @@ def evaluate(db: Database, settings: Settings) -> dict[str, Any]:
 
     ids = sorted(labels)
     # 所有方法用同一批論文，數字才能互相比較。
-    evaluations = load_evaluations(db, ids)
+    evaluations = load_evaluations(db, settings, ids)
     common = {pid: label for pid, label in labels.items() if pid in evaluations}
     vectors = ranking.embed_papers(db, settings, ids)
     methods = dict(ranking.baseline_scores(db, settings, ids))
