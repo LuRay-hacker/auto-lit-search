@@ -34,6 +34,11 @@ FIRST_RUN = timedelta(days=30)
 # 每次重看最近一週，涵蓋審核較久、較晚才公開的投稿。
 OVERLAP = timedelta(days=7)
 KEEP = timedelta(days=60)
+# 提早這段時間就算到期。用經過時間而不用日期判斷，排程延後跨過 UTC 午夜時，隔天才不會被略過。
+EARLY = timedelta(hours=12)
+# arXiv API 每天在美東午夜更新一次：夏季 04:00 UTC（台灣時間 12:00），冬季晚一小時。
+# 一律用較早的時間，冬季那一小時只會多抓一次，不會漏掉新的一批。
+API_UPDATE_HOUR = 4
 _FILE_NAME = re.compile(r"papers-[0-9TZ-]+\.jsonl")
 
 
@@ -70,6 +75,10 @@ class Manifest(BaseModel):
         """這個來源已成功涵蓋到哪一天。"""
         days = [f.sources[source].until for f in self.files if _ok(f, source)]
         return max(days, default=None)
+
+    def fetched_at(self, source: str) -> datetime | None:
+        """這個來源上次抓取成功的時間。"""
+        return max((f.generated_at for f in self.files if _ok(f, source)), default=None)
 
 
 class Line(BaseModel):
@@ -108,7 +117,7 @@ def export(folder: Path, *, now: datetime | None = None) -> Manifest | None:
     coverage: dict[str, Coverage] = {}
     for source, interval in SOURCES.items():
         last = old.until(source) if old else None
-        if last and (today - last).days < interval:
+        if last and now - old.fetched_at(source) < timedelta(days=interval) - EARLY:
             continue
         since = last - OVERLAP if last else today - FIRST_RUN
         found, error = _fetch_one(source, since)
@@ -171,7 +180,8 @@ def fetch_cloud(
 ) -> FetchReport:
     """取回尚未匯入的檔案並寫入資料庫。重複執行不會產生重複資料。
 
-    errors 有 arxiv 時，代表雲端缺了日期或太久沒更新，呼叫端應改由電腦直接抓 arXiv。
+    errors 有 arxiv 時，代表雲端缺了日期、太久沒更新，或還沒抓到 arXiv 最近一次更新，
+    呼叫端應改由電腦直接抓 arXiv。因此不論幾點開機，都能拿到當時最新的論文。
     """
     now = now or datetime.now(UTC)
     report = FetchReport()
@@ -197,7 +207,15 @@ def fetch_cloud(
     for source in SOURCES:
         if problem := _advance(settings, manifest, imported, source, now.date()):
             report.errors[source] = problem
+    done = [f.generated_at for f in manifest.files if f.name in imported and _ok(f, "arxiv")]
+    if "arxiv" not in report.errors and not any(at >= _last_api_update(now) for at in done):
+        report.errors["arxiv"] = "雲端還沒抓到 arXiv 最近一次更新"
     return report
+
+
+def _last_api_update(now: datetime) -> datetime:
+    update = now.astimezone(UTC).replace(hour=API_UPDATE_HOUR, minute=0, second=0, microsecond=0)
+    return update if update <= now else update - timedelta(days=1)
 
 
 def _manifest(http: Http, base_url: str) -> Manifest:

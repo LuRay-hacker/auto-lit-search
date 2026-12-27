@@ -97,6 +97,18 @@ def test_same_day_runs_once(net):
     assert net.queries == []
 
 
+def test_nightly_schedule(net):
+    """每晚 17:17 起執行三次（UTC）。只有第一次會抓，延後跨過午夜也不影響下一晚。"""
+    night = datetime(2026, 12, 27, 17, 17, tzinfo=UTC)
+    hours = [0, 1.5, 3, 24, 25.5, 32, 48, 51]
+    ran = [h for h in hours if cloud.export(net.folder, now=night + timedelta(hours=h))]
+    assert ran == [0, 24, 48]
+    # 前兩次失敗、第三次又延後到隔天 01:17 才成功，下一晚仍照常抓取。
+    late = night + timedelta(days=3, hours=8)
+    assert cloud.export(net.folder, now=late)
+    assert cloud.export(net.folder, now=night + timedelta(days=4))
+
+
 def test_missed_days_are_caught_up(db, settings, net):
     cloud.export(net.folder, now=NOW)
     pull(db, settings)
@@ -138,6 +150,16 @@ def test_missing_or_stale_cloud_asks_for_direct_fetch(db, settings, net):
     assert "沒有更新" in pull(db, settings, NOW + timedelta(days=5)).errors["arxiv"]
 
 
+def test_any_boot_time_gets_the_latest_arxiv_update(db, settings, net):
+    """雲端在 17:17 UTC 抓取。arXiv 更新（夏季 04:00 UTC）後，要改由電腦直接抓。"""
+    night = datetime(2026, 12, 27, 17, 17, tzinfo=UTC)
+    cloud.export(net.folder, now=night)
+    assert pull(db, settings, night + timedelta(hours=6)).errors == {}  # 台灣時間 07:17
+    late = pull(db, settings, night + timedelta(hours=11))  # 台灣時間 12:17，夏季已更新
+    assert list(late.errors) == ["arxiv"]
+    assert "最近一次更新" in late.errors["arxiv"]
+
+
 def test_gap_is_reported_until_direct_fetch_succeeds(db, settings, net):
     cloud.export(net.folder, now=NOW)
     pull(db, settings)
@@ -170,7 +192,10 @@ def test_tampered_or_invalid_content_is_rejected(db, settings, net):
     name = cloud.export(net.folder, now=NOW).files[0].name
     good = (net.folder / name).read_bytes()
     (net.folder / name).write_bytes(good + b"{}\n")
-    assert "不符" in pull(db, settings).errors[name]
+    sources._State(settings).mark("arxiv", NOW.date())
+    errors = pull(db, settings).errors
+    assert "不符" in errors[name]
+    assert "arxiv" in errors
     assert count(db) == 0
     (net.folder / name).write_bytes(good)
     assert pull(db, settings).inserted == 1
