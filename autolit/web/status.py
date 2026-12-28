@@ -24,6 +24,11 @@ STEPS = {
     "backup": ("備份", "這次沒有完成備份。"),
     "notify": ("Windows 通知", "這次的結果沒有跳出通知。"),
 }
+# 只完成一部分時，影響和整個失敗不同的步驟。
+PARTIAL = {
+    "review": "推薦的論文都已複查，但有幾篇達標的還沒輪到，今天的推薦可能較少。"
+    "沒輪到的會留到隔天。",
+}
 STEP_STATES = {
     "ok": "完成",
     "partial": "部分完成",
@@ -137,6 +142,8 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
     for name, step in steps.items():
         if step["state"] in ("failed", "partial"):
             label, effect = STEPS.get(name, (name, ""))
+            if step["state"] == "partial":
+                effect = PARTIAL.get(name, effect)
             problems.append(
                 {
                     "step": name,
@@ -192,7 +199,7 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "problems": problems,
         # 上方已說明複查失敗的那一天，清單裡不必再說一次。
         "review_day": day_of(datetime.fromisoformat(row["started_at"]))
-        if any(p.get("step") == "review" for p in problems)
+        if (steps.get("review") or {}).get("state") == "failed"
         else None,
         "gave_up": failed
         and failures.get("day") == str(day_of(now))

@@ -169,6 +169,7 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
                 "new_arxiv": stats.get("new_arxiv"),
                 "new_waiting": stats.get("new_waiting"),
                 "review_error": stats.get("review_error"),
+                "review_waiting": stats.get("review_waiting"),
                 "date": day_of(_local(finished)),
                 # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
                 "label": _ranked_label(row["params"]),

@@ -207,3 +207,25 @@ def test_every_step_has_a_chinese_name():
     from autolit.web import status
 
     assert set(STEPS) <= status.STEPS.keys()
+
+
+def test_partial_review_does_not_say_the_list_was_unreviewed(client, db):
+    from .test_daily import daily_run
+
+    seed_demo(db)
+    daily_run(db, [1, 2], reviewed=20, review_waiting=10, review_more_error="剩 9%")
+    # 只是當天的複查名額用完，屬於正常情況。
+    flow(db, steps={"review": step("ok")})
+    html = client.get("/").text
+    assert '<div class="notice"' not in html
+    assert "還有 10 篇達到推薦門檻的論文還沒由第二個模型複查" in html
+    flow(db, steps={"review": step("partial", "quota", "還有 10 篇達標的論文沒複查：剩 9%")})
+    html = client.get("/").text
+    notice = html.split('<div class="notice"')[1].split("系統狀態")[0]
+    assert "第二個模型複查只完成一部分" in notice and "AI 額度快用完" in notice
+    assert "推薦的論文都已複查" in notice and "沒有經過" not in html
+    # 較早一次整批沒複查時，清單裡仍要說明，不能被部分完成的提示蓋掉。
+    db.execute(
+        "UPDATE runs SET stats = json_set(stats, '$.review_error', 'agy') WHERE kind = 'recommend'"
+    )
+    assert "沒有經過第二個模型複查" in client.get("/").text
