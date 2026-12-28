@@ -49,6 +49,8 @@ TOO_SIMILAR = "與近 8 週推薦過度相似"
 # 達到門檻，只是當天的名額已滿。用 over_limit 查詢某次執行有哪些。
 SLOTS_FULL = "達到推薦門檻，但當天名額已滿"
 _NOT_REVIEWED = "深讀排名未進複查名單"
+# 每天最多複查幾篇，含第一批。複查突然變嚴時，才不會用掉 AI 專家的額度。
+_MAX_REVIEWS = 30
 _RECENT_SIMILARITY = 0.93
 _NEIGHBORS = 8
 # 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
@@ -115,8 +117,11 @@ def run_recommend(
 ) -> int:
     run_id, versions = _open_run(db, settings, depth, daily)
     run = _Run(db, settings, run_id, versions, llm, daily=daily)
-    # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。
+    # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。複查的結果以這次為準。
     run.stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    for key in ("review_error", "review_code", "review_more_error", "review_more_code"):
+        run.stats.pop(key, None)
+    run.stats.pop("review_waiting", None)
     if daily:
         run.settings = _daily_settings(settings)
         run.new = new_papers(db, settings, candidate_pool(db, settings))
@@ -375,21 +380,56 @@ def _daily_finalists(
     finalists = order[:limit]
     if reviewer is None:
         return finalists, results
-    reviewed = _apply_review(run, reviewer, [p for p in papers if p.id in finalists], results)
-    while run.stats["reviewed"]:
-        room = limit - _qualified(run, finalists, reviewed)
-        more = [pid for pid in order[len(finalists) :][:room] if _quality(before[pid]) >= minimum]
-        if room <= 0 or not more:
+    by_id = {p.id: p for p in papers}
+    merged = _apply_review(run, reviewer, [by_id[pid] for pid in finalists], results)
+    if not run.stats["reviewed"]:
+        return finalists, merged
+    queue = [pid for pid in order[limit:] if _quality(before[pid]) >= minimum]
+    version = review_version(run.settings)
+    known = evaluations.load(run.db, "review", reviewer, version, queue)
+    left = _MAX_REVIEWS - _reviews_today(run, reviewer)
+    while (room := limit - _qualified(run, finalists, merged)) > 0:
+        batch: list[int] = []
+        for pid in queue:
+            if len(batch) == room:
+                break
+            # 以前複查過的直接沿用，不佔今天的名額。
+            if pid not in known:
+                if left <= 0:
+                    continue
+                left -= 1
+            batch.append(pid)
+        if not batch:
             break
-        stats = dict(run.stats)
-        wider = {*finalists, *more}
-        again = _apply_review(run, reviewer, [p for p in papers if p.id in wider], results)
-        if not run.stats["reviewed"]:
-            # 補充的複查失敗時，保留已經完成的結果。
-            run.stats = stats
+        queue = [pid for pid in queue if pid not in batch]
+        error: LLMError | None = None
+        try:
+            opinions = review(
+                run.db, run.settings, reviewer, [by_id[pid] for pid in batch], results
+            )
+        except LLMError as exc:
+            error = exc
+            opinions = evaluations.load(run.db, "review", reviewer, version, batch)
+        # 沒有回傳的不列入，留到隔天再複查。
+        finalists += [pid for pid in batch if pid in opinions]
+        merged = merged | _averaged({pid: results[pid] for pid in opinions}, opinions)
+        run.stats["reviewed"] += len(opinions)
+        if error:
+            run.stats |= {"review_more_error": str(error)[:200], "review_more_code": error.code}
             break
-        finalists, reviewed = finalists + more, again
-    return finalists, reviewed
+    if _qualified(run, finalists, merged) < limit:
+        run.stats["review_waiting"] = sum(
+            _quality(before[pid]) >= minimum for pid in order if pid not in finalists
+        )
+    return finalists, merged
+
+
+def _reviews_today(run: _Run, reviewer: LLMProvider) -> int:
+    return run.db.one(
+        "SELECT count(*) FROM evaluations WHERE stage = 'review' AND provider = ? "
+        "AND created_at >= ?",
+        (reviewer.name, f"{day_start():%Y-%m-%dT%H:%M:%SZ}"),
+    )[0]
 
 
 def _qualified(run: _Run, paper_ids: list[int], results: Results) -> int:

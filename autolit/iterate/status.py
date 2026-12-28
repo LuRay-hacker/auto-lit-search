@@ -118,6 +118,10 @@ def _review(settings: Settings, steps: dict[str, Any], listed: dict[str, Any]) -
         return _entry("pending")
     if "reviewed" not in listed:
         return _entry("failed", "not_configured", "無法啟動複查工具，這次沒有複查")
+    if error := listed.get("review_more_error"):
+        waiting = listed.get("review_waiting", 0)
+        message = f"還有 {waiting} 篇達標的論文沒複查，留到隔天：{error}"
+        return _entry("partial", listed.get("review_more_code", "model"), message)
     return _entry("ok")
 
 
