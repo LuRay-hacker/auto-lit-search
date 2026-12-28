@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 
 from autolit.core import Database, Settings
 from autolit.core.day import day_of
-from autolit.iterate import follow_up, status
+from autolit.iterate import expert, follow_up, status
 from autolit.iterate.schedule import run_powershell
 
 APP_ID = "autolit.papers"
@@ -119,14 +119,22 @@ def compose(db: Database, row: Any, now: datetime) -> tuple[str, str] | None:
 
 def _finished(db: Database, steps: dict[str, Any]) -> tuple[str, str]:
     run_id = steps["recommend"]["result"]
-    total, worth = db.one(
-        "SELECT count(*), coalesce(sum(f.worth_reading), 0) FROM recommendations r "
+    rows = db.all(
+        "SELECT r.paper_id, f.worth_reading FROM recommendations r "
         "JOIN papers p ON p.id = r.paper_id AND p.backlog = 0 "
         "LEFT JOIN latest_feedback f ON f.paper_id = r.paper_id WHERE r.run_id = ?",
         (run_id,),
     )
+    # 補選的一定是值得讀，分開寫才不會高估推薦的成效。
+    rescued = expert.rescued(db)
+    ranked = [row["worth_reading"] for row in rows if row["paper_id"] not in rescued]
+    total, worth, added = len(rows), ranked.count(1), len(rows) - len(ranked)
     title = f"今天推薦 {total} 篇新論文" if total else "今天沒有達到推薦門檻的新論文"
     body = f"AI 專家認為其中 {worth} 篇值得讀。" if worth else ""
+    if added:
+        body = f"其中 {added} 篇是 AI 專家補選。"
+        if worth:
+            body += f"其他 {len(ranked)} 篇中，專家認為 {worth} 篇值得讀。"
     found = (steps.get("follow_up") or {}).get("result") or {}
     if close := sum(found.get(name, 0) for name in follow_up.ALERTS):
         body += f"有 {close} 篇論文和你保留的研究方向重疊。"

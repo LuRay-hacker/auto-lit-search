@@ -99,9 +99,16 @@ def judge(
 def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -> dict[str, Any]:
     """判斷近期推薦、專家還沒看過的論文，以及少量對照。每批各自存檔，重跑不會重複。"""
     recommended = _recommended(db)
-    # 先抽對照再補選，對照才是從所有沒推薦的新論文中隨機抽的。
-    ids = recommended + _contrast(db, settings, run_id, recommended)
-    rescue = [pid for pid in _to_rescue(db, settings, run_id) if pid not in ids]
+    # 先抽對照再補選，對照才是從當天所有沒推薦的新論文中隨機抽的。
+    contrast = _contrast(db, settings, run_id, recommended)
+    ids = recommended + contrast
+    near = _near_misses(db, settings)
+    room = _room(db, settings, run_id)
+    # 對照剛好抽到略低於門檻的也能補進推薦，但用途仍是 daily，對照統計才不會少掉它。
+    lucky = [pid for pid in contrast if pid in near][:room]
+    rescue = []
+    if rescue_stats(db)["active"]:
+        rescue = [pid for pid in near if pid not in ids][: min(_RESCUE, room - len(lucky))]
     ids += rescue
     if llm.model == (settings.llm.models.get(llm.name) or llm.model):
         # 不同模型的寬嚴不同。換模型後分幾天重新判斷以前的論文，偏好才不會混用兩套標準。
@@ -111,7 +118,9 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     papers = [p for p in get_papers(db, ids) if p.abstract]
     # 混在一起並打散，專家無法從順序猜出哪些是推薦的。
     random.Random(run_id).shuffle(papers)
-    return judge_and_save(db, settings, llm, papers, "daily", run_id, rescue=set(rescue))
+    return judge_and_save(
+        db, settings, llm, papers, "daily", run_id, rescue=set(rescue), lucky=set(lucky)
+    )
 
 
 def judge_backlog(
@@ -142,9 +151,13 @@ def judge_and_save(
     run_id: int | None = None,
     *,
     rescue: set[int] | None = None,
+    lucky: set[int] | None = None,
 ) -> dict[str, Any]:
-    """分批判斷並存檔。中途失敗時保留已完成的批次。rescue 中值得讀的補進 run_id 的推薦。"""
-    rescue = rescue or set()
+    """分批判斷並存檔。中途失敗時保留已完成的批次。
+
+    rescue（補選）和 lucky（對照中略低於門檻的）值得讀時，補進 run_id 的推薦。
+    """
+    rescue, lucky = rescue or set(), lucky or set()
     rescued = 0
     judged = worth = 0
     error: LLMError | None = None
@@ -177,9 +190,9 @@ def judge_and_save(
                         "rescue" if paper_id in rescue else _purpose(db, paper_id) or purpose,
                     ),
                 )
-                if paper_id in rescue and verdict:
+                if verdict and paper_id in rescue | lucky:
                     _recommend(db, settings, run_id, paper_id)
-                    rescued += 1
+                    rescued += paper_id in rescue
                 judged += 1
                 worth += verdict
     if error and not judged:
@@ -230,14 +243,17 @@ def _recommended(db: Database) -> list[int]:
 
 
 def _contrast(db: Database, settings: Settings, run_id: int, skip: list[int]) -> list[int]:
-    """評估過摘要、但從未推薦的新論文，隨機抽幾篇。"""
+    """當天第一次評估摘要、沒有推薦的新論文，隨機抽幾篇。
+
+    只看當天的：之前留下的論文中，略低於門檻的已被補選拿走，會讓抽樣偏向低分。
+    """
     rows = db.all(
-        "SELECT p.id FROM papers p WHERE p.backlog = 0 "
-        "AND EXISTS (SELECT 1 FROM evaluations e WHERE e.paper_id = p.id "
-        "AND e.stage = 'abstract' AND e.provider = ?) "
+        "SELECT p.id FROM papers p JOIN evaluations e ON e.paper_id = p.id "
+        "AND e.stage = 'abstract' WHERE p.backlog = 0 "
         "AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id) "
-        f"AND {_UNSEEN.format(id='p.id')} ORDER BY p.id",
-        (settings.llm.primary,),
+        f"AND {_UNSEEN.format(id='p.id')} "
+        "GROUP BY p.id HAVING min(e.created_at) >= ? AND max(e.provider = ?) ORDER BY p.id",
+        (f"{day_start(datetime.now(UTC)):%Y-%m-%dT%H:%M:%SZ}", settings.llm.primary),
     )
     pool = [row["id"] for row in rows if row["id"] not in skip]
     return random.Random(run_id).sample(pool, min(_CONTRAST, len(pool)))
@@ -255,23 +271,29 @@ def rescue_stats(db: Database) -> dict[str, Any]:
 
 
 def rescued(db: Database) -> set[int]:
-    """由專家補選的論文。計算推薦的成效時要排除，因為它們一定是「值得讀」。"""
+    """由專家補選的論文，包含對照中補進推薦的。
+
+    計算推薦的成效時要排除，因為補進推薦的一定是「值得讀」。
+    """
     rows = db.all(
-        "SELECT DISTINCT f.paper_id FROM feedback f "
-        "JOIN feedback_models m ON m.feedback_id = f.id WHERE m.purpose = 'rescue'"
+        "SELECT f.paper_id FROM feedback f "
+        "JOIN feedback_models m ON m.feedback_id = f.id WHERE m.purpose = 'rescue' "
+        "UNION SELECT value FROM runs, json_each(runs.stats, '$.rescued')"
     )
     return {row["paper_id"] for row in rows}
 
 
-def _to_rescue(db: Database, settings: Settings, run_id: int) -> list[int]:
-    """最近一週評估、分數略低於門檻的新論文，分數高的在前。推薦名額已滿時不選。"""
+def _room(db: Database, settings: Settings, run_id: int) -> int:
+    """當天的推薦還能補幾篇。不是每日模式時是 0。"""
     run = db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))
-    if json.loads(run["stats"]).get("mode") != "daily" or not rescue_stats(db)["active"]:
-        return []
+    if json.loads(run["stats"]).get("mode") != "daily":
+        return 0
     count = db.one("SELECT count(*) FROM recommendations WHERE run_id = ?", (run_id,))[0]
-    room = min(_RESCUE, settings.daily.recommend - count)
-    if room <= 0:
-        return []
+    return max(0, settings.daily.recommend - count)
+
+
+def _near_misses(db: Database, settings: Settings) -> list[int]:
+    """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。"""
     score = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
     rows = db.all(
         f"""
@@ -299,7 +321,7 @@ def _to_rescue(db: Database, settings: Settings, run_id: int) -> list[int]:
         },
     )
     withdrawn = withdrawn_papers(db)
-    return [row["id"] for row in rows if row["id"] not in withdrawn][:room]
+    return [row["id"] for row in rows if row["id"] not in withdrawn]
 
 
 def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: int) -> None:
@@ -321,4 +343,8 @@ def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: i
             json.dumps(result["evidence"], ensure_ascii=False),
             run_id,
         ),
+    )
+    db.execute(
+        "UPDATE runs SET stats = json_insert(stats, '$.rescued[#]', ?) WHERE id = ?",
+        (paper_id, run_id),
     )

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
@@ -1274,3 +1275,73 @@ def test_rescue_stops_when_it_rarely_helps(db, worth, active):
         label(db, pid, int(i < worth), "expert")
         db.execute("INSERT INTO feedback_models SELECT max(id), 'm', 'rescue' FROM feedback")
     assert expert.rescue_stats(db) == {"judged": 50, "worth_reading": worth, "active": active}
+
+
+def scored(db, pid, extension, version="v"):
+    """摘要評估為 5 分新穎加上 extension 分延伸。"""
+    result = {"relevance": 8, "novelty": 5, "extension": extension, "grounded": True}
+    result |= {"reason_zh": "理由", "evidence": []}
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (?, 'abstract', 'codex', 'm', ?, ?)",
+        (pid, version, json.dumps(result)),
+    )
+
+
+def daily_run(db):
+    return db.execute(
+        "INSERT INTO runs (kind, status, stats) VALUES ('recommend', 'done', '{\"mode\": \"daily\"}')"
+    ).lastrowid
+
+
+def test_contrast_is_drawn_evenly_from_the_papers_first_scored_today(db, settings):
+    settings.llm.primary = "codex"
+    ids = add_papers(db, 30)
+    for i, pid in enumerate(ids):
+        scored(db, pid, 9 if i % 2 else 4)
+    # 前幾天評估過的，就算今天又評估一次也不抽。
+    db.execute(
+        "UPDATE evaluations SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 days') "
+        "WHERE paper_id <= ?",
+        (ids[9],),
+    )
+    scored(db, ids[0], 9, version="v2")
+    drawn = Counter(pid for run in range(3000) for pid in expert._contrast(db, settings, run, []))
+    assert set(drawn) == set(ids[10:])
+    near = sum(drawn[pid] for i, pid in enumerate(ids) if i % 2)
+    assert 0.47 < near / drawn.total() < 0.53
+
+
+def test_contrast_worth_reading_joins_the_recommendations(db, settings):
+    settings.llm.primary = "codex"
+    near, low = add_papers(db, 2)
+    scored(db, near, 9)
+    scored(db, low, 4)
+
+    def all_good(prompt):
+        found = json.loads(prompt[prompt.rindex("\n[") :])
+        item = {"on_topic": True, "novelty": 2, "extension": 1, "reason_zh": "x"}
+        return {"papers": [item | {"id": p["id"]} for p in found]}
+
+    run = daily_run(db)
+    iterate.judge_new(db, settings, FakeProvider(all_good), run)
+    # 分數太低的對照只用來比較，不推薦。
+    assert [r[0] for r in db.all("SELECT paper_id FROM recommendations")] == [near]
+    assert expert.rescued(db) == {near}
+    # 用途仍是隨機對照，不影響補選的成功率。
+    assert {r[0] for r in db.all("SELECT purpose FROM feedback_models")} == {"daily"}
+    assert expert.rescue_stats(db)["judged"] == 0
+    assert set(learning.load_labels(db)) == {near, low}
+    # 通知分開寫，不高估推薦的成效。
+    title, body = notify._finished(db, {"recommend": {"result": run}})
+    assert "1 篇新論文" in title and "其中 1 篇是 AI 專家補選" in body and "值得讀" not in body
+
+
+def test_old_exploration_is_not_mistaken_for_a_rescue(db, settings):
+    pid = add_papers(db, 1)[0]
+    db.execute(
+        "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+        "VALUES (?, ?, 1, 'explore', 'x')",
+        (daily_run(db), pid),
+    )
+    assert expert.rescued(db) == set()
