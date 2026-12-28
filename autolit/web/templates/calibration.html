@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_paper.html" as p %}
+{% from "_icon.html" import icon %}
 {% block title %}校準標記{% endblock %}
 {% block main %}
 {% if not marks %}
@@ -19,7 +20,7 @@
 </nav>
 {% if paper %}
 <div><article class="paper" data-paper="{{ paper.id }}" data-endpoint="/api/papers/{{ paper.id }}/feedback" data-context="calibration" data-rater="{{ rater }}" data-after="{{ url }}">
-  <div class="judge">{{ p.verdict(state) }}<div class="pager">  {% if n > 1 %}<a data-prev href="{{ url }}&amp;n={{ n - 1 }}">上一篇</a>{% else %}<span></span>{% endif %}  {% if n < marks | length %}<a data-next href="{{ url }}&amp;n={{ n + 1 }}">下一篇</a>{% endif %}</div></div>
+  <div class="judge">{{ p.verdict(state) }}<div class="step">{% for name, label, image, to in [("prev", "上一篇", "chevron-up", n - 1), ("next", "下一篇", "chevron-down", n + 1)] %}<a{% if 1 <= to <= marks | length %} data-{{ name }} href="{{ url }}&amp;n={{ to }}"{% else %} role="link" aria-disabled="true"{% endif %} aria-label="{{ label }}" title="{{ label }}">{{ icon(image) }}</a>{% endfor %}</div></div>
   <div class="number" aria-hidden="true">{{ n }}</div>
   <div class="body">
     <h2 lang="en">{{ paper.title | plain_title }}</h2>

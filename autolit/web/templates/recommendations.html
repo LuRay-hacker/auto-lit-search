@@ -13,7 +13,7 @@
         {% if c.rescued %}<span class="tag partial">AI 專家補選</span>{% endif %}
         <span class="tag {{ "" if worth is none else ("yes" if worth else "no") }}">{{ "AI 專家尚未判斷" if worth is none else ("AI 專家：值得讀" if worth else "AI 專家：不值得讀") }}</span>
         <span data-copy="tag" class="tag {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
-        <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>{{ p.mark(c.state) }}
+        <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %}&nbsp;· {{ c.paper.venue }}{% endif %}</span>{{ p.mark(c.state) }}
       </p>
       <h3 class="title" lang="en" data-copy="title">{{ c.paper.title | plain_title }}</h3>
       {% if kind != "rejected" %}<p class="brief" data-copy="text">{{ c.brief }}</p>{% endif %}

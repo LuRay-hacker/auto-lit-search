@@ -20,7 +20,7 @@
 <button type="button" data-zotero>存進 Zotero</button>
 </div>
 {% if paper.code_url %}<a href="{{ paper.code_url }}" target="_blank" rel="noopener noreferrer">程式碼</a>{% endif %}
-<a href="/papers/{{ paper.id }}.ris" download>RIS</a>
+<a href="/papers/{{ paper.id }}.ris" download>匯出 RIS</a>
 {% endmacro %}
 
 {% macro choice(field, value, label, state, kind="") %}

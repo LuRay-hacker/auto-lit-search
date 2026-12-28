@@ -32,7 +32,7 @@ def test_every_card_can_move_to_the_reader(client, db):
             # 工具列放 PDF、論文頁面和 Zotero；RIS 留在內容最後。
             tools = card.split('data-tool="mid"')[1].split("</div>")[0]
             assert tools.index("PDF") < tools.index("論文頁面") < tools.index("data-zotero")
-            assert "RIS" not in tools and ">RIS</a>" in card
+            assert "RIS" not in tools and ">匯出 RIS</a>" in card
     card = client.get("/proposals").text.split("<article")[1]
     assert f'id="direction-{proposal_id}"' in card and 'data-tool="left"' in card
     # 決定和理由緊接在標題之後。
@@ -58,3 +58,12 @@ def test_navigation_marks_the_page_and_counts_reading_lists(client, db):
         assert 'data-count="later">1<' in side and 'data-count="read"><' in side
     card = client.get("/library").text.split('data-paper="2"')[1]
     assert 'data-mark="later">稍後讀</span>' in card.split("</summary>")[0]
+
+
+def test_calibration_uses_the_same_step_buttons(client, db):
+    seed_demo(db)
+    client.post("/api/calibration", json={})
+    html = client.get("/calibration?n=1").text
+    previous, following = re.findall(r"<a[^>]*aria-label=\"[上下]一篇\"[^>]*>", html)
+    assert 'aria-disabled="true"' in previous and "href" not in previous
+    assert "data-next" in following and "n=2" in following

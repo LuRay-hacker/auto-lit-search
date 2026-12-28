@@ -1,4 +1,4 @@
-{%- macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="/static/icons/icons.svg?v={{ asset_version }}#{{ name }}"></use></svg>{% endmacro %}
+{%- from "_icon.html" import icon %}
 {%- macro item(key, url, label, image, short="") %}<a href="{{ url }}"{% if nav == key %} aria-current="page"{% endif %}{% if short %} aria-label="{{ label }}"{% endif %}>{{ icon(image) }}{% if short %}<span class="long">{{ label }}</span><span class="short">{{ short }}</span>{% else %}<span>{{ label }}</span>{% endif %}{% if key in ("later", "read") %}<span class="count" data-count="{{ key }}">{{ counts[key] or "" }}</span>{% endif %}</a>{% endmacro %}
 {%- macro tools() %}
       {{ item("all", "/library", "全部論文", "files") }}

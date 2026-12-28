@@ -300,6 +300,8 @@ function select(card, remember = true) {
   addHeading(card, detail);
   card.classList.add("selected");
   card.querySelector("summary").setAttribute("aria-current", "true");
+  // Tab 只停在選取的那一列，換篇用上下鍵。
+  for (const other of cards) other.querySelector("summary").tabIndex = other === card ? 0 : -1;
   const day = card.closest(".day");
   if (day) day.open = true;
   card.scrollIntoView({ block: "nearest" });
@@ -327,6 +329,7 @@ function arrange() {
     select(linked() || open || cards[0], false);
   } else {
     const card = current || linked();
+    for (const each of cards) each.querySelector("summary").removeAttribute("tabindex");
     if (current) {
       putBack();
       current.classList.remove("selected");
@@ -354,7 +357,32 @@ if (cards.length) {
   reader.addEventListener("click", (event) => {
     const step = event.target.closest("[data-step]");
     const next = step && cards[cards.indexOf(current) + Number(step.dataset.step)];
-    if (next) select(next);
+    if (!next) return;
+    select(next);
+    // 到頭尾時按鈕會停用，焦點移到另一顆，鍵盤才不會迷路。
+    if (step.disabled) reader.querySelector("[data-step]:not(:disabled)")?.focus();
+  });
+  // 上下鍵在各列與日期標題間移動；從選取的那列按 Tab 直接到右側工具列。
+  document.querySelector(".content").addEventListener("keydown", (event) => {
+    const row = event.target;
+    if (!wide.matches || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (!row.matches(".day > summary, .cards .fold > summary")) return;
+    if (event.key === "Tab" && !event.shiftKey && row.matches(".selected .fold > summary")) {
+      event.preventDefault();
+      reader.querySelector(".toolbar :is(button, a):not(:disabled)").focus();
+      return;
+    }
+    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+    if (!step || event.shiftKey) return;
+    event.preventDefault();
+    const rows = [...document.querySelectorAll(".day > summary, .cards .fold > summary")].filter(
+      (each) => each.matches(".day > summary") || each.closest(".day")?.open !== false,
+    );
+    const next = rows[rows.indexOf(row) + step];
+    if (!next) return;
+    const card = next.closest(".cards > .paper");
+    if (card) select(card);
+    next.focus({ preventScroll: Boolean(card) });
   });
   addEventListener("hashchange", () => {
     const card = linked();
