@@ -208,7 +208,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 **標記來源**：`feedback.rater` 區分使用者本人（`user`）與專家代評（`expert`，AI 專家的判斷）。使用者在 2026-12-28 指示：不做人工標記，直接參考 AI 專家。
 
 - 最初 50 篇（`context='calibration'`）由 Claude 在看不到系統評分的情況下標記。
-- 之後每次推薦（`context='weekly'`）由 `autolit/iterate/expert.py` 自動判斷：使用複查模型，只看標題與摘要，看不到系統評分、排名或哪些是推薦的；每次另抽 5 篇沒推薦的當對照。也可以執行 `uv run autolit judge` 補做。
+- 之後每次推薦（`context='weekly'`）由 `autolit/iterate/expert.py` 自動判斷：使用複查模型，只看標題與摘要，看不到系統評分、排名或哪些是推薦的（日後若改讀全文，會另加欄位標明，介面目前可以假設只看摘要）；每次另抽 5 篇沒推薦的當對照。也可以執行 `uv run autolit judge` 補做。
 - 用那 50 篇檢查這位專家：41 篇結論相同（82%，Cohen's kappa 0.64）。它的標準是參考那 50 篇寫成的，所以數字可能偏樂觀。
 - 限制：同一個模型也參與複查評分，所以線上比較只代表「哪一版更符合 AI 專家的判斷」，不是完全獨立的驗證。
 
@@ -216,6 +216,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 - 專家判斷用於學習、回測、線上比較和提案。介面要標明來源，不能稱為使用者的偏好。
 - 候選版本只學過專家標記，而使用者的標記已足夠（兩類各 8 篇）時，淘汰該候選並重新學習。
 - AI 專家認為值得讀的論文仍可推薦給使用者，不值得讀的不再推薦。
+- 使用者標成「稍後讀」或「已讀」的論文代表已經看到，不再推薦；閱讀狀態不算值得讀的判斷，不影響偏好學習。
 
 模型不能自行判定提案「新穎」並直接通過。
 
@@ -301,10 +302,12 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 ```
 
 - `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
-- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
-- `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
+- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
+- `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`ollama`（本機向量服務沒有啟動或缺少模型）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
 - `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
+
+**通知**：排程執行後送出一則 Windows 內建通知，每天最多一則。成功時寫推薦篇數與 AI 專家認為值得讀的篇數；失敗時先等自動重試，當天不再重試或超過 3 小時仍未完成才通知原因。點開會執行 `serve --open`：網頁沒開就先啟動，再開啟瀏覽器。第一次通知時在目前使用者的登錄檔登記顯示名稱與 `autolit:` 連結，`autolit schedule off` 會移除。
 
 **自動備份**：每日或每週流程完成後，用 SQLite 線上備份到 `data/backup/auto/`，確認能開啟且內容完整後才換成正式檔名。保留每日 7 份、每週 4 份、升級資料表前 3 份、還原前 3 份，只清理這個資料夾裡符合命名規則的檔案；`data/backup/` 的手動備份不動。升級前備份失敗就不升級。備份只含資料庫，不含 PDF 與個人設定，而且在同一顆硬碟上，無法防止硬碟損壞。
 

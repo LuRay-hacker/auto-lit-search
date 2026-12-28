@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 import typer
 
-from autolit.core import LLMError, load_settings, open_db
+from autolit.core import LLMError, Settings, load_settings, open_db
 
 app = typer.Typer(no_args_is_help=True, help="AI 論文搜索與推薦系統", add_completion=False)
 MODES = {"daily": "每日", "weekly": "每週"}
@@ -128,9 +128,34 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     except iterate.AlreadyRunning as exc:
         typer.echo(str(exc))
         return
+    except Exception:
+        if if_due:
+            _notify(settings, mode)
+        raise
     with open_db(settings) as db:
         count = db.one("SELECT count(*) FROM recommendations WHERE run_id = ?", (run_id,))[0]
     typer.echo(f"{MODES[mode]}流程完成，推薦 {count} 篇（第 {run_id} 次執行）。")
+    if if_due:
+        _notify(settings, mode)
+
+
+def _notify(settings: Settings, mode: str) -> None:
+    """通知失敗不影響流程結果。"""
+    from autolit.iterate import notify
+
+    try:
+        with open_db(settings) as db:
+            notify.after_run(db, settings, mode)
+    except Exception as exc:
+        typer.echo(f"無法送出通知：{exc}", err=True)
+
+
+@app.command()
+def notify() -> None:
+    """送出一則測試通知，確認點開後會開啟網頁。"""
+    from autolit.iterate import notify as notices
+
+    notices.show("論文推薦的通知測試", "看得到這則通知就代表設定正常。點這裡開啟網頁。")
 
 
 @app.command()
@@ -139,12 +164,14 @@ def schedule(
     mode: Annotated[Literal["daily", "weekly"], typer.Option(help="每日或每週")] = "daily",
 ) -> None:
     """設定自動執行。開機登入後會盡快執行，再執行一次 on 就能切換模式。"""
+    from autolit.iterate import notify
     from autolit.iterate import schedule as tasks
 
     if action == "on":
         tasks.enable(mode)
     elif action == "off":
         tasks.disable()
+        notify.unregister()
     state = tasks.status()
     typer.echo(
         f"自動執行：{MODES[state['mode']]}模式，下次檢查 {state['next']}"

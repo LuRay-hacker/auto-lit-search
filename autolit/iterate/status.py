@@ -16,7 +16,17 @@ from autolit.sources import cloud
 
 VERSION = 1
 # 依執行順序。
-STEPS = ("fetch", "versions", "recommend", "review", "enrich", "expert", "proposals", "backup")
+STEPS = (
+    "fetch",
+    "versions",
+    "recommend",
+    "review",
+    "enrich",
+    "expert",
+    "proposals",
+    "backup",
+    "notify",
+)
 # 名單尚未公開時，這兩種來源的檔案還不存在。
 _EDITIONS = ("acl:", "paperlists:")
 _MISSING = "沒有這份資料"
@@ -77,7 +87,7 @@ def _steps(
         step = steps.get(name)
         if name == "review":
             out[name] = _review(settings, steps, listed)
-        elif step is None and name == "backup" and finished:
+        elif step is None and name in ("backup", "notify") and finished:
             out[name] = _entry("pending")
         elif step is None:
             out[name] = _absent(settings, name, finished)

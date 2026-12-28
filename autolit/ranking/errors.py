@@ -10,4 +10,4 @@ class RankingError(RuntimeError):
 class EmbeddingError(RankingError):
     """本機的 Ollama 沒有啟動、缺少模型或回傳異常。"""
 
-    code = "model"
+    code = "ollama"

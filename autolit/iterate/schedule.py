@@ -56,22 +56,22 @@ def enable(mode: str) -> None:
     python = Path(sys.executable).with_name("pythonw.exe")  # 執行時不跳出黑色視窗
     if not python.exists():
         python = Path(sys.executable)
-    _powershell(_CREATE, AUTOLIT_PYTHON=str(python), AUTOLIT_MODE=mode)
+    run_powershell(_CREATE, AUTOLIT_PYTHON=str(python), AUTOLIT_MODE=mode)
 
 
 def disable() -> None:
-    _powershell(_REMOVE)
+    run_powershell(_REMOVE)
 
 
 def status() -> dict[str, Any] | None:
     """沒有設定排程時回傳 None。"""
-    output = _powershell(_STATUS).strip()
+    output = run_powershell(_STATUS).strip()
     return json.loads(output) if output else None
 
 
-def _powershell(script: str, **values: str) -> str:
+def run_powershell(script: str, **values: str) -> str:
     if sys.platform != "win32":
-        raise RuntimeError("排程功能只支援 Windows")
+        raise RuntimeError("排程與通知只支援 Windows")
     prefix = "[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
     done = subprocess.run(
         [
@@ -88,5 +88,5 @@ def _powershell(script: str, **values: str) -> str:
         timeout=60,
     )
     if done.returncode != 0:
-        raise RuntimeError(f"設定排程失敗：{done.stderr.strip()[:300]}")
+        raise RuntimeError(f"Windows 指令執行失敗：{done.stderr.strip()[:300]}")
     return done.stdout

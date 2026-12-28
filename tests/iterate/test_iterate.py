@@ -22,7 +22,8 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.iterate import expert, learning, proposals, versions, weekly
+from autolit.iterate import expert, learning, notify, proposals, status, versions, weekly
+from autolit.ranking import embedding, prefilter
 from autolit.sources import SourceError, cloud
 
 ABSTRACT = "Our method fails when the retrieved passages contradict each other in long documents."
@@ -713,3 +714,96 @@ def test_backup_runs_after_the_day_is_done_and_failure_is_only_noted(settings, f
     }  # fmt: skip
     with open_db(settings) as db:
         assert not iterate.due(db, settings, "daily")
+
+
+def test_saving_for_later_is_not_a_judgement(db, settings):
+    pid = add_papers(db, 1)[0]
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, reading_state) VALUES (?, 'weekly', 'later')",
+        (pid,),
+    )
+    assert pid not in learning.load_labels(db)
+    assert pid not in prefilter.candidate_pool(db, settings)
+    label(db, pid, 1, "expert")
+    assert learning.load_labels(db) == {pid: 1}
+
+
+def test_ollama_problems_have_their_own_code(settings, monkeypatch):
+    settings.embedding.base_url = "http://127.0.0.1:1"
+    with pytest.raises(embedding.EmbeddingError) as error:
+        embedding.embed(settings, ["text"])
+    assert status.reason_code(error.value) == "ollama"
+
+
+@pytest.fixture
+def toasts(monkeypatch):
+    shown = []
+    monkeypatch.setattr(notify, "show", lambda *message: shown.append(message))
+    return shown
+
+
+def test_one_notification_a_day_even_with_retries(settings, flow, toasts):
+    flow["fail"] = False
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        run = db.one("SELECT max(id) FROM runs WHERE kind = 'recommend'")[0]
+        for i, pid in enumerate(add_papers(db, 3, start=50)):
+            db.execute(
+                "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+                "VALUES (?, ?, ?, 'ranked', 'x')",
+                (run, pid, i),
+            )
+            label(db, pid, int(i < 2), "expert")
+        assert notify.after_run(db, settings, "daily")
+        assert not notify.after_run(db, settings, "daily")
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert not notify.after_run(db, settings, "daily")
+        tomorrow = datetime.now(UTC) + timedelta(days=1)
+        assert notify.after_run(db, settings, "daily", now=tomorrow)
+    assert len(toasts) == 2
+    assert "3 篇" in toasts[0][0] and "2 篇值得讀" in toasts[0][1]
+    assert "沒有達到推薦門檻" in toasts[1][0]
+
+
+def test_failures_are_announced_only_when_waiting_does_not_help(settings, flow, toasts):
+    for attempt in range(3):
+        with pytest.raises(LLMError):
+            iterate.run_weekly(settings, "daily")
+        with open_db(settings) as db:
+            assert notify.after_run(db, settings, "daily") is (attempt == 2)
+    assert len(toasts) == 1 and "明天會再執行" in toasts[0][1]
+    # 同一天稍後成功也不再通知。
+    flow["fail"] = False
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert not notify.after_run(db, settings, "daily")
+
+
+def test_long_quota_wait_is_announced(settings, flow, toasts, monkeypatch):
+    def no_quota(*args, **kwargs):
+        raise QuotaExhausted("額度用完")
+
+    monkeypatch.setattr(ranking, "recommend", no_quota)
+    with pytest.raises(QuotaExhausted):
+        iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert not notify.after_run(db, settings, "daily")
+        ago = f"{datetime.now(UTC) - timedelta(hours=4):%Y-%m-%dT%H:%M:%SZ}"
+        db.execute("UPDATE runs SET started_at = ? WHERE kind = 'daily'", (ago,))
+        assert notify.after_run(db, settings, "daily")
+    assert "額度" in toasts[0][1] and "自動再試" in toasts[0][1]
+
+
+def test_notification_problem_is_recorded(settings, flow, monkeypatch):
+    flow["fail"] = False
+
+    def closed(*message):
+        raise RuntimeError("Windows 的通知已關閉")
+
+    monkeypatch.setattr(notify, "show", closed)
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert not notify.after_run(db, settings, "daily")
+    step = saved_status(settings)["steps"]["notify"]
+    assert step["state"] == "failed" and "已關閉" in step["message"]
