@@ -15,6 +15,7 @@ from autolit.core import (
     LLMError,
     LLMProvider,
     Paper,
+    QuotaExhausted,
     RankerParams,
     RankerVersion,
     Settings,
@@ -84,6 +85,8 @@ class _Run:
     new: list[int] = field(default_factory=list)
     # 這次沒排到全文、只依摘要推薦的論文。沒選上時，之後仍可補讀。
     skimmed: set[int] = field(default_factory=set)
+    # 使用者自己提供 PDF 的論文，優先讀，但仍算在全文名額內。
+    imported: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -269,7 +272,10 @@ def _deep_stage(
     funnel = run.settings.funnel
     # 以前讀過、或已知沒有全文的論文直接沿用結果，不佔這次的名額。
     known = _evaluated(run, "deep", list(ranking.candidates))
-    tried = _tried_before(run)
+    run.imported = _imported(run)
+    _read_recommended(run, llm)
+    # 以前沒有全文、現在有了使用者提供的 PDF，就重新排入。
+    tried = _tried_before(run) - run.imported
     queue, spare = _reading_queue(run, ranking, abstracts, {*known, *tried})
     items, without, unreachable = _collect_fulltext(run, queue, spare)
     # 取全文時會補資料，可能把兩筆合併成一筆。被併掉的編號已不存在，不能再寫入紀錄；
@@ -374,14 +380,49 @@ def _tried_before(run: _Run) -> set[int]:
 
 
 def _read_so_far(run: _Run) -> int:
-    """這次執行在中斷前已讀完幾篇，續跑時要從名額扣除。"""
-    return run.db.one(
-        "SELECT count(*) FROM evaluations WHERE stage = 'deep' AND provider = ? AND model = ? "
-        "AND created_at >= (SELECT started_at FROM runs WHERE id = ?) "
-        "AND paper_id NOT IN (SELECT paper_id FROM run_candidates "
-        "WHERE stage = 'deep' AND run_id <> ? AND coalesce(reason, '') <> ?)",
-        (run.llm.name, run.llm.model, run.id, run.id, _UNFINISHED),
-    )[0]
+    """這次執行已讀完幾篇，包含中斷前讀的，要從名額扣除。"""
+    rows = run.db.all(
+        "SELECT paper_id, paper_id IN (SELECT paper_id FROM run_candidates "
+        "WHERE stage = 'deep' AND run_id <> ? AND coalesce(reason, '') <> ?) AS before "
+        "FROM evaluations WHERE stage = 'deep' AND provider = ? AND model = ? "
+        "AND created_at >= (SELECT started_at FROM runs WHERE id = ?)",
+        (run.id, _UNFINISHED, run.llm.name, run.llm.model, run.id),
+    )
+    return sum(not row["before"] or row["paper_id"] in run.imported for row in rows)
+
+
+def _imported(run: _Run) -> set[int]:
+    from autolit import sources
+
+    return sources.imported(run.db, run.settings)
+
+
+def _read_recommended(run: _Run, llm: LLMProvider) -> None:
+    """已推薦過、當時只看摘要的論文，有了使用者提供的 PDF 就補讀，結果顯示在原本的推薦上。"""
+    rows = run.db.all(
+        "SELECT paper_id, max(id) AS latest FROM recommendations WHERE paper_id NOT IN "
+        "(SELECT paper_id FROM evaluations WHERE stage = 'deep') GROUP BY paper_id "
+        "ORDER BY latest DESC"
+    )
+    waiting = [row["paper_id"] for row in rows if row["paper_id"] in run.imported]
+    if not waiting:
+        return
+    items, _, _ = _collect_fulltext(run, waiting[: max(0, _room(run))], [])
+    try:
+        done = evaluate_deep(run.db, run.settings, llm, items)
+    except QuotaExhausted:
+        raise
+    except LLMError as exc:
+        # 補讀失敗不影響當天的推薦，下次再試。
+        run.stats["imported_error"] = str(exc)[:200]
+        return
+    run.stats["imported_read"] = len(done)
+
+
+def _room(run: _Run) -> int:
+    """這次還能新讀幾篇全文。"""
+    count = run.settings.funnel.abstract_keep - _read_so_far(run)
+    return min(count, _affordable(run)) if run.daily else count
 
 
 def _affordable(run: _Run) -> int:
@@ -409,12 +450,17 @@ def _reading_queue(
     """這次要新讀的論文，以及連不上來源時的替補。多數依排名，並保留名額給離主題較遠者。"""
     funnel, candidates = run.settings.funnel, ranking.candidates
     order = [pid for pid in ranking.merged(run.id) if pid not in skip]
-    count = funnel.abstract_keep - _read_so_far(run)
+    count = _room(run)
     if run.daily:
-        count = min(count, _affordable(run))
         run.stats["deep_limit"] = max(0, count)
     if count <= 0 or not order:
         return [], []
+    mine = [pid for pid in order if pid in run.imported][:count]
+    if mine:
+        order = [pid for pid in order if pid not in mine]
+        count -= len(mine)
+        if not count or not order:
+            return mine, order[:_SPARE]
     if run.daily:
         # 先讀今天才評估的新論文，再補讀之前沒排到的，並留一個名額給較早發表的。
         # 摘要就未達門檻的新論文不必讀全文。
@@ -430,7 +476,7 @@ def _reading_queue(
         first = max(1, count - 1)
         queue = new[:first] + older[: count - len(new[:first])]
         queue += [pid for pid in new[first:] + older if pid not in queue]
-        return queue[:count], queue[count : count + _SPARE]
+        return mine + queue[:count], queue[count : count + _SPARE]
     explore = min(funnel.abstract_explore, count - 1)
     main = shortlist(candidates, order, funnel, count - explore, scale=2)
     middle = np.median([c.topic_similarity for c in candidates.values()])
@@ -438,7 +484,7 @@ def _reading_queue(
     far = [pid for pid in rest if candidates[pid].topic_similarity <= middle][:explore]
     # 離主題較遠者不足時，依排名補滿。
     queue = main + far + [pid for pid in rest if pid not in far]
-    return queue[:count], queue[count : count + _SPARE]
+    return mine + queue[:count], queue[count : count + _SPARE]
 
 
 def _collect_fulltext(

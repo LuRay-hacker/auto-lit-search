@@ -9,7 +9,7 @@ import pytest
 
 from autolit import sources
 from autolit.core import Paper, PubStatus, get_paper, upsert_paper
-from autolit.sources import fulltext, jmlr, openalex
+from autolit.sources import fulltext, jmlr, manual, openalex
 from autolit.sources.base import TopicFilter
 from autolit.sources.http import Http, SourceError
 
@@ -315,3 +315,53 @@ def test_eccv_from_crossref(db, settings, web):
     [row] = db.all("SELECT * FROM papers")
     assert (row["title"], row["venue"]) == ("MG2-RAG: Graphs", "ECCV 2026")
     assert row["published_at"] == "2026-09-08"
+
+
+def put_pdf(settings, name: str, text: str) -> None:
+    folder = settings.data_dir / "pdf"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_bytes(pdf(text) if text else b"broken")
+
+
+def test_manual_pdf_is_matched_and_used_first(db, settings, web):
+    _, calls = web
+    title = "Structured Retrieval for Temporal Questions"
+    mine = add(db, title=title, authors=["Bo Chen", "Ann Lee"], arxiv_id="2601.00001")
+    add(db, title="Temporal Questions Revisited Again", authors=["Ann Lee"])
+    put_pdf(settings, "3805712.pdf", f"{title} Ann Lee, Bo Chen Abstract {LONG}")
+    assert title in sources.get_fulltext(db, settings, mine)
+    assert sources.imported(db, settings) == {mine}
+    assert not calls
+    assert (settings.data_dir / "pdf" / "3805712.pdf").exists()
+
+
+def test_manual_pdf_is_not_matched_when_unsure(db, settings, web):
+    title = "Structured Retrieval for Temporal Questions"
+    add(db, title=title, authors=["Bo Chen"])
+    add(db, title="Graph Memory for Long Running Agents", authors=["Bo Chen"])
+    short = add(db, title="RAG Survey", authors=["Bo Chen"], doi="10.1/77")
+    cases = {
+        "other-author.pdf": f"{title} Cy Wu {LONG}",
+        "cited-later.pdf": f"Another Paper Bo Chen {LONG * 5} {title}",
+        "two.pdf": f"{title} Graph Memory for Long Running Agents Bo Chen {LONG}",
+        "short.pdf": f"RAG Survey Bo Chen {LONG}",
+        "longer-doi.pdf": f"RAG Survey Bo Chen doi.org/10.1/771 {LONG}",
+        "broken.pdf": "",
+        "paper-999.pdf": LONG,
+    }
+    for name, text in cases.items():
+        put_pdf(settings, name, text)
+    found = {pdf.name: pdf for pdf in manual.scan(db, settings)}
+    assert set(found) == set(cases)
+    assert all(pdf.paper_id is None and pdf.problem for pdf in found.values())
+    put_pdf(settings, "doi.pdf", f"RAG Survey Bo Chen doi.org/10.1/77 {LONG}")
+    put_pdf(settings, f"paper-{short}.pdf", LONG)
+    found = {pdf.name: pdf.paper_id for pdf in manual.scan(db, settings)}
+    assert found["doi.pdf"] == found[f"paper-{short}.pdf"] == short
+
+
+def test_manual_pdf_prefers_the_longer_title(db, settings, web):
+    add(db, title="Structured Retrieval for Questions", authors=["Bo Chen"])
+    longer = add(db, title="Structured Retrieval for Questions Extended", authors=["Bo Chen"])
+    put_pdf(settings, "a.pdf", f"Structured Retrieval for Questions Extended Bo Chen {LONG}")
+    assert sources.imported(db, settings) == {longer}

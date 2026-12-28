@@ -15,7 +15,17 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.text import author_key, title_key
-from autolit.sources import acl, arxiv, eccv, fulltext, jmlr, openalex, paperlists, proceedings
+from autolit.sources import (
+    acl,
+    arxiv,
+    eccv,
+    fulltext,
+    jmlr,
+    manual,
+    openalex,
+    paperlists,
+    proceedings,
+)
 from autolit.sources.base import Batch, Context, Source
 from autolit.sources.http import Http, SourceError, prune_cache
 
@@ -164,12 +174,14 @@ def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) 
 def get_fulltext(db: Database, settings: Settings, paper_id: int) -> str | None:
     """回傳合法免費全文的純文字。沒有免費版時回傳 None；暫時失敗則丟出例外。
 
-    依序試：已知的網址、OpenAlex 的公開版本、會議官方論文集、arXiv 同名論文。
+    使用者自己放進 data/pdf/ 的優先。其次依序試：已知的網址、OpenAlex 的公開版本、會議官方論文集、arXiv 同名論文。
     先問 OpenAlex，因為它會順便補資料，並合併重複的論文。
     """
     paper = get_paper(db, paper_id)
     if paper is None:
         raise ValueError(f"沒有編號 {paper_id} 的論文")
+    if text := manual.text_for(db, settings, paper_id):
+        return text
     tried: set[str] = set()
     problem: SourceError | None = None
     with Http(settings.data_dir / "cache" / "http") as http:
@@ -188,6 +200,16 @@ def get_fulltext(db: Database, settings: Settings, paper_id: int) -> str | None:
     if problem:
         raise problem
     return None
+
+
+def imported(db: Database, settings: Settings) -> set[int]:
+    """使用者已放進 PDF、並配對成功的論文。"""
+    return {pdf.paper_id for pdf in manual.scan(db, settings) if pdf.paper_id is not None}
+
+
+def needs_manual_pdf(paper: Paper) -> bool:
+    """目前沒有可自動下載的網址，要靠使用者提供 PDF。"""
+    return not fulltext.candidates(paper)
 
 
 def _known(db: Database, settings: Settings, http: Http, paper: Paper) -> list[str]:
@@ -225,4 +247,12 @@ def _same_title(db: Database, settings: Settings, http: Http, paper: Paper) -> l
     return []
 
 
-__all__ = ["SOURCES", "SourceError", "enrich", "fetch", "get_fulltext"]
+__all__ = [
+    "SOURCES",
+    "SourceError",
+    "enrich",
+    "fetch",
+    "get_fulltext",
+    "imported",
+    "needs_manual_pdf",
+]

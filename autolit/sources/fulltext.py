@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,6 +14,8 @@ from autolit.core import Paper, Settings
 from autolit.sources.http import Denied, Http, NotFound, SourceError
 
 _MAX_PAGES = 150
+# PDFium 不能同時在多個執行緒使用，網頁與流程都可能讀 PDF。
+_PDFIUM = threading.Lock()
 # 不嘗試下載的網站：OpenReview 需要人工驗證；ACM 開放免費閱讀，但政策禁止用程式下載。
 _BLOCKED_HOSTS = {"openreview.net", "dl.acm.org"}
 
@@ -34,7 +37,7 @@ def read(http: Http, settings: Settings, urls: list[str]) -> str | None:
     """依序嘗試。都沒有免費版時回傳 None；有來源只是暫時失敗時丟出例外。"""
     problem: SourceError | None = None
     for url in urls:
-        cache = _text_path(settings, url)
+        cache = text_path(settings, url)
         if cache.exists():
             return cache.read_text(encoding="utf-8")
         try:
@@ -45,10 +48,7 @@ def read(http: Http, settings: Settings, urls: list[str]) -> str | None:
             problem = exc
             continue
         if text:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            temp = cache.with_suffix(".tmp")
-            temp.write_text(text, encoding="utf-8")
-            temp.replace(cache)
+            save_text(cache, text)
             return text
     if problem:
         raise problem
@@ -57,6 +57,11 @@ def read(http: Http, settings: Settings, urls: list[str]) -> str | None:
 
 def extract(body: bytes) -> str | None:
     """PDF 轉純文字。掃描檔沒有文字層，回傳 None。"""
+    with _PDFIUM:
+        return clean(_raw_text(body))
+
+
+def _raw_text(body: bytes) -> str:
     try:
         document = pypdfium2.PdfDocument(body)
     except pypdfium2.PdfiumError as exc:
@@ -71,7 +76,7 @@ def extract(body: bytes) -> str | None:
             page.close()
     finally:
         document.close()
-    return clean("\n\n".join(pages))
+    return "\n\n".join(pages)
 
 
 def clean(text: str) -> str | None:
@@ -89,6 +94,13 @@ def _check_pdf(body: bytes) -> None:
         raise NotFound("這個網址沒有提供 PDF")
 
 
-def _text_path(settings: Settings, url: str) -> Path:
-    digest = hashlib.sha256(url.encode()).hexdigest()[:32]
+def save_text(cache: Path, text: str) -> None:
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    temp = cache.with_suffix(".tmp")
+    temp.write_text(text, encoding="utf-8")
+    temp.replace(cache)
+
+
+def text_path(settings: Settings, key: str) -> Path:
+    digest = hashlib.sha256(key.encode()).hexdigest()[:32]
     return settings.data_dir / "fulltext" / f"{digest}.txt"

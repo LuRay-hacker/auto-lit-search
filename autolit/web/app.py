@@ -15,8 +15,10 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from autolit import sources
 from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
 from autolit.core.day import day_of
+from autolit.sources import manual
 from autolit.web import feedback, iteration, zotero
 from autolit.web.ris import to_ris
 
@@ -65,7 +67,38 @@ def _reading(db: Database, run: Any, rec: Any) -> dict[str, Any] | None:
     )
     if row is None:
         return None
-    notes = json.loads(row["result"])
+    return _notes(db, json.loads(row["result"]))
+
+
+def _late_reading(db: Database, rec: Any) -> dict[str, Any] | None:
+    """推薦時只看摘要、之後才補讀全文的分析。"""
+    row = db.one(
+        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'deep' "
+        "AND created_at >= ? ORDER BY id DESC LIMIT 1",
+        (rec["paper_id"], rec["created_at"]),
+    )
+    return json.loads(row["result"]) if row else None
+
+
+def _pdf_state(paper: Paper, imported: set[int]) -> str | None:
+    """還沒讀全文的論文：已收到使用者的 PDF，或需要使用者提供。"""
+    if paper.id in imported:
+        return "received"
+    return "needed" if sources.needs_manual_pdf(paper) else None
+
+
+def _missing(db: Database, imported: set[int]) -> list[Paper]:
+    """推薦過、沒讀過全文、也沒有可自動下載版本的論文，新的在前。"""
+    rows = db.all(
+        "SELECT paper_id, max(id) AS latest FROM recommendations WHERE paper_id NOT IN "
+        "(SELECT paper_id FROM evaluations WHERE stage = 'deep') GROUP BY paper_id "
+        "ORDER BY latest DESC"
+    )
+    papers = [get_paper(db, row["paper_id"]) for row in rows]
+    return [p for p in papers if p and _pdf_state(p, imported) == "needed"]
+
+
+def _notes(db: Database, notes: dict[str, Any]) -> dict[str, Any]:
     closest = [
         {"paper": paper, "difference": item["difference_zh"]}
         for item in notes.get("closest", [])
@@ -118,13 +151,15 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
     return runs
 
 
-def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
+def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[str, Any]]:
     cards = []
     for row in db.all(
         "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],)
     ):
         paper = get_paper(db, row["paper_id"])
-        lines = row["reason_zh"].split("\n")
+        reading = _reading(db, run, row)
+        late = None if reading else _late_reading(db, row)
+        lines = (late or row)["reason_zh"].split("\n")
         cards.append(
             {
                 "paper": paper,
@@ -132,10 +167,14 @@ def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
                 "rec": row,
                 # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。
                 "reason": lines if len(lines) == 3 else None,
-                "evidence": _evidence(row["evidence"], paper),
+                "evidence": _evidence(
+                    json.dumps(late["evidence"]) if late else row["evidence"], paper
+                ),
+                "late": late is not None,
+                "pdf": _pdf_state(paper, imported) if not reading and not late else None,
                 "state": feedback.state(db, paper.id),
                 "expert": feedback.state(db, paper.id, "expert"),
-                "reading": _reading(db, run, row),
+                "reading": _notes(db, late) if late else reading,
             }
         )
     return cards
@@ -149,9 +188,11 @@ def _expert_summary(cards: list[dict[str, Any]]) -> str:
     return f"{text}，{waiting} 篇尚未判斷" if waiting else text
 
 
-def _section(db: Database, day: date, runs: list[dict[str, Any]]) -> dict[str, Any]:
+def _section(
+    db: Database, day: date, runs: list[dict[str, Any]], imported: set[int]
+) -> dict[str, Any]:
     """同一天的推薦。一天可能執行不只一次。"""
-    cards = [card for run in runs for card in _cards(db, run)]
+    cards = [card for run in runs for card in _cards(db, run, imported)]
     return {
         "date": day,
         "ran": bool(runs),
@@ -233,7 +274,10 @@ def create_app(settings: Settings) -> FastAPI:
         else:
             shown = [run] if run else []
             days = [r["date"] for r in shown]
-        sections = [_section(db, day, [r for r in shown if r["date"] == day]) for day in days]
+        imported = sources.imported(db, settings)
+        sections = [
+            _section(db, day, [r for r in shown if r["date"] == day], imported) for day in days
+        ]
         cards = [card for section in sections for card in section["cards"]]
         latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         return page(
@@ -336,6 +380,39 @@ def create_app(settings: Settings) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
         return {"active": version_id}
+
+    @app.get("/pdfs", response_class=HTMLResponse)
+    def pdfs(request: Request, db: Db):
+        folder = manual.folder(settings)
+        folder.mkdir(parents=True, exist_ok=True)
+        files = manual.scan(db, settings)
+        matched = {pdf.paper_id for pdf in files if pdf.paper_id is not None}
+        read = {
+            row["paper_id"]
+            for row in db.all("SELECT DISTINCT paper_id FROM evaluations WHERE stage = 'deep'")
+        }
+        recommended = {r["paper_id"] for r in db.all("SELECT paper_id FROM recommendations")}
+        return page(
+            request,
+            "pdfs.html",
+            nav="pdfs",
+            folder=folder,
+            failed=[pdf for pdf in files if pdf.paper_id is None],
+            matched=[
+                {
+                    "name": f.name,
+                    "paper": get_paper(db, f.paper_id),
+                    "state": "已讀全文"
+                    if f.paper_id in read
+                    else "等待讀全文"
+                    if f.paper_id in recommended
+                    else "還沒推薦過，評估到這篇時會用",
+                }
+                for f in files
+                if f.paper_id is not None
+            ],
+            missing=_missing(db, matched),
+        )
 
     @app.get("/history", response_class=HTMLResponse)
     def history(request: Request, db: Db):

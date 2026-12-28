@@ -9,6 +9,7 @@
     {{ p.expert(c.expert) }}
     <section class="reason">
       <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="basis {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
+      {% if c.late %}<p class="scope">推薦時只看摘要，之後才補讀全文。以下是讀過全文後的分析。</p>{% endif %}
       {% if c.reason %}
       <p>{{ c.reason[0] }}</p>
       <h4>論文做了什麼</h4><p>{{ c.reason[1] }}</p>
@@ -36,6 +37,7 @@
       {{ p.verdict(c.state) }}
       {{ p.fields(c.state) }}
     </details>
+    {% if c.pdf %}<p class="scope">{% if c.pdf == "received" %}已收到這篇的 PDF，接下來的每日流程會優先讀。{% else %}系統還沒有這篇的全文。{% if c.paper.landing_url %}可從<a href="{{ c.paper.landing_url }}" target="_blank" rel="noopener noreferrer">官方頁面</a>下載 PDF，再<a href="/pdfs">匯入</a>。{% else %}有 PDF 的話可以<a href="/pdfs">匯入</a>。{% endif %}{% endif %}</p>{% endif %}
     <div class="actions"><div class="links">{{ p.links(c.paper) }}</div></div>
   </div>
 </article>

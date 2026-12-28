@@ -225,3 +225,31 @@ def test_pages_do_not_ask_the_user_to_mark(client, db):
     # 自己的意見預設收合；校準頁仍可從網址開啟。
     assert pages[4].count('<details class="opinion"><summary>我的意見（選填）') == 10
     assert client.get("/calibration").status_code == 200
+
+
+def test_import_page_and_late_reading(client, db, settings):
+    run_id = seed_demo(db, depth="deep")
+    db.execute("UPDATE papers SET arxiv_id = NULL, pdf_url = NULL WHERE id IN (1, 2)")
+    html = client.get(f"/runs/{run_id}").text
+    assert html.count("系統還沒有這篇的全文") == 2
+    folder = settings.data_dir / "pdf"
+    html = client.get("/pdfs").text
+    assert "缺全文的推薦論文（2）" in html and "https://example.org/1" in html
+    (folder / "bad.pdf").write_bytes(b"x")
+    assert "檔案無法開啟" in client.get("/pdfs").text
+    result = {
+        "reason_zh": "白話說明\n全文作法\n延伸推測",
+        "evidence": [{"quote": "a quote from the body", "source": "fulltext"}],
+        "limitation_zh": "全文指出的限制",
+        "next_step_zh": "下一步",
+        "closest": [],
+    }
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (1, 'deep', 'fake', 'fake', 'v', ?)",
+        (json.dumps(result),),
+    )
+    html = client.get(f"/runs/{run_id}").text
+    assert "之後才補讀全文" in html and "全文作法" in html and "全文指出的限制" in html
+    assert html.count("系統還沒有這篇的全文") == 1
+    assert "缺全文的推薦論文（1）" in client.get("/pdfs").text

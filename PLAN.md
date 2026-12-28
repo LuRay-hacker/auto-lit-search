@@ -102,10 +102,11 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 **全文取得**
 
-依序試：arXiv、ACL Anthology 或來源附的 PDF；OpenAlex 的公開版本；官方論文集（ICML、NeurIPS、ICLR）；arXiv 上標題與第一作者都相同的論文。任一管道暫時失敗時先試其他管道，都沒有才回報失敗。
+使用者放進 `data/pdf/` 的 PDF 優先，其次依序試：arXiv、ACL Anthology 或來源附的 PDF；OpenAlex 的公開版本；官方論文集（ICML、NeurIPS、ICLR）；arXiv 上標題與第一作者都相同的論文。任一管道暫時失敗時先試其他管道，都沒有才回報失敗。
 
 - 2026-12-28 檢查 2,511 篇：約 88% 有可自動取得的全文。ACL 系列、arXiv、AAAI、IJCAI 為 100%，ICML、ICLR、NeurIPS 2025 為 98% 以上。這是依網址與標題比對估計，各網站只抽樣下載。
 - ACM（SIGIR、CIKM、KDD、WWW、WSDM、TOIS）自 2026 年起開放免費閱讀，但[使用政策](https://libraries.acm.org/digital-library/policies)禁止用程式下載，因此不連線，只能由使用者手動開啟。
+- 匯入的 PDF 用開頭的標題加作者（或 DOI）配對，不確定就不配，在「匯入 PDF」頁列出原因。這些論文優先讀，但仍計入全文名額；已推薦過、當時只看摘要的也會補讀，結果顯示在原推薦上。
 - OpenReview 需要人工驗證，不嘗試下載。NeurIPS 2026 官方論文集在檢查時尚未公開，公開後會自動採用。
 - 不用 Unpaywall（需要聯絡信箱）。試過 Semantic Scholar，查 333 個 DOI 大多只得到出版社連結，因此不採用。
 

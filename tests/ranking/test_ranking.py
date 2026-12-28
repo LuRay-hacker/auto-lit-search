@@ -546,6 +546,35 @@ def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
     assert picked and len(set(picked)) == len(picked)
 
 
+def test_imported_pdfs_are_read_first_within_the_daily_limit(
+    db, settings, monkeypatch, no_fulltext
+):
+    ids = [add(db, i) for i in range(40)]
+    no_fulltext.update(ids)
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "min_quality", 0)
+    monkeypatch.setattr(settings.daily, "deep", 2)
+
+    def daily():
+        llm = FakeProvider(read)
+        run_id = ranking.recommend(db, settings, llm, depth="deep", limit=3, daily=True)
+        texts = [p for p in llm.prompts if '"fulltext"' in p]
+        return run_id, [int(re.search(r"module number (\d+)", p).group(1)) for p in texts]
+
+    run_id, texts = daily()
+    assert texts == []
+    seen = [r["paper_id"] for r in recs(db, run_id)]
+    # 上次進到深讀階段、因為沒有全文而沒讀的論文，現在也要能重新排入。
+    tried = db.one("SELECT paper_id FROM run_candidates WHERE stage = 'deep' AND kept = 0 LIMIT 1")
+    mine = {*seen[:2]} | ({tried[0]} if tried else set())
+    no_fulltext.difference_update(mine)
+    monkeypatch.setattr(sources, "imported", lambda db, settings: set(mine))
+    _, texts = daily()
+    assert set(texts) == set(seen[:2])
+    _, texts = daily()
+    assert set(texts) == mine - set(seen[:2])
+
+
 def test_papers_lowered_by_review_do_not_block_later_days(db, settings, monkeypatch, no_fulltext):
     for i in range(60):
         add(db, i)
