@@ -165,3 +165,18 @@ def _closest(
             if queue and len(picked) < _LIMIT:
                 picked.append(queue.pop(0))
     return picked
+
+
+def needs_recheck(db: Database) -> int | None:
+    """追蹤到「已直接解決」的論文、而且重查時還沒比較過它的提案。"""
+    rows = db.all(
+        "SELECT o.id, o.body, p.title FROM proposal_matches m "
+        "JOIN proposals o ON o.id = m.proposal_id JOIN papers p ON p.id = m.paper_id "
+        "WHERE m.relation = 'solves' AND o.status IN ('adopted', 'kept') "
+        "ORDER BY m.created_at, o.id"
+    )
+    for row in rows:
+        compared = (json.loads(row["body"]).get("recheck") or {}).get("compared", [])
+        if title_key(row["title"]) not in {title_key(title) for title in compared}:
+            return row["id"]
+    return None

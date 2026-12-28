@@ -24,6 +24,7 @@ STEPS = (
     "enrich",
     "expert",
     "follow_up",
+    "recheck",
     "proposals",
     "backup",
     "notify",

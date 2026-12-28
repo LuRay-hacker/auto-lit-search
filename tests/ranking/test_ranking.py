@@ -987,20 +987,60 @@ def test_piled_up_papers_use_no_more_than_the_quota_allows(db, settings, monkeyp
     assert backlog["limit"] == 0 and backlog["code"] == "quota"
 
 
-@pytest.mark.parametrize(
-    ("collected", "evaluated", "waiting"),
-    [(40, False, True), (6, True, True), (8, True, False), (61, False, False)],
-)
-def test_papers_wait_until_they_are_evaluated(db, settings, collected, evaluated, waiting):
-    pid = preprint(db, 1, days=collected + 25)
+def collected_ago(db, i, days):
+    pid = preprint(db, i, days=days + 20)
     db.execute(
         "UPDATE papers SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) WHERE id = ?",
-        (f"-{collected} days", pid),
+        (f"-{days} days", pid),
     )
+    return pid
+
+
+@pytest.mark.parametrize(
+    ("collected", "evaluated", "waiting"),
+    [(40, None, True), (61, None, False), (40, 6, True), (40, 8, False)],
+)
+def test_papers_wait_until_they_are_evaluated(db, settings, collected, evaluated, waiting):
+    pid = collected_ago(db, 1, collected)
     if evaluated:
         paper = get_paper(db, pid)
         abstract_eval.evaluate_abstracts(db, settings, FakeProvider(same_score), [paper])
+        db.execute(
+            "UPDATE evaluations SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)",
+            (f"-{evaluated} days",),
+        )
     assert (pid in prefilter.candidate_pool(db, settings)) is waiting
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_long_waiting_papers_can_be_recommended(
+    db, settings, monkeypatch, no_fulltext, interrupted
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    waited = {collected_ago(db, i, days) for i, days in enumerate((10, 10, 40, 40))}
+    seen, unwanted = collected_ago(db, 10, 10), collected_ago(db, 11, 10)
+    old = db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
+    db.execute(
+        "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+        "VALUES (?, ?, 1, 'ranked', 'x')",
+        (old, seen),
+    )
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', 0)",
+        (unwanted,),
+    )
+
+    def broken(prompt):
+        if '"fulltext"' in prompt:
+            raise QuotaExhausted("額度用完")
+        return same_score(prompt)
+
+    if interrupted:
+        with pytest.raises(QuotaExhausted):
+            ranking.recommend(db, settings, FakeProvider(broken), depth="deep", daily=True)
+    llm = FakeProvider(same_score)
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    assert {r["paper_id"] for r in recs(db, run)} == waited
 
 
 def test_nothing_expires_when_quota_is_out_for_days(db, settings, monkeypatch, no_fulltext):

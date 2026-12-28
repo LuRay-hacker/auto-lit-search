@@ -18,6 +18,7 @@ _BACKLOG_EXPLORE = 0.2
 # 晚到的預印本，發布日最多比收錄日早幾天。
 _LATE_DAYS = 30
 # 還沒評估的預印本會一直等到輪到為止，額度不足或電腦幾天沒開也不會漏看。
+# 評估後再保留 since_days 天，當天才能推薦，沒讀到全文的也有機會補讀。
 # 只設寬鬆的上限，避免一直評估失敗的論文永遠佔著名額。
 _WAIT = timedelta(days=60)
 
@@ -57,6 +58,7 @@ def candidate_pool(
                   OR created_at >= :waiting AND NOT EXISTS (
                       SELECT 1 FROM evaluations e
                       WHERE e.paper_id = p.id AND e.stage = 'abstract'
+                        AND e.created_at < :cutoff
                   )
               ))
           )

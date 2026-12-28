@@ -23,6 +23,7 @@ from autolit.core import (
 )
 from autolit.core.llm import FakeProvider
 from autolit.iterate import expert, follow_up, learning, notify, proposals, status, versions, weekly
+from autolit.llm.quota import QuotaWindow
 from autolit.ranking import embedding, prefilter
 from autolit.sources import SourceError, cloud
 
@@ -206,7 +207,7 @@ def directions(ids, bad_quote=False):
 
 
 def check(index, status):
-    found = {"closest": ["0-1", "made-up"], "objection": "c", "queries": ["second round"]}
+    found = {"closest": ["P0-1", "made-up"], "objection": "c", "queries": ["second round"]}
     return {"index": index, "status": status, **found}
 
 
@@ -223,7 +224,7 @@ def verified(prompt, **override):
             {"id": i, "level": "indirect" if n else "direct", "why": "w2"}
             for n, i in enumerate(ids)
         ],
-        "prior": [{"ref": "0-1", "difference": "d"}, {"ref": "made-up", "difference": "d"}],
+        "prior": [{"ref": "P0-1", "difference": "d"}, {"ref": "made-up", "difference": "d"}],
         "counter_evidence": "c",
         "experiment": "e",
         "resources": "r",
@@ -985,8 +986,63 @@ def test_failed_recheck_only_leaves_a_note(db, settings, research):
 
 
 def test_internal_numbers_are_replaced_by_paper_names(db, settings, research):
-    research["verify"] = {"gap": "相近研究 0-1 已觀察到，9-9 與 2026-12-01 不變", "risks": "0-1"}
+    research["verify"] = {
+        "gap": "相近研究 P0-1 已觀察到，需要 0-1 週，P9-9 與 2026-12-01 不變",
+        "risks": "P0-1",
+    }
     iterate.propose_directions(db, settings, research["model"])
     body = json.loads(db.one("SELECT body FROM proposals")[0])
-    assert body["gap"] == "相近研究《Follow-up of Paper number 0》已觀察到，9-9 與 2026-12-01 不變"
+    assert (
+        body["gap"]
+        == "相近研究《Follow-up of Paper number 0》已觀察到，需要 0-1 週，P9-9 與 2026-12-01 不變"
+    )
     assert body["risks"] == "《Follow-up of Paper number 0》"
+
+
+def test_solved_direction_is_rechecked_once_a_week(settings, flow, monkeypatch):
+    flow["fail"] = False
+    monkeypatch.setattr(follow_up, "track", lambda *a: {"compared": 0})
+    calls = []
+
+    def recheck(db, settings, model, proposal_id):
+        calls.append(proposal_id)
+        title = db.one(
+            "SELECT p.title FROM proposal_matches m JOIN papers p ON p.id = m.paper_id "
+            "ORDER BY m.rowid DESC LIMIT 1"
+        )[0]
+        result = {"result": "unsound", "compared": [title]}
+        db.execute(
+            "UPDATE proposals SET body = json_set(body, '$.recheck', json(?))",
+            (json.dumps(result),),
+        )
+        return result
+
+    def solved_by(db, paper):
+        db.execute(
+            "INSERT INTO proposal_matches (proposal_id, paper_id, relation, why_zh, quote, "
+            "similarity, model) VALUES (1, ?, 'solves', 'w', 'q', 0.7, 'm')",
+            (paper,),
+        )
+
+    monkeypatch.setattr(proposals, "recheck", recheck)
+    model = FakeProvider({})
+    model.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=0.2)]
+    monkeypatch.setattr(llm, "get_llm", lambda *a: model)
+    with open_db(settings) as db:
+        ids = add_papers(db, 6)
+        add_proposal(db, ids)
+        solved_by(db, ids[4])
+    iterate.run_weekly(settings, "daily")
+    assert not calls  # 額度不足
+    model.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=0.9)]
+    iterate.run_weekly(settings, "daily")
+    iterate.run_weekly(settings, "daily")
+    assert calls == [1]
+    with open_db(settings) as db:
+        solved_by(db, ids[5])
+    iterate.run_weekly(settings, "daily")
+    assert calls == [1]  # 一週內不再重查
+    with open_db(settings) as db:
+        db.execute("UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days')")
+    iterate.run_weekly(settings, "daily")
+    assert calls == [1, 1]

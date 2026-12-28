@@ -232,6 +232,20 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
     return ids
 
 
+def replace(db: Database, proposal_id: int, title: str, body: dict[str, Any]) -> None:
+    """改寫提案並保留舊版。不改使用者的決定與備註。"""
+    with db.tx():
+        db.execute(
+            "INSERT INTO proposal_revisions (proposal_id, title, body) "
+            "SELECT id, title, body FROM proposals WHERE id = ?",
+            (proposal_id,),
+        )
+        db.execute(
+            "UPDATE proposals SET title = ?, body = ? WHERE id = ?",
+            (title, json.dumps(body, ensure_ascii=False), proposal_id),
+        )
+
+
 def recheck(
     db: Database,
     settings: Settings,
@@ -299,15 +313,11 @@ def recheck(
         return result
     title = body.pop("title")
     body = {"basis": old["basis"], **body, "search": search.summary(), "recheck": result}
-    with db.tx():
-        db.execute(
-            "INSERT INTO proposal_revisions (proposal_id, title, body) VALUES (?, ?, ?)",
-            (proposal_id, row["title"], row["body"]),
-        )
-        db.execute(
-            "UPDATE proposals SET title = ?, body = ? WHERE id = ?",
-            (title, json.dumps(body, ensure_ascii=False), proposal_id),
-        )
+    # 改寫時挑出的相近研究也比較過，一起列出。
+    result["compared"] = list(
+        dict.fromkeys(result["compared"] + [p["title"] for p in body["prior"]])
+    )
+    replace(db, proposal_id, title, body)
     return result
 
 
@@ -479,7 +489,7 @@ class _Search:
             ]
         )
         for (key, paper), score in zip(fresh.items(), scores, strict=True):
-            ref = f"{self._index}-{len(self._refs) + 1}"
+            ref = f"P{self._index}-{len(self._refs) + 1}"
             self._refs[key] = ref
             self.found[ref] = paper
             self.scores[ref] = float(score)
@@ -661,7 +671,7 @@ def _name_papers(reply: dict[str, Any], found: dict[str, Paper]) -> dict[str, An
         if isinstance(value, list):
             return [fix(v, key) for v in value]
         if isinstance(value, str) and key != "ref":
-            return re.sub(r" ?(?<![\w.-])(\d+-\d+)(?![\w.-]) ?", name, value)
+            return re.sub(r" ?(?<![\w.-])(P\d+-\d+)(?![\w.-]) ?", name, value)
         return value
 
     return fix(reply)

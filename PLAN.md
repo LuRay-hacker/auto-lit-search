@@ -153,7 +153,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 | 項目 | 每日上限 | 說明 |
 |---|---|---|
-| 新評估摘要 | 30 篇 | 最近 4 天發布的由新到舊，更早的依初篩分數。處理不完的留到隔天；積壓時最多挪用存量的 30 篇名額，總數仍是 70 篇。還沒評估的會一直等到輪到為止（上限 60 天） |
+| 新評估摘要 | 30 篇 | 最近 4 天發布的由新到舊，更早的依初篩分數。處理不完的留到隔天；積壓時最多挪用存量的 30 篇名額，總數仍是 70 篇。還沒評估的會一直等到輪到為止（上限 60 天），評估後再保留 7 天 |
 | 頂會存量評估摘要 | 40 篇 | 獨立名額，只在新論文積壓超過 30 篇時減少，最少 10 篇。新的年份先評估。中斷後續跑會依當下額度重算，已評估的保留。剩餘額度不足時自動縮減，先保留新論文與全文要用的，再至少留 20% 給使用者 |
 | 「稍後讀」補分析 | 5 篇 | 使用者在論文庫標成稍後讀、還沒評估過的論文，用頂會存量的名額評估摘要。只補中文分析，不進推薦；額度不足時略過 |
 | 新讀全文 | 5 篇 | 先給新論文。依剩餘額度自動減少，至少留 20% 給使用者 |
@@ -306,7 +306,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 ```
 
 - `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，或該年沒有舉辦，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。沒輪到的日子，尚未公開的名單沿用上次的 `not_published`。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
-- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
+- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`recheck`（有論文可能已解決研究方向時，自動重查）、`proposals`（研究提案）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
 - `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`ollama`（本機向量服務沒有啟動或缺少模型）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
 - `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`；新論文積壓時以平常的名額估計）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
@@ -323,11 +323,11 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 - `status`：`partial`（已有部分解法）或 `not_found`（本次檢索範圍內未找到直接解法）。
 - `prior`：`[{title, url, difference, fulltext}]`，`url` 可能是 `null`。
 - `search`：`{date, queries, found, scope}`。
-- `recheck`：重新查核過才有，`{date, result, note, compared}`。`result` 是 `revised`（已改寫，舊版在 `proposal_revisions`）或 `unsound`（重查後認為不成立，內容不動，`note` 是原因，介面要醒目提示）；`compared` 是指定比較的論文標題。
+- `recheck`：重新查核過才有，`{date, result, note, compared}`。`result` 是 `revised`（已改寫，舊版在 `proposal_revisions`）或 `unsound`（重查後認為不成立，內容不動，`note` 是原因，介面要醒目提示）；`compared` 是比較過的論文標題。`note` 在 `revised` 時可以是改寫的說明。
 
 **研究方向追蹤**：每日流程的 `follow_up` 步驟，把使用者採用或保留的提案與資料庫比對。先用向量取整個資料庫中最接近的 1%，扣除依據論文、提案時已比較過和判定過的，一次最多 16 組，由複查模型在一次呼叫內判定，引句要能在摘要中找到。沒有新的相近論文就不呼叫模型。2026-12-28 實測 16 組用掉 Gemini 每週額度約 1%，已知相近的 arXiv 2611.05720 判為部分重疊，其他 15 組是只是相關。
 
-`uv run autolit recheck <編號>` 用現行查核流程重查一個提案，會一併比較追蹤到的重疊論文，不改變使用者的決定。
+`uv run autolit recheck <編號>` 用現行查核流程重查一個提案，會一併比較追蹤到的重疊論文，不改變使用者的決定。追蹤到 `solves` 時，每日流程會自動重查那個提案：每週最多一次，同一篇不重複觸發，ChatGPT 額度低於 30% 時不做。
 
 ### 各模組驗收
 

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from autolit.core import Database, QuotaExhausted, Settings, backup, open_db
+from autolit.core import Database, LLMError, QuotaExhausted, Settings, backup, open_db
 from autolit.core.day import day_of, day_start
 from autolit.iterate import expert, follow_up, learning, proposals, status, versions
 
@@ -25,6 +25,8 @@ _FULL_FETCH = timedelta(days=6, hours=12)
 _RETRY = timedelta(hours=1)
 # 額度以外的失敗，一天最多自動執行幾次。額度用完時不會呼叫模型，不必限制。
 _MAX_FAILURES = 3
+# 剩餘額度低於這個比例時，不自動重查研究方向。
+_RECHECK_QUOTA = 0.3
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -88,6 +90,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     "follow_up",
                     lambda: follow_up.track(db, settings, llm.get_llm(settings, role)),
                 )
+            if (target := follow_up.needs_recheck(db)) and _recheck_allowed(db, settings):
+                step("recheck", lambda: _recheck(db, settings, target))
             if _proposal_due(db):
                 step(
                     "proposals",
@@ -218,6 +222,27 @@ def _enrich(db: Database, settings: Settings, run_id: int) -> dict[str, Any]:
         "updated": sources.enrich(db, settings, _papers(db, run_id)),
         "withdrawn_error": error,
     }
+
+
+def _recheck_allowed(db: Database, settings: Settings) -> bool:
+    """自動重查每週最多一次，而且要有足夠的額度。查不到額度時不做。"""
+    from autolit import llm
+
+    if _recent_step(db, "recheck", timedelta(days=7), "result.proposal"):
+        return False
+    try:
+        model = llm.get_llm(settings, "primary")
+        windows = model.quota() if hasattr(model, "quota") else []
+    except LLMError:
+        return False
+    return all(window.remaining >= _RECHECK_QUOTA for window in windows)
+
+
+def _recheck(db: Database, settings: Settings, proposal_id: int) -> dict[str, Any]:
+    from autolit import llm
+
+    result = proposals.recheck(db, settings, llm.get_llm(settings, "primary"), proposal_id)
+    return {"proposal": proposal_id, "result": result["result"]}
 
 
 def _recent_step(db: Database, name: str, within: timedelta, field: str) -> bool:
