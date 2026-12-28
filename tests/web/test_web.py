@@ -25,7 +25,7 @@ def test_shows_ten_with_reason_and_status(client, db):
     seed_demo(db)
     html = client.get("/").text
     assert html.count('<article class="paper"') == 10
-    assert html.count("這是示範文字") == 10
+    assert html.count("這是示範文字") == 20  # 標題列一句，展開後完整理由
     for text in ("已正式發表", "作者自稱已錄取", "僅預印本", "依摘要推薦", "依據不足", "刻意探索"):
         assert text in html
 
@@ -159,8 +159,12 @@ def test_expert_and_user_labels_are_kept_apart(client, db):
 
     # 一般頁面以文字說明專家的判斷，按鈕不預先選取。
     home = client.get("/").text
-    assert 'AI 專家：<span class="yes">值得讀' in home and "專家理由" in home
-    assert "專家理由" in page and home.count("AI 專家尚未判斷") == 9
+    assert (
+        'AI 專家：<span class="yes">值得讀' in home
+        and "（評語只看摘要）" not in home
+        and "專家理由" in home
+    )
+    assert "專家理由" in page and home.count(">AI 專家尚未判斷</span>") == 9
     assert client.get("/calibration?rater=robot").status_code == 422
 
     # 使用者的結論和專家相同，也要留下自己的紀錄。

@@ -29,11 +29,15 @@
 </div>
 {% endmacro %}
 
-{% macro expert(state) %}
+{% macro reading(state) %}
+<div class="quick" role="group" aria-label="加入清單（選填）">{{ choice("reading_state", "later", "稍後讀", state) }}{{ choice("reading_state", "read", "已讀", state) }}</div>
+{% endmacro %}
+
+{% macro expert(state, abstract_only=false) %}
 {% if state.worth_reading is none %}
 <p class="expert">AI 專家尚未判斷</p>
 {% else %}
-<p class="expert"><strong>AI 專家：<span class="{{ "yes" if state.worth_reading else "no" }}">{{ "值得讀" if state.worth_reading else "不值得讀" }}</span></strong>{% for text in [state.reason, state.note] if text %}<br>{{ text }}{% endfor %}</p>
+<p class="expert"><strong>AI 專家：<span class="{{ "yes" if state.worth_reading else "no" }}">{{ "值得讀" if state.worth_reading else "不值得讀" }}</span></strong>{% for text in [state.reason, state.note] if text %}<br>{{ text }}{% endfor %}{% if abstract_only %}<br><small>這段評語寫成時只看摘要，沒有讀全文。</small>{% endif %}</p>
 {% endif %}
 {% endmacro %}
 
@@ -59,9 +63,6 @@
     {% for reason in ["離題", "不夠新", "延伸空間小", "證據薄弱", "已經知道"] %}{{ choice("reason", reason, reason, state) }}{% endfor %}
   </div>
   {% endif %}
-  <div class="row" role="group" aria-label="閱讀狀態"><span>閱讀狀態</span>
-    {{ choice("reading_state", "later", "稍後讀", state) }}{{ choice("reading_state", "read", "已讀", state) }}
-  </div>
   <label class="note">備註（離開欄位時自動儲存）
     <textarea data-text="note" rows="2" maxlength="5000">{{ state.note or "" }}</textarea>
   </label>

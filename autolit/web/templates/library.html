@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "_paper.html" as p %}
+{% block title %}論文庫{% endblock %}
+{% block main %}
+<div class="heading"><div><h1>論文庫</h1><p>系統收錄的 {{ options.total }} 篇論文，包括沒有推薦的和原因。</p></div></div>
+<nav class="tabs" aria-label="清單">
+  {% for value, label in [("", "全部"), ("later", "稍後讀（%d）" % options.later), ("read", "已讀（%d）" % options.read)] %}<a href="/library{% if value %}?list={{ value }}{% endif %}"{% if f.list == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+<form class="filters" action="/library" role="search">
+  {% if f.list %}<input type="hidden" name="list" value="{{ f.list }}">{% endif %}
+  <label class="wide">搜尋標題、摘要、arXiv 編號或 DOI（請用英文）<input type="search" name="q" value="{{ f.q }}"></label>
+  <label>會議或期刊<select name="venue"><option value="">不限</option>{% for v in options.venues %}<option{% if v == f.venue %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+  <label>發表狀態<select name="status"><option value="">不限</option>{% for value, label in options.statuses %}<option value="{{ value }}"{% if value == f.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label>是否推薦過<select name="recommended"><option value="">不限</option><option value="yes"{% if f.recommended == "yes" %} selected{% endif %}>推薦過</option><option value="no"{% if f.recommended == "no" %} selected{% endif %}>沒推薦過</option></select></label>
+  <label>發表日期從<input type="date" name="since" value="{{ f.since }}"></label>
+  <label>到<input type="date" name="until" value="{{ f.until }}"></label>
+  <button class="primary">搜尋</button>{% if filtered %}<a href="/library{% if f.list %}?list={{ f.list }}{% endif %}">清除條件</a>{% endif %}
+</form>
+{% if result["items"] %}
+<p class="scope">找到 {{ result.total }} 篇{% if result.pages > 1 %}，第 {{ result.page }} / {{ result.pages }} 頁{% endif %}</p>
+<div class="cards">
+{% for i in result["items"] %}
+<article class="paper" data-paper="{{ i.paper.id }}" data-endpoint="/api/papers/{{ i.paper.id }}/feedback" data-context="weekly">
+  <div class="number" aria-hidden="true">{{ (result.page - 1) * 50 + loop.index }}</div>
+  <div class="body">
+    {{ p.reading(i.state) }}
+    <details class="fold"><summary>
+      <p class="tags"><span>{{ i.paper.pub_status.label }}{% if i.paper.venue %} · {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %} · {{ i.paper.published_at or i.paper.year }}{% endif %}</span></p>
+      <h3 class="title" lang="en">{{ i.paper.title }}</h3>
+      <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% else %}<span class="tag">沒有推薦</span>　{{ i.why_not }}{% endif %}</p>
+    </summary>
+    {{ p.meta(i.paper) }}
+    {{ p.expert(i.expert) }}
+    {% if i.picks %}<p>推薦紀錄：{% for r in i.picks %}<a href="/runs/{{ r.run_id }}">{{ r.created_at | local_time }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
+    <p class="abstract" lang="en">{{ i.paper.abstract or "（沒有摘要）" }}</p>
+    <div class="links">{{ p.links(i.paper) }}</div>
+    </details>
+  </div>
+</article>
+{% endfor %}
+</div>
+{% if result.pages > 1 %}<div class="pager">{% if result.page > 1 %}<a href="{{ link(page=result.page - 1) }}">上一頁</a>{% else %}<span></span>{% endif %}{% if result.page < result.pages %}<a href="{{ link(page=result.page + 1) }}">下一頁</a>{% endif %}</div>{% endif %}
+{% else %}
+<p class="none">{% if f.list and not filtered %}這份清單還沒有論文。在推薦或論文庫的論文旁點「{{ "稍後讀" if f.list == "later" else "已讀" }}」就會出現在這裡，不點也沒關係。{% else %}沒有符合條件的論文。{% endif %}</p>
+{% endif %}
+{% endblock %}

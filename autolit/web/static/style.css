@@ -22,7 +22,7 @@ h1 { font-size: 1.6rem; line-height: 1.35; }
 
 .top {
   display: flex; flex-wrap: wrap; gap: 4px 28px; align-items: center;
-  padding: 10px max(20px, calc((100% - 860px) / 2)); background: var(--card);
+  padding: 10px max(20px, calc((100% - 960px) / 2)); background: var(--card);
   border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; color: var(--ink); text-decoration: none; }
@@ -31,8 +31,8 @@ h1 { font-size: 1.6rem; line-height: 1.35; }
 .top nav a:hover { background: var(--tint); }
 .top nav a[aria-current] { color: var(--accent); background: var(--tint); font-weight: 600; }
 
-main { max-width: 900px; margin: 0 auto; padding: 32px 20px 96px; }
-.heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 24px; }
+main { max-width: 1000px; margin: 0 auto; padding: 20px 20px 96px; }
+.heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 16px; }
 .heading p, .authors, small { color: var(--muted); }
 .progress { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .progress strong { color: var(--ink); font-size: 1.3rem; }
@@ -71,8 +71,8 @@ div.guess { padding: 2px 14px 10px; border: 1px dashed var(--line); border-radiu
 
 summary { padding: 4px 0; cursor: pointer; color: var(--muted); font-size: .92rem; }
 summary:hover { color: var(--ink); }
-details:not(.day) h4 { margin: 10px 0 0; font-size: .9rem; color: var(--accent); }
-details:not(.day) > p { padding: 4px 0 10px; font-size: .95rem; }
+details:not(.day, .fold) h4 { margin: 10px 0 0; font-size: .9rem; color: var(--accent); }
+details:not(.day, .fold) > p { padding: 4px 0 10px; font-size: .95rem; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; font-size: .92rem; }
 .row > span { width: 5.5em; color: var(--muted); }
 .note { display: block; margin: 10px 0; color: var(--muted); font-size: .92rem; }
@@ -109,15 +109,12 @@ th { color: var(--muted); font-size: .88rem; }
 .dots [aria-current] { outline: 2px solid var(--ink); outline-offset: 1px; }
 .pager { display: flex; justify-content: space-between; }
 
-.day { margin: 32px 0 12px; }
+.day { margin: 18px 0 12px; }
 h2.day, .day > summary h2 { display: inline; font-size: 1.1rem; }
 h2.day { display: block; }
 .day > summary { padding: 8px 0; color: var(--ink); font-size: 1rem; }
 .day > summary > span { margin-left: 10px; color: var(--muted); font-size: .92rem; font-variant-numeric: tabular-nums; }
 .day-note { margin-bottom: 10px; color: var(--muted); font-size: .94rem; }
-.basis { display: inline-block; margin-left: 10px; padding: 1px 10px; border: 1px solid currentColor; border-radius: 5px; }
-.basis.full { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
-.basis.partial { background: var(--warn-bg); color: var(--warn); }
 .none { padding: 14px 18px; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; }
 
 .empty { padding: 56px 0; max-width: 620px; }
@@ -133,7 +130,51 @@ pre { padding: 14px 16px; background: var(--card); border: 1px solid var(--line)
 #toast.show { visibility: visible; }
 #toast.error { background: var(--no); color: var(--card); }
 
+.group { margin: 16px 0 6px; font-size: 1rem; }
+.cards .paper { margin: 0; padding: 8px 16px 8px 4px; border-radius: 0; border-top-width: 0; }
+.cards .paper:first-child { border-top-width: 1px; border-radius: 10px 10px 0 0; }
+.cards .paper:last-child { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+.cards .body { position: relative; }
+.fold > summary { padding: 0; color: var(--ink); font-size: .93rem; line-height: 1.45; list-style: none; }
+.fold .title::before { content: "▸ "; color: var(--muted); }
+.fold[open] .title::before { content: "▾ "; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover .title { text-decoration: underline; text-underline-offset: 3px; }
+.fold .title { font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.fold .why { display: -webkit-box; overflow: hidden; color: var(--muted); font-size: .88rem; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.rejected .why { -webkit-line-clamp: 1; }
+.fold[open] .why { display: none; }
+.fold[open] > summary { padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.lead .title { font-size: 1.1rem; }
+.tags { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-right: 140px; font-size: .82rem; color: var(--muted); }
+.tag { font-weight: 600; }
+.tag.yes { color: var(--accent); }
+.tag.no { color: var(--no); }
+.tag.partial { color: var(--warn); }
+.quick { position: absolute; top: -3px; right: 0; z-index: 1; display: flex; gap: 6px; }
+.quick button { padding: 0 9px; font-size: .8rem; }
+
+.health { margin-bottom: 14px; padding: 2px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.health > summary { font-size: .95rem; }
+.health h3 { margin-top: 14px; font-size: .95rem; }
+.problem + .problem { margin-top: 12px; }
+.notice details p { overflow-wrap: anywhere; }
+.notice summary { color: inherit; }
+.filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin-bottom: 20px; }
+.filters label { color: var(--muted); font-size: .88rem; }
+.filters select { max-width: 260px; }
+.filters .wide { flex: 1 1 100%; }
+input, select { display: block; width: 100%; padding: 7px 10px; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+.filters .primary { margin: 0; padding: 7px 20px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 18px; }
+.tabs a[aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
+
 @media (max-width: 600px) {
+  .tags { padding-right: 0; }
+  .quick { position: static; margin-bottom: 4px; }
+  .quick button { padding: 4px 14px; font-size: .88rem; }
+  .cards .paper { padding: 12px; }
+  .filters label { flex: 1 1 40%; min-width: 0; }
   .paper { grid-template-columns: minmax(0, 1fr); padding: 18px 16px; }
   .number { text-align: left; }
   .heading { align-items: start; flex-direction: column; gap: 8px; }

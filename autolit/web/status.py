@@ -1,0 +1,173 @@
+"""系統狀態：把每日流程的紀錄整理成看得懂的說明。欄位約定在 PLAN.md「執行狀態」。"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime
+from typing import Any
+
+from autolit.core import Database
+from autolit.core.day import day_of
+from autolit.iterate.weekly import _MAX_FAILURES
+
+STEPS = {
+    "fetch": ("抓取論文", "可能漏掉新論文，下次會從上次成功的日期接著抓。"),
+    "versions": ("排序版本比較", "這次沿用原本的排序版本。"),
+    "recommend": ("產生推薦", "這次沒有產生新的推薦。"),
+    "review": ("第二個模型複查", "這批推薦沒有經過複查，分數只來自第一個模型。"),
+    "enrich": ("更新發表狀態", "推薦論文的發表狀態和引用數可能不是最新。"),
+    "expert": ("AI 專家判斷", "部分推薦還沒有 AI 專家的判斷，下次執行會補。"),
+    "follow_up": ("研究方向追蹤", "研究方向的後續研究這次沒有更新。"),
+    "proposals": ("研究提案", "這次沒有新的研究方向。"),
+    "backup": ("備份", "這次沒有完成備份。"),
+}
+STEP_STATES = {
+    "ok": "完成",
+    "partial": "部分完成",
+    "failed": "失敗",
+    "skipped": "這次不需要",
+    "pending": "還沒做到",
+}
+SOURCE_STATES = {
+    "ok": "成功",
+    "failed": "失敗",
+    "not_published": "名單尚未公開",
+    "not_due": "這次沒輪到（每週一次）",
+}
+# 每種問題的白話說明，以及使用者該做什麼。
+CODES = {
+    "ollama": ("Ollama 沒有開啟，無法比對論文內容。", "請開啟 Ollama，之後的檢查會接著做。"),
+    "quota": (
+        "AI 額度快用完，系統先停下來，保留給你自己使用。",
+        "不用處理，額度恢復後會照常執行。",
+    ),
+    "quota_unknown": (
+        "讀不到剩餘的 AI 額度，為了避免產生費用而停止。",
+        "請確認 ChatGPT 與 Gemini 的命令列工具仍在登入狀態。",
+    ),
+    "network": ("連不上資料來源或服務。", "請確認網路正常。網路沒問題的話不用處理，下次會再試。"),
+    "model": ("AI 模型沒有回應，或回答不符合要求。", "先不用處理。連續幾天都這樣時再檢查。"),
+    "no_candidates": ("沒有可以推薦的論文。", "不用處理。"),
+    "storage": ("讀寫檔案失敗。", "請確認磁碟還有空間，而且資料夾沒有被其他程式占用。"),
+    "not_configured": ("這項功能還沒設定。", "不需要這項功能時不用處理。"),
+    "internal": ("程式發生沒有預期到的錯誤。", "請把原始訊息貼給 Claude 處理。"),
+}
+_LABELS = {"arxiv": "arXiv", "openalex": "OpenAlex", "jmlr": "JMLR", "eccv": "ECCV"}
+_FLOWS = "kind IN ('daily', 'weekly')"
+
+
+def _explain(code: str | None, message: str | None) -> dict[str, Any]:
+    # Ollama 的問題有專屬的處理方式，不能只叫使用者檢查網路。
+    if message and "ollama" in message.lower():
+        code = "ollama"
+    why, todo = CODES.get(code or "", CODES["internal"])
+    return {"why": why, "todo": todo, "raw": message}
+
+
+def _source_label(name: str) -> str:
+    if name in _LABELS:
+        return _LABELS[name]
+    conference = name.split(":", 1)[-1].replace("-", " ")
+    head = conference.rstrip("0123456789 ")
+    return f"{head.upper()} {conference[len(head) :].strip()}".strip()
+
+
+def _read(row: Any) -> dict[str, Any]:
+    """舊紀錄沒有 status 欄位，回傳空白內容。"""
+    status = json.loads(row["stats"]).get("status") if row else None
+    return status if isinstance(status, dict) else {}
+
+
+def arxiv_states(db: Database) -> dict[date, set[str]]:
+    """近期每一天各次流程的 arXiv 抓取結果。沒有紀錄的以 unknown 表示。"""
+    states: dict[date, set[str]] = {}
+    for row in db.all(
+        f"SELECT stats, started_at FROM runs WHERE {_FLOWS} ORDER BY id DESC LIMIT 60"
+    ):
+        source = (_read(row).get("sources") or {}).get("arxiv") or {}
+        day = day_of(datetime.fromisoformat(row["started_at"]))
+        states.setdefault(day, set()).add(source.get("state") or "unknown")
+    return states
+
+
+def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(UTC)
+    row = db.one(f"SELECT * FROM runs WHERE {_FLOWS} ORDER BY id DESC LIMIT 1")
+    success = db.one(
+        f"SELECT max(coalesce(finished_at, started_at)) FROM runs WHERE {_FLOWS} AND status = 'done'"
+    )[0]
+    status = _read(row)
+    steps = status.get("steps") or {}
+    problems = []
+    for name, step in steps.items():
+        if step["state"] in ("failed", "partial"):
+            label, effect = STEPS.get(name, (name, ""))
+            problems.append(
+                {
+                    "step": name,
+                    "title": f"{label}{'只完成一部分' if step['state'] == 'partial' else '沒有成功'}",
+                    "effect": effect,
+                    **_explain(step.get("code"), step.get("message")),
+                }
+            )
+    sources = [
+        {
+            "label": _source_label(name),
+            "state": SOURCE_STATES.get(source["state"], source["state"]),
+            "failed": source["state"] == "failed",
+            "last_success": source.get("last_success"),
+            "raw": source.get("message") if source["state"] == "failed" else None,
+        }
+        for name, source in (status.get("sources") or {}).items()
+    ]
+    broken = [source for source in sources if source["failed"]]
+    # 抓取步驟可能仍算完成。只要有來源失敗，就直接說是哪些來源。
+    if broken:
+        problems = [p for p in problems if p["step"] != "fetch"]
+        names = "、".join(source["label"] for source in broken[:3])
+        if len(broken) > 3:
+            names += f" 等 {len(broken)} 個來源"
+        # 整個步驟失敗時，每個來源的訊息都相同，只列一次。
+        raw = "；".join(dict.fromkeys(s["raw"] for s in broken if s["raw"])) or None
+        code = next(s.get("code") for s in status["sources"].values() if s["state"] == "failed")
+        problems.insert(
+            0,
+            {
+                "step": "fetch",
+                "title": f"{names} 沒有抓取成功",
+                "effect": STEPS["fetch"][1],
+                **_explain(code, raw),
+            },
+        )
+    failed = row is not None and row["status"] == "failed"
+    if failed and not any(s["state"] == "failed" for s in steps.values()):
+        # 舊紀錄或還沒進入任何步驟就失敗，只有整體的錯誤訊息。
+        problems.append({"title": "流程沒有完成", "effect": "", **_explain(None, row["error"])})
+    latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+    if latest and latest["kind"] == "recommend" and latest["status"] == "failed" and not failed:
+        # 使用者自己執行的推薦，不屬於每日流程。
+        problems.append(
+            {"title": "最近一次推薦沒有完成", "effect": "", **_explain(None, latest["error"])}
+        )
+    failures = (json.loads(row["stats"]).get("failures") or {}) if row else {}
+    return {
+        "recorded": bool(status),
+        "state": latest["status"] if latest else None,
+        "last_success": success,
+        "problems": problems,
+        "gave_up": failed
+        and failures.get("day") == str(day_of(now))
+        and failures.get("count", 0) >= _MAX_FAILURES,
+        "max_failures": _MAX_FAILURES,
+        "steps": [
+            {
+                "label": STEPS.get(name, (name,))[0],
+                "state": STEP_STATES.get(step["state"], step["state"]),
+            }
+            for name, step in steps.items()
+        ],
+        "sources": sources,
+        "quota": status.get("quota") or [],
+        "backlog": status.get("backlog"),
+        "backlog_why": CODES.get((status.get("backlog") or {}).get("code") or "", (None,))[0],
+    }

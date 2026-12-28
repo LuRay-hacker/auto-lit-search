@@ -1,0 +1,3 @@
+{% if error %}<p>無法查詢下次檢查時間。</p><details><summary>原始訊息</summary><p>{{ error }}</p></details>
+{% elif not task %}<p>沒有開啟自動執行。要開啟請執行：</p><pre>uv run autolit schedule on</pre>
+{% else %}<p>下次檢查：{{ task.next or "登入 Windows 後" }}。{{ "每天" if task.mode == "daily" else "每週" }}執行一次，電腦開著時每 15 分鐘檢查是否到期。</p>{% endif %}

@@ -118,16 +118,26 @@ function showSaved(button, key) {
 
 const evaluation = document.querySelector("[data-evaluation]");
 if (evaluation) {
-  fetch("/quality/evaluation")
-    .then((response) => (response.ok ? response.text() : Promise.reject(new Error())))
-    .then((html) => (evaluation.innerHTML = html))
-    .catch(() => (evaluation.textContent = "無法計算回測結果，請重新整理再試一次。"));
+  load(evaluation, "/quality/evaluation", "無法計算回測結果，請重新整理再試一次。");
 }
 
-// 向 Zotero 查詢哪些已經存過，收合的日期等展開時才查。Zotero 沒開就略過，不打擾使用者。
+function load(box, url, failure) {
+  return fetch(url)
+    .then((response) => (response.ok ? response.text() : Promise.reject(new Error())))
+    .then((html) => (box.innerHTML = html))
+    .catch(() => (box.textContent = failure));
+}
+
+document.querySelector(".health")?.addEventListener(
+  "toggle",
+  () => load(document.querySelector("[data-next]"), "/status/next", "無法查詢下次檢查時間。"),
+  { once: true },
+);
+
+// 向 Zotero 查詢哪些已經存過，收合的內容等展開時才查。Zotero 沒開就略過，不打擾使用者。
 async function findSaved() {
   for (const button of document.querySelectorAll("[data-zotero]:not([data-checked])")) {
-    if (button.closest("details.day:not([open])")) continue;
+    if (button.closest("details:not([open])")) continue;
     button.dataset.checked = "";
     const id = button.closest("[data-paper]").dataset.paper;
     const response = await fetch(`/api/papers/${id}/zotero`).catch(() => null);
@@ -137,7 +147,8 @@ async function findSaved() {
   }
 }
 findSaved();
-for (const day of document.querySelectorAll("details.day")) day.addEventListener("toggle", findSaved);
+// toggle 不會往上傳，要在擷取階段接收。
+document.addEventListener("toggle", findSaved, true);
 
 // 儲存卡片中改過的文字欄位（理由、備註）。
 async function saveText(card) {

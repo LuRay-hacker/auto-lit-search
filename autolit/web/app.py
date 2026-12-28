@@ -3,28 +3,32 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Iterator
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from autolit import sources
 from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
 from autolit.core.day import day_of
 from autolit.sources import manual
-from autolit.web import feedback, iteration, zotero
+from autolit.web import feedback, iteration, library, status, zotero
 from autolit.web.ris import to_ris
 
 HERE = Path(__file__).parent
 # 首頁合併顯示幾天的每日推薦，包含今天。
 DAILY_WINDOW = 7
+# 每天最先看的幾篇。
+TOP = 3
 LOOPBACK = ("127.0.0.1", "localhost")
 CSP = (
     "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -143,6 +147,7 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
                 # 較早的紀錄沒有這兩個數字，保留 None，不當成 0。
                 "new_arxiv": stats.get("new_arxiv"),
                 "new_waiting": stats.get("new_waiting"),
+                "review_error": stats.get("review_error"),
                 "date": day_of(_local(finished)),
                 # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
                 "label": _ranked_label(row["params"]),
@@ -167,6 +172,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
                 "rec": row,
                 # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。
                 "reason": lines if len(lines) == 3 else None,
+                "brief": lines[0] if len(lines) == 3 else lines[0].split("。")[0] + "。",
                 "evidence": _evidence(
                     json.dumps(late["evidence"]) if late else row["evidence"], paper
                 ),
@@ -188,8 +194,43 @@ def _expert_summary(cards: list[dict[str, Any]]) -> str:
     return f"{text}，{waiting} 篇尚未判斷" if waiting else text
 
 
+def _groups(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """先讀的幾篇、其餘、AI 專家認為不值得讀的。只改顯示順序，不改推薦紀錄。"""
+
+    def verdict(card: dict[str, Any]) -> int | None:
+        own = card["state"]["worth_reading"]
+        return card["expert"]["worth_reading"] if own is None else own
+
+    rejected = [
+        c
+        for c in cards
+        if c["expert"]["worth_reading"] == 0 and c["state"]["worth_reading"] is None
+    ]
+    rest = [c for c in cards if c not in rejected]
+    # 已讀的不必再推到最前面。還沒判斷的排在認為值得讀的後面。
+    ready = [c for c in rest if verdict(c) != 0 and c["state"]["reading_state"] != "read"]
+    top = sorted(ready, key=lambda c: verdict(c) is None)[:TOP]
+    # 篇數很少時不必再分。
+    if len(cards) <= TOP:
+        top, rest = [], [c for c in cards if c not in rejected]
+    rest = [c for c in rest if c not in top]
+    number = 0
+    groups = []
+    for kind, group in (("top", top), ("rest", rest), ("rejected", rejected)):
+        for card in group:
+            number += 1
+            card["number"] = number
+        if group:
+            groups.append({"kind": kind, "cards": group})
+    return groups
+
+
 def _section(
-    db: Database, day: date, runs: list[dict[str, Any]], imported: set[int]
+    db: Database,
+    day: date,
+    runs: list[dict[str, Any]],
+    imported: set[int],
+    arxiv: set[str],
 ) -> dict[str, Any]:
     """同一天的推薦。一天可能執行不只一次。"""
     cards = [card for run in runs for card in _cards(db, run, imported)]
@@ -198,8 +239,12 @@ def _section(
         "ran": bool(runs),
         "cards": cards,
         "expert": _expert_summary(cards),
-        # 有任何一次沒有紀錄，就不能說這一天沒有新論文。
-        "no_new": bool(cards) and all(run["new_arxiv"] == 0 for run in runs),
+        "groups": _groups(cards),
+        # 每次都確定抓取成功，才能說這一天沒有新論文。沒有紀錄的不算成功。
+        "no_new": bool(cards) and all(run["new_arxiv"] == 0 for run in runs) and arxiv == {"ok"},
+        # 當天只要有一次成功，就會從上次成功的日期補齊。
+        "fetch_failed": "failed" in arxiv and "ok" not in arxiv,
+        "unreviewed": any(run["review_error"] for run in runs),
     }
 
 
@@ -275,11 +320,14 @@ def create_app(settings: Settings) -> FastAPI:
             shown = [run] if run else []
             days = [r["date"] for r in shown]
         imported = sources.imported(db, settings)
+        arxiv = status.arxiv_states(db)
         sections = [
-            _section(db, day, [r for r in shown if r["date"] == day], imported) for day in days
+            _section(
+                db, day, [r for r in shown if r["date"] == day], imported, arxiv.get(day, set())
+            )
+            for day in days
         ]
         cards = [card for section in sections for card in section["cards"]]
-        latest = db.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         return page(
             request,
             "recommendations.html",
@@ -293,8 +341,36 @@ def create_app(settings: Settings) -> FastAPI:
             others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
             expert=_expert_summary(cards),
-            # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
-            unfinished=latest if latest and latest["status"] != "done" else None,
+            health=status.overview(db) if run_id is None else None,
+        )
+
+    @app.get("/status/next", response_class=HTMLResponse)
+    def next_check(request: Request):
+        # 查詢 Windows 排程要一兩秒，所以展開系統狀態時才另外載入。
+        from autolit.iterate import schedule
+
+        try:
+            task, error = schedule.status(), None
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            task, error = None, str(exc)
+        return page(request, "_next.html", task=task, error=error)
+
+    @app.get("/library", response_class=HTMLResponse)
+    def papers(request: Request, db: Db):
+        try:
+            filters = library.Filters.model_validate(dict(request.query_params))
+        except ValidationError as exc:
+            raise HTTPException(404, "篩選條件不正確") from exc
+        chosen = {k: v for k, v in filters.model_dump().items() if v and k != "page"}
+        return page(
+            request,
+            "library.html",
+            nav="library",
+            f=filters,
+            options=library.options(db),
+            result=library.search(db, filters),
+            filtered=bool(chosen.keys() - {"list"}),
+            link=lambda **change: "/library?" + urlencode({**chosen, **change}),
         )
 
     @app.get("/calibration", response_class=HTMLResponse)

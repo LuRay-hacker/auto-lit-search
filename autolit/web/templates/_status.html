@@ -1,0 +1,19 @@
+{% if health.state == "running" %}<p class="notice">新的推薦正在產生，或上次執行中斷。{% if run %}以下是較早完成的清單。{% endif %}</p>{% endif %}
+{% if health.problems %}
+<div class="notice" role="status">
+  {% for x in health.problems %}
+  <div class="problem"><p><strong>{{ x.title }}</strong>：{{ x.why }}{{ x.effect }}</p><p>{{ x.todo }}</p>
+  {% if x.raw %}<details><summary>原始訊息</summary><p>{{ x.raw }}</p></details>{% endif %}</div>
+  {% endfor %}
+  {% if health.gave_up %}<p class="problem"><strong>今天已失敗 {{ health.max_failures }} 次，不會再自動重試，明天會重新開始。</strong>處理好上面的問題後，也可以自己執行 uv run autolit daily。</p>{% endif %}
+  {% if health.state == "failed" and run %}<p class="problem">以下是較早完成的清單。</p>{% endif %}
+</div>
+{% endif %}
+<details class="health"><summary>系統狀態：{% if health.last_success %}上次成功 {{ health.last_success | local_time }}{% else %}還沒有成功執行過{% endif %}{% if health.problems %}，有 {{ health.problems | length }} 個問題{% endif %}</summary>
+  <div data-next><p>正在查詢下次檢查時間…</p></div>
+  {% if not health.recorded %}<p>最近一次執行沒有留下詳細狀態，下次執行後會顯示。</p>{% endif %}
+  {% if health.quota %}<h3>剩餘 AI 額度</h3><ul>{% for q in health.quota %}<li>{{ q.window }}：剩 {{ (q.remaining * 100) | round | int }}%{% if q.resets_at %}，{{ q.resets_at | local_time }} 重置{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if health.backlog %}<h3>頂會論文存量</h3><p>還有 {{ health.backlog.remaining }} 篇沒評估，這次評估了 {{ health.backlog.evaluated }} 篇。{% if health.backlog.days_left is not none %}照目前的速度約 {{ health.backlog.days_left }} 天看完。{% endif %}{% if health.backlog_why %}這次的名額較少：{{ health.backlog_why }}{% endif %}</p>{% endif %}
+  {% if health.steps %}<h3>各步驟</h3><div class="scroll"><table><tbody>{% for s in health.steps %}<tr><td>{{ s.label }}</td><td>{{ s.state }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+  {% if health.sources %}<h3>論文來源</h3><div class="scroll"><table><thead><tr><th>來源</th><th>這次</th><th>最後成功</th></tr></thead><tbody>{% for s in health.sources %}<tr><td>{{ s.label }}</td><td>{{ s.state }}</td><td>{{ s.last_success or "還沒有" }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+</details>

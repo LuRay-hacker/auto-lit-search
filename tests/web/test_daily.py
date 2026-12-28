@@ -29,6 +29,17 @@ def daily_run(
     return run_id
 
 
+def flow(db, arxiv: str = "ok", days_ago: int = 0) -> None:
+    """建立每日流程紀錄。推薦清單要有當天的抓取結果，才能判斷有沒有新論文。"""
+    when = f"{datetime.now(UTC) - timedelta(days=days_ago):%Y-%m-%dT%H:%M:%SZ}"
+    status = {"version": 1, "sources": {"arxiv": {"state": arxiv, "last_success": None}}}
+    db.execute(
+        "INSERT INTO runs (kind, status, stats, started_at, finished_at) "
+        "VALUES ('daily', 'done', ?, ?, ?)",
+        (json.dumps({"status": status}), when, when),
+    )
+
+
 def label(days_ago: int) -> str:
     day = day_of(datetime.now().astimezone() - timedelta(days=days_ago))
     return f"{day.month} 月 {day.day} 日"
@@ -88,12 +99,13 @@ def test_reason_separates_paper_content_from_guess(client, db):
     text = "白話\n做法\n延伸"
     db.execute("UPDATE recommendations SET reason_zh = ? WHERE paper_id = 1", (text,))
     new, old = client.get("/").text.split("</article>")[:2]
+    assert new.count("<p>白話</p>") == 1 and "<p>每日理由。</p>" in old
     assert new.index("<p>白話</p>") < new.index("論文做了什麼") < new.index("<p>做法</p>")
     assert new.index("不是論文的結論）") < new.index("<p>延伸</p>")
     # 舊評估只有一行，整段顯示並註明後半段是推測。
     assert "<p>每日理由</p>" in old and "是系統的推測，不是論文的結論" in old
     assert "論文做了什麼" not in old and "是系統的推測，不是論文的結論" not in new
-    assert "先比主題相關度，再比本地初篩分數" in new
+    assert "先比主題相關度，再比本地初篩分數" in client.get("/").text
 
 
 def test_only_latest_day_with_papers_is_open(client, db):
@@ -119,14 +131,28 @@ def test_only_latest_day_with_papers_is_open(client, db):
 )
 def test_says_when_no_new_arxiv_papers(client, db, counts, shown):
     seed_demo(db)
+    flow(db)
     for number, count in enumerate(counts, 1):
         daily_run(db, [number], **({} if count is None else {"new_arxiv": count}))
     html = client.get("/").text
     assert ("今天沒有新的 arXiv 論文，以下是先前收錄的論文。" in html) is shown
 
 
+@pytest.mark.parametrize("states", [["failed"], ["not_due"], [], ["ok", "failed"]])
+def test_failed_fetch_is_not_called_no_new_papers(client, db, states):
+    seed_demo(db)
+    for state in states:
+        flow(db, state)
+    daily_run(db, [1], new_arxiv=0)
+    html = client.get("/").text
+    assert "沒有新的 arXiv 論文" not in html
+    assert ("今天的 arXiv 沒有抓取成功" in html) is (states == ["failed"])
+
+
 def test_past_day_wording_and_waiting_papers(client, db):
     seed_demo(db)
+    flow(db, days_ago=1)
+    flow(db)
     daily_run(db, [3], days_ago=1, new_arxiv=0, new_waiting=90)
     daily_run(db, [1], new_arxiv=5, new_waiting=12)
     html = client.get("/").text
