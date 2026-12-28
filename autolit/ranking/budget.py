@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from autolit.core import Database, LLMError, LLMProvider, Settings
 from autolit.core.day import day_start
@@ -16,6 +17,10 @@ WEEKLY_CAP = 0.5
 DEEP_COST = {"5 小時": 0.03, "每週": 0.0035}
 ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0005}
 EXPERT_COST = {"5 小時": 0.001, "每週": 0.0003}
+
+
+# 重置後幾天內，也參考上一週的用量。
+_EARLY = 3
 
 
 def within_quota(
@@ -71,23 +76,49 @@ def old_papers_today(
     used = min(1 - window.remaining, _used(db, llm.name, window.resets_at - timedelta(days=7)))
     # 不是系統用掉的，就是使用者自己用的。
     own = max(0.0, 1 - window.remaining - used) / max(1.0, 7 - left)
+    if 7 - left < _EARLY:
+        # 剛重置時還看不出使用者的用量，先用上一週的，避免一開始多看舊論文。
+        own = max(own, _own_last_week(db, llm.name, window))
     spare = min(window.remaining - LEAVE - own * left, WEEKLY_CAP - used)
     spare -= later * new_papers_daily(settings)
     cost = ABSTRACT_COST["每週"]
     return max(0, int((spare + done * cost) / (later + 1) / cost + 1e-9))
 
 
-def _used(db: Database, provider: str, since: datetime) -> float:
-    """系統從某個時間起大約用掉多少每週額度。摘要以外的呼叫都以讀一篇全文計算。"""
-    start = f"{since:%Y-%m-%dT%H:%M:%SZ}"
+def _own_last_week(db: Database, provider: str, window: Any) -> float:
+    """使用者上一週平均每天的用量，依當時最後一次記錄的剩餘額度推算。沒有紀錄時是 0。"""
+    start = window.resets_at - timedelta(days=7)
+    row = db.one(
+        """
+        SELECT json_extract(r.stats, '$.status.updated_at') AS at,
+               json_extract(q.value, '$.remaining') AS remaining
+        FROM runs r, json_each(r.stats, '$.status.quota') q
+        WHERE json_extract(q.value, '$.provider') = :provider
+          AND json_extract(q.value, '$.window') = :window
+          AND abs(julianday(json_extract(q.value, '$.resets_at')) - julianday(:reset)) < 1
+        ORDER BY at DESC LIMIT 1
+        """,
+        {"provider": provider, "window": window.name, "reset": start.isoformat()},
+    )
+    if not row:
+        return 0.0
+    at = datetime.fromisoformat(row["at"])
+    used = _used(db, provider, start - timedelta(days=7), at)
+    days = max(1.0, (at - start).total_seconds() / 86400 + 7)
+    return max(0.0, 1 - row["remaining"] - used) / days
+
+
+def _used(db: Database, provider: str, since: datetime, until: datetime | None = None) -> float:
+    """系統在一段時間內大約用掉多少每週額度。摘要以外的呼叫都以讀一篇全文計算。"""
+    period = [f"{moment:%Y-%m-%dT%H:%M:%SZ}" for moment in (since, until or datetime.now(UTC))]
     abstracts = db.one(
         "SELECT count(*) FROM evaluations WHERE stage = 'abstract' AND provider = ? "
-        "AND created_at >= ?",
-        (provider, start),
+        "AND created_at BETWEEN ? AND ?",
+        (provider, *period),
     )[0]
     others = db.one(
         "SELECT count(*) FROM llm_calls WHERE provider = ? AND purpose <> 'abstract' "
-        "AND created_at >= ?",
-        (provider, start),
+        "AND created_at BETWEEN ? AND ?",
+        (provider, *period),
     )[0]
     return abstracts * ABSTRACT_COST["每週"] + others * DEEP_COST["每週"]

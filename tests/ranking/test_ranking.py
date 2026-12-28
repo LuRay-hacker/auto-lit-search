@@ -1002,6 +1002,32 @@ def test_old_papers_never_take_the_quota_of_new_ones(db, settings, monkeypatch, 
     assert total > (900 if own < 0.06 else 0)
 
 
+def test_early_in_the_week_last_weeks_own_use_is_reserved(db, settings):
+    now = datetime.now(UTC)
+    reset = now + timedelta(days=6.5)
+    window = QuotaWindow(name="ChatGPT 每週", remaining=1.0, resets_at=reset)
+    llm = FakeProvider({})
+    llm.quota = lambda: [window]
+    calm = budget.old_papers_today(db, settings, llm, 0, now)
+    # 上一週最後一次記錄剩 30%，系統當時只用掉一點，其餘都是使用者用的。
+    quota = {
+        "provider": "fake",
+        "window": "ChatGPT 每週",
+        "remaining": 0.3,
+        "resets_at": (reset - timedelta(days=7)).isoformat(),
+    }
+    at = f"{now - timedelta(days=1):%Y-%m-%dT%H:%M:%SZ}"
+    db.execute(
+        "INSERT INTO runs (kind, status, stats) VALUES ('daily', 'done', ?)",
+        (json.dumps({"status": {"updated_at": at, "quota": [quota]}}),),
+    )
+    busy = budget.old_papers_today(db, settings, llm, 0, now)
+    assert calm > 50 and busy == 0
+    # 幾天後改看這一週的實際用量。
+    window.resets_at = now + timedelta(days=3.5)
+    assert budget.old_papers_today(db, settings, llm, 0, now) > 50
+
+
 def test_backlog_keeps_what_was_done_when_quota_runs_out(db, settings):
     ids = [old_paper(db, i) for i in range(45)]
     count = itertools.count()

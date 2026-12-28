@@ -168,11 +168,13 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
         return None
     if day_of(datetime.fromisoformat(row["started_at"])) != day_of(now):
         return None
-    last = (json.loads(row["stats"]).get("steps", {}).get("backlog") or {}).get("at")
-    if now - datetime.fromisoformat(last or row["finished_at"]) < _BACKLOG_EVERY:
+    step = json.loads(row["stats"]).get("steps", {}).get("backlog") or {}
+    if now - datetime.fromisoformat(step.get("at") or row["finished_at"]) < _BACKLOG_EVERY:
         return None
+    # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。
+    limit = (step.get("result") or {}).get("limit", settings.backlog.daily)
     provider = settings.llm.primary
-    if backlog.evaluated_on(db, provider, day_of(now)) >= settings.backlog.daily:
+    if backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
     return row["id"] if backlog.waiting(db, provider) else None
 

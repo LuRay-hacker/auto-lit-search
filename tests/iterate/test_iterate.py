@@ -1085,6 +1085,26 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
 
 
+def test_backlog_stops_for_the_day_when_its_share_is_used(settings, flow, monkeypatch):
+    flow["fail"] = False
+    monkeypatch.setattr(weekly, "ready", lambda settings: True)
+    calls = []
+
+    def evaluate(*args):
+        calls.append(1)
+        return {"evaluated": 20, "limit": 40, "code": None}
+
+    monkeypatch.setattr(backlog, "evaluate", evaluate)
+    monkeypatch.setattr(backlog, "evaluated_on", lambda *a: 20 * len(calls))
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [1])
+    iterate.run_weekly(settings, "daily")
+    now = datetime.now(UTC)
+    got = [
+        iterate.continue_backlog(settings, now=now + timedelta(minutes=m)) for m in (60, 120, 180)
+    ]
+    assert got == [20, None, None] and len(calls) == 2
+
+
 def test_expert_uses_one_standard_after_changing_models(db, settings):
     ids = add_papers(db, 6)
     run = db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
