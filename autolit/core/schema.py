@@ -218,4 +218,24 @@ MIGRATIONS: list[str] = [
         replaced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     """,
+    # 5：分成每日新論文（backlog = 0）與舊論文庫（backlog = 1）。
+    # 既有論文以收錄時發布未滿 30 天為新論文。editions 記錄各來源的會議名單第一次出現的時間，
+    # 既有名單都算早就公布，之後補抓到的不會變成新論文
+    """
+    ALTER TABLE papers ADD COLUMN backlog INTEGER NOT NULL DEFAULT 0 CHECK (backlog IN (0, 1));
+    UPDATE papers SET backlog = 1
+        WHERE coalesce(published_at < date(created_at, '-30 days'), pub_status = 'published');
+    CREATE INDEX papers_backlog ON papers (backlog);
+    CREATE TABLE editions (
+        source TEXT NOT NULL,
+        venue TEXT NOT NULL,
+        year INTEGER NOT NULL,
+        first_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        PRIMARY KEY (source, venue, year)
+    );
+    INSERT INTO editions (source, venue, year, first_seen)
+        SELECT DISTINCT s.source, p.venue, p.year, '1970-01-01T00:00:00Z'
+        FROM papers p JOIN paper_sources s ON s.paper_id = p.id
+        WHERE p.pub_status = 'published' AND p.venue IS NOT NULL AND p.year IS NOT NULL;
+    """,
 ]

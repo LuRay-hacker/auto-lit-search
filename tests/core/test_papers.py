@@ -126,7 +126,10 @@ def test_old_feedback_belongs_to_the_user(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(module, "MIGRATIONS", module.MIGRATIONS[:1])
         with module.Database(path) as old:
-            pid, _ = upsert_paper(old, preprint(), source="arxiv", external_id="a")
+            pid = old.execute(
+                "INSERT INTO papers (title, title_key, authors, pub_status) "
+                "VALUES ('t', 't', '[]', 'preprint')"
+            ).lastrowid
             old.execute(
                 "INSERT INTO feedback (paper_id, context, worth_reading) VALUES (?, 'weekly', 1)",
                 (pid,),

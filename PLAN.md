@@ -271,6 +271,8 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | 資料表 | 寫入者 | 約定 |
 |---|---|---|
 | `papers`、`paper_sources` | M1，只透過 `upsert_paper` | 不直接寫 SQL，避免繞過去重 |
+| `papers.backlog` | `upsert_paper` 在第一次收錄時決定 | 0 是每日新論文，1 是舊論文庫，之後不變。規則見下方「新舊分區」 |
+| `editions` | `upsert_paper` | 各來源的會議名單第一次出現的時間 |
 | `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
 | `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence`。`reason_zh` 是三行：白話說明、論文做了什麼、系統推測的延伸方向（舊資料只有一行） |
@@ -281,6 +283,14 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `proposal_revisions` | M5 | 重新查核改寫前的舊版 `title` 與 `body` |
 | `ranker_versions` | M5 | 同時只有一個 `active` |
 | `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
+
+**新舊分區**（使用者 2026-12-28 提出）：`papers.backlog` 為 0 是「每日新論文」，為 1 是「舊論文庫」。第一次收錄時決定，預印本後來正式發表也不換區。
+
+- 收錄時發布未滿 30 天是新論文，不分預印本或正式發表。日期不明的預印本也算。
+- 剛公布的會議名單是新論文：同一來源的「會議加年份」第一次出現後 14 天內收錄，而且是今年或去年的。TACL、JMLR 等期刊只有年份時，當年的算新論文。
+- 其他都是舊論文，例如擴充主題或新增來源時補抓到的早期論文。2026-12-28 之前收錄的會議名單一律視為早就公布。
+- 每日推薦只選新論文，沒有達標的就是 0 篇。舊論文只評估摘要，不進每日推薦。
+- 「舊論文精選」由網頁列出 `backlog = 1`、主分析模型摘要評分的新穎加延伸空間達 `daily.min_quality` 的論文。
 
 **排序版本**：參數型別是 `autolit.core.RankerParams`，偏好係數也存在版本裡，還原舊版時會一起還原。最後排序一律使用 `autolit.core` 的 `ranker_version`、`final_scores` 與 `interleave`，回測才會和正式推薦一致。有 `candidate` 版本時，8 個排序名額用 `interleave` 產生，`runs.stats` 記錄 `candidate_version_id`；`recommendations.ranker_version_id` 記錄選文版本，兩版都選或屬於探索名額時為 `NULL`。
 

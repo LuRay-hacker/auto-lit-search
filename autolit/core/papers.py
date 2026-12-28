@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from autolit.core.db import Database
@@ -13,6 +14,13 @@ from autolit.core.text import author_key, says_withdrawn, title_key
 
 _IDS = ("doi", "arxiv_id", "acl_id", "openalex_id")
 _FIELDS = tuple(name for name in Paper.model_fields if name != "id")
+# 收錄時發布未滿這麼多天算新論文；會議名單公布後這段時間內收錄的也算。
+_FRESH = timedelta(days=30)
+_ANNOUNCED = timedelta(days=14)
+_JOURNALS = {
+    "TACL", "Computational Linguistics", "JMLR", "TOIS", "TKDE", "TPAMI", "TNNLS",
+    "Artificial Intelligence",
+}  # fmt: skip
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
     "recommendations", "feedback", "calibration_items", "proposal_matches",
@@ -119,6 +127,41 @@ def _absorb(db: Database, keep: int, drop: int) -> None:
     db.execute("DELETE FROM papers WHERE id = ?", (drop,))
 
 
+def _is_backlog(db: Database, paper: Paper, source: str) -> bool:
+    """第一次收錄時決定屬於舊論文庫還是每日新論文，之後不再改變。
+
+    發布未滿 30 天，或剛公布的會議名單，算新論文。
+    """
+    today = datetime.now(UTC).date()
+    if paper.published_at and paper.published_at >= today - _FRESH:
+        return False
+    if paper.pub_status is not PubStatus.PUBLISHED:
+        return paper.published_at is not None
+    if not paper.year or paper.year < today.year - 1:
+        return True
+    if paper.published_at is None and paper.year == today.year and _is_journal(paper.venue):
+        # 期刊整年陸續刊登，常只有年份。
+        return False
+    edition = db.one(
+        "SELECT first_seen FROM editions WHERE source = ? AND venue = ? AND year = ?",
+        (source, paper.venue, paper.year),
+    )
+    # 名單可能分幾次補齊，公布後兩週內收錄的都算。
+    return edition is None or edition[0] < f"{today - _ANNOUNCED:%Y-%m-%dT%H:%M:%SZ}"
+
+
+def _is_journal(venue: str | None) -> bool:
+    return venue is not None and venue.rsplit(" ", 1)[0] in _JOURNALS
+
+
+def _note_edition(db: Database, paper: Paper, source: str) -> None:
+    if paper.pub_status is PubStatus.PUBLISHED and paper.venue and paper.year:
+        db.execute(
+            "INSERT OR IGNORE INTO editions (source, venue, year) VALUES (?, ?, ?)",
+            (source, paper.venue, paper.year),
+        )
+
+
 def upsert_paper(
     db: Database,
     paper: Paper,
@@ -129,6 +172,8 @@ def upsert_paper(
 ) -> tuple[int, Literal["inserted", "updated", "unchanged"]]:
     """寫入論文並去重。同一來源的同一筆資料可以重複寫入。"""
     with db.tx():
+        _note_edition(db, paper, source)
+        backlog = _is_backlog(db, paper, source)
         matches = _find_matches(db, paper)
         known = db.one(
             "SELECT paper_id FROM paper_sources WHERE source = ? AND external_id = ?",
@@ -149,7 +194,7 @@ def upsert_paper(
 
         if not matches:
             paper = _without_ids_of(paper, wrong)
-            values = _values(paper)
+            values = {**_values(paper), "backlog": int(backlog)}
             columns = ", ".join(values)
             marks = ", ".join(f":{name}" for name in values)
             paper_id = db.execute(
