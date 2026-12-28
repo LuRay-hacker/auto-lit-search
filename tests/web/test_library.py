@@ -114,3 +114,18 @@ def test_pages_keep_the_filters(client, db, monkeypatch):
     first = client.get("/library?q=fabricated").text
     assert "第 1 / 3 頁" in first and "/library?q=fabricated&amp;page=2" in first
     assert titles(client, "q=fabricated&page=3") == 2
+
+
+def test_withdrawn_paper_is_labelled(client, db, extra):
+    recommended = db.one("SELECT min(paper_id) FROM recommendations")[0]
+    db.execute("UPDATE papers SET pub_status = 'preprint' WHERE id = ?", (recommended,))
+    for paper_id in (recommended, extra):
+        db.execute(
+            "INSERT INTO paper_sources (source, external_id, paper_id, raw) VALUES "
+            """('arxiv', ?, ?, '{"comment": "This paper has been withdrawn by arXiv"}')""",
+            (f"w{paper_id}", paper_id),
+        )
+    library = client.get("/library").text
+    assert library.count("已撤回</span>") == 2
+    assert "作者或 arXiv 已撤回這篇論文</" in library
+    assert "論文已撤回</span>" in client.get("/").text

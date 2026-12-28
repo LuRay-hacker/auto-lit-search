@@ -13,8 +13,8 @@ from functools import partial
 from autolit.core import Paper, PubStatus
 from autolit.core.text import title_key
 from autolit.sources import arxiv
-from autolit.sources.base import Batch, Context, Job, Record, TopicFilter
-from autolit.sources.http import SourceError
+from autolit.sources.base import Batch, Context, Job, Record, TopicFilter, editions
+from autolit.sources.http import NotFound, SourceError
 
 GITHUB = "https://raw.githubusercontent.com/papercopilot/paperlists/main"
 HUGGING_FACE = "https://huggingface.co/datasets/papercopilot/paperlists"
@@ -29,12 +29,12 @@ _TITLES_PER_QUERY = 10
 
 
 def jobs(ctx: Context) -> dict[str, Job]:
-    editions = ctx.settings.sources.paperlists
-    return {f"paperlists:{edition}": partial(_fetch, ctx, edition) for edition in editions}
+    names = editions(ctx.settings.sources.paperlists, ctx.today)
+    return {f"paperlists:{name}": partial(_fetch, ctx, name) for name in names}
 
 
 def _fetch(ctx: Context, edition: str) -> Batch:
-    batch = parse_list(_download(ctx, edition), edition, TopicFilter(ctx.settings.topics))
+    batch = parse_list(_download(ctx, edition), edition, TopicFilter(ctx.settings))
     fill_from_arxiv(ctx, batch)
     return batch
 
@@ -44,13 +44,17 @@ def _download(ctx: Context, edition: str) -> bytes:
     if not match:
         raise SourceError(f"paperlists 的格式應為「會議代碼加年份」：{edition}")
     path = f"{match.group(1)}/{edition}.json"
+    # 尚未公開的名單會得到 NotFound，由執行狀態標示為「尚未公開」。
     body = ctx.http.get(f"{GITHUB}/{path}")
     if not body.startswith(b"version https://git-lfs"):
         return body
     # 大檔在 GitHub 只有指標。兩邊的版本可能不同步，因此用 Hugging Face 自己的指標核對內容。
-    digest = re.search(
-        rb"oid sha256:([0-9a-f]{64})", ctx.http.get(f"{HUGGING_FACE}/raw/main/{path}")
-    )
+    try:
+        pointer = ctx.http.get(f"{HUGGING_FACE}/raw/main/{path}")
+    except NotFound as exc:
+        # 名單已公開，只是大檔還沒同步，不能當成尚未公開。
+        raise SourceError(f"{edition} 的大檔還沒同步，請稍後再試") from exc
+    digest = re.search(rb"oid sha256:([0-9a-f]{64})", pointer)
     if not digest:
         raise SourceError(f"{edition} 的大檔指標格式不如預期")
     expected = digest.group(1).decode()

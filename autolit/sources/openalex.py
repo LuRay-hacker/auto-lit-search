@@ -51,15 +51,19 @@ def jobs(ctx: Context) -> dict[str, Job]:
 
 
 def _fetch(ctx: Context) -> Batch:
-    topics = ctx.settings.topics
-    terms = dict.fromkeys(t.replace("-", " ") for t in topics.core_terms + topics.adjacent_terms)
-    words = " OR ".join(f'"{term}"' for term in terms)
+    topics, rules = ctx.settings.topics, ctx.settings.sources
+    words = _either([*topics.core_terms, *topics.adjacent_terms, *rules.match_phrases])
+    # 先用較寬的條件查回來，再由 TopicFilter 用同一套規則決定。
+    words += "".join(
+        f" OR (({_either(rule.title)}) AND ({_either(rule.with_)}))"
+        for rule in rules.match_combined
+    )
     start = ctx.today - _WINDOW
     query = (
         f"primary_location.source.id:{'|'.join(VENUES)},from_publication_date:{start},"
         f"title_and_abstract.search:{words}"
     )
-    on_topic = TopicFilter(topics)
+    on_topic = TopicFilter(ctx.settings)
     batch = Batch()
     for work in search(ctx.http, ctx.settings, query):
         title, abstract = work.get("title"), abstract_text(work)
@@ -72,6 +76,10 @@ def _fetch(ctx: Context) -> Batch:
         else:
             batch.records.append(Record(_venue_paper(work, abstract), _short_id(work)))
     return batch
+
+
+def _either(terms: list[str]) -> str:
+    return " OR ".join(f'"{term}"' for term in dict.fromkeys(t.replace("-", " ") for t in terms))
 
 
 def search(http: Http, settings: Settings, query: str) -> Iterable[dict]:

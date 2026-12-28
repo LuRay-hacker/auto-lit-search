@@ -8,6 +8,7 @@
     {{ p.reading(c.state) }}
     <details class="fold"><summary>
       <p class="tags">
+        {% if c.withdrawn %}<span class="tag no">論文已撤回</span>{% endif %}
         <span class="tag {{ "" if worth is none else ("yes" if worth else "no") }}">{{ "AI 專家尚未判斷" if worth is none else ("AI 專家：值得讀" if worth else "AI 專家：不值得讀") }}</span>
         <span class="tag {{ "yes" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
         <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>
@@ -16,7 +17,7 @@
       {% if kind != "rejected" %}<p>{{ c.brief }}</p>{% endif %}
       {% set why = c.expert.reason or c.expert.note %}{% if kind != "rest" and why %}<p class="why">AI 專家{% if c.reading %}（評語只看摘要）{% endif %}：{{ why }}</p>{% endif %}
     </summary>
-    {{ p.meta(c.paper) }}
+    {{ p.meta(c.paper, c.withdrawn) }}
     {{ p.expert(c.expert, c.reading) }}
     <section class="reason">
       <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span></h3>

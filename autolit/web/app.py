@@ -18,7 +18,16 @@ from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from autolit import sources
-from autolit.core import Database, Paper, Settings, get_paper, get_papers, open_db, quote_in_text
+from autolit.core import (
+    Database,
+    Paper,
+    Settings,
+    get_paper,
+    get_papers,
+    open_db,
+    quote_in_text,
+    withdrawn_papers,
+)
 from autolit.core.day import day_of
 from autolit.sources import manual
 from autolit.web import feedback, iteration, library, status, zotero
@@ -157,7 +166,7 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
 
 
 def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[str, Any]]:
-    cards = []
+    cards, withdrawn = [], withdrawn_papers(db)
     for row in db.all(
         "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],)
     ):
@@ -168,6 +177,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
         cards.append(
             {
                 "paper": paper,
+                "withdrawn": paper.id in withdrawn,
                 "run": run,
                 "rec": row,
                 # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。

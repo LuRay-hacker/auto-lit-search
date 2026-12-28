@@ -13,6 +13,19 @@ _GREEK = {
 }  # fmt: skip
 _ARXIV = re.compile(r"(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?", re.I)
 
+# arXiv 沒有撤回欄位，只能看備註。以句首的 withdrawn，或「這篇論文已撤回」這類句型判斷；
+# 只撤回某項主張（claims are withdrawn）、或從會議撤稿的不算。
+_WORK = r"(?:paper|article|submission|manuscript|preprint|document|version|entry|work|it|this)"
+_WITHDRAWN = re.compile(
+    r"^\W*(?:arxiv admin note\W+)?withdrawn\b(?!\s+from\b(?!\s+arxiv))"
+    rf"|\b{_WORK}(?:\s*\([^)]*\))?\s+(?:(?:has|have|had|will|must|should|needs?|to|be|been|is|was"
+    r"|being|now|temporarily|permanently)\s+)+withdrawn\b(?!\s+from\b(?!\s+arxiv))"
+    rf"|\bwithdraw(?:n|ing)\s+(?:this|the|our)\s+(?:\w+\s+)?{_WORK}\b"
+    r"|\bwithdrawn\s+by\s+(?:the\s+)?(?:arxiv|authors?|submitter)\b"
+    r"|\b(?:needs?|has|have)\s+to\s+be\s+withdrawn\b",
+    re.I,
+)
+
 
 def _fold(text: str) -> str:
     """去除重音與大小寫差異，並把希臘字母改寫成英文名稱。"""
@@ -49,6 +62,11 @@ def normalize_arxiv_id(value: str | None) -> str | None:
         return None
     match = _ARXIV.search(value)
     return match.group(1).lower() if match else None
+
+
+def says_withdrawn(text: str | None) -> bool:
+    """arXiv 的備註或摘要是否表示論文已撤回。從會議撤稿（withdrawn from ICLR）不算。"""
+    return bool(text and _WITHDRAWN.search(text))
 
 
 def _quote_form(text: str) -> str:

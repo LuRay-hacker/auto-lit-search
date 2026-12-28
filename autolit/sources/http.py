@@ -83,11 +83,18 @@ class Http:
         max_age: timedelta | None = DAY,
         secret_params: dict[str, str] | None = None,
         check: Callable[[bytes], None] | None = None,
+        keep: bool = True,
     ) -> bytes:
         """取得內容。max_age 為 None 代表內容不會變，永久使用快取。
 
         secret_params 不寫入快取，也不出現在錯誤訊息。check 不通過時不存快取。
+        keep 為 False 時完全不用快取，適合很大又只看一次的內容。
         """
+        if not keep:
+            body = self._send(url, {**(params or {}), **(secret_params or {})}, {}).content
+            if check:
+                check(body)
+            return body
         key = hashlib.sha256(json.dumps([url, params or {}], sort_keys=True).encode()).hexdigest()
         body_path = self.cache_dir / f"{key}.bin"
         meta_path = self.cache_dir / f"{key}.json"

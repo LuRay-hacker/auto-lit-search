@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from autolit.core import Database, PubStatus, get_paper
+from autolit.core import Database, PubStatus, get_paper, withdrawn_papers
 from autolit.core.day import day_of
 from autolit.web import feedback
 
@@ -84,15 +84,16 @@ def search(db: Database, filters: Filters) -> dict[str, Any]:
         f"SELECT p.id FROM papers p WHERE {where} ORDER BY {order} LIMIT :limit OFFSET :offset",
         {**values, "limit": PAGE_SIZE, "offset": (page - 1) * PAGE_SIZE},
     )
+    withdrawn = withdrawn_papers(db)
     return {
         "total": total,
         "page": page,
         "pages": pages,
-        "items": [_item(db, row["id"]) for row in rows],
+        "items": [_item(db, row["id"], row["id"] in withdrawn) for row in rows],
     }
 
 
-def _item(db: Database, paper_id: int) -> dict[str, Any]:
+def _item(db: Database, paper_id: int, withdrawn: bool) -> dict[str, Any]:
     paper = get_paper(db, paper_id)
     own, expert = feedback.state(db, paper_id), feedback.state(db, paper_id, "expert")
     picks = db.all(
@@ -102,15 +103,20 @@ def _item(db: Database, paper_id: int) -> dict[str, Any]:
     )
     return {
         "paper": paper,
+        "withdrawn": withdrawn,
         "state": own,
         "expert": expert,
         "picks": picks,
-        "why_not": None if picks else _why_not(db, paper, own, expert),
+        "why_not": None if picks else _why_not(db, paper, own, expert, withdrawn),
     }
 
 
-def _why_not(db: Database, paper: Any, own: dict[str, Any], expert: dict[str, Any]) -> str:
+def _why_not(
+    db: Database, paper: Any, own: dict[str, Any], expert: dict[str, Any], withdrawn: bool
+) -> str:
     """這篇為什麼還沒推薦。先說會一直排除的原因，再看最近一次評估。"""
+    if withdrawn:
+        return "作者或 arXiv 已撤回這篇論文"
     if not paper.abstract:
         return "沒有摘要，系統無法評估"
     if own["worth_reading"] is not None or own["reading_state"]:

@@ -10,7 +10,7 @@ from autolit.core.llm import (
     complete_and_log,
 )
 from autolit.core.models import FetchReport, Paper, PubStatus
-from autolit.core.papers import get_paper, get_papers, upsert_paper
+from autolit.core.papers import get_paper, get_papers, upsert_paper, withdrawn_papers
 from autolit.core.scoring import (
     Preference,
     RankerParams,
@@ -46,4 +46,5 @@ __all__ = [
     "quote_in_text",
     "ranker_version",
     "upsert_paper",
+    "withdrawn_papers",
 ]

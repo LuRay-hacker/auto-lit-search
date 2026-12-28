@@ -24,10 +24,14 @@ def jobs(ctx: Context) -> dict[str, Job]:
 
 def _fetch(ctx: Context) -> Batch:
     """Crossref 依相關度排序，取前 500 筆後再用標題比對。它的回應很慢，相鄰主題併成一次查。"""
-    on_topic = TopicFilter(ctx.settings.topics)
+    on_topic = TopicFilter(ctx.settings)
     batch, seen = Batch(), set()
-    topics = ctx.settings.topics
-    for term in (" ".join(topics.core_terms), " ".join(topics.adjacent_terms)):
+    topics, rules = ctx.settings.topics, ctx.settings.sources
+    more = [*rules.match_phrases, *(t for rule in rules.match_combined for t in rule.title)]
+    for terms in (topics.core_terms, topics.adjacent_terms, more):
+        if not terms:
+            continue
+        term = " ".join(terms)
         params = {
             "filter": f"from-pub-date:{ctx.today - _WINDOW},type:book-chapter",
             "query.container-title": "Computer Vision ECCV",

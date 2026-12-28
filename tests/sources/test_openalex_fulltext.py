@@ -168,13 +168,13 @@ def test_jmlr_volume(settings):
     page = b"""<dl><dt>A Theory of RAG</dt><dd><b><i>Ann Lee, Bo Chen</i></b>; (1):1, 2026.
     [<a href='/papers/v27/1.html'>abs</a>][<a href='/papers/volume27/1/1.pdf'>pdf</a>]</dl>
     <dl><dt>Other</dt><dd><i>C</i>[<a href='/papers/v27/2.html'>abs</a>]</dl>"""
-    batch = jmlr.parse_volume(page, 2026, TopicFilter(settings.topics))
+    batch = jmlr.parse_volume(page, 2026, TopicFilter(settings))
     [record] = batch.records
     assert record.paper.authors == ["Ann Lee", "Bo Chen"]
     assert record.paper.pdf_url == "https://www.jmlr.org/papers/volume27/1/1.pdf"
     assert (record.external_id, record.paper.venue) == ("v27/1.html", "JMLR 2026")
     with pytest.raises(SourceError):
-        jmlr.parse_volume(b"<html></html>", 2026, TopicFilter(settings.topics))
+        jmlr.parse_volume(b"<html></html>", 2026, TopicFilter(settings))
 
 
 def test_fulltext_is_read_once(db, settings, web):

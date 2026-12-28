@@ -31,7 +31,7 @@ def _fetch(ctx: Context) -> Batch:
             if year == ctx.today.year:
                 continue
             raise
-        part = parse_volume(body, year, TopicFilter(ctx.settings.topics))
+        part = parse_volume(body, year, TopicFilter(ctx.settings))
         for record in part.records:
             record.paper.abstract = parse_abstract(ctx.http.get(record.paper.landing_url))
             batch.records.append(record)

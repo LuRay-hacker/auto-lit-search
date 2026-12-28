@@ -68,6 +68,12 @@ class Paper(BaseModel):
         if self.doi and self.doi.startswith("10.48550/"):
             self.arxiv_id = self.arxiv_id or normalize_arxiv_id(self.doi)
             self.doi = None
+        # 只知道年份時，資料來源常填 1 月 1 日。不當成真的日期，避免誤導與錯誤的先後比較。
+        # 預印本的日期是投稿日，照實保留。
+        day = self.published_at
+        if day and self.pub_status is PubStatus.PUBLISHED and (day.month, day.day) == (1, 1):
+            self.year = self.year or day.year
+            self.published_at = None
         return self
 
 

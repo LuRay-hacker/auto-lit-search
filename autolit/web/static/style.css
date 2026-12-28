@@ -55,6 +55,7 @@ main { max-width: 1000px; margin: 0 auto; padding: 20px 20px 96px; }
 .authors { font-size: .9rem; }
 .status { padding: 1px 9px; border: 1px solid currentColor; border-radius: 5px; font-weight: 600; }
 .status.published { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.status.withdrawn { color: var(--warn); }
 .status.claimed { color: var(--warn); }
 
 .reason { margin: 16px 0 12px; }

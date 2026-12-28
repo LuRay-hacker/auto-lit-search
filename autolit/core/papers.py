@@ -9,7 +9,7 @@ from typing import Literal
 
 from autolit.core.db import Database
 from autolit.core.models import Paper, PubStatus
-from autolit.core.text import author_key, title_key
+from autolit.core.text import author_key, says_withdrawn, title_key
 
 _IDS = ("doi", "arxiv_id", "acl_id", "openalex_id")
 _FIELDS = tuple(name for name in Paper.model_fields if name != "id")
@@ -33,6 +33,16 @@ def get_paper(db: Database, paper_id: int) -> Paper | None:
 def get_papers(db: Database, paper_ids: Iterable[int]) -> list[Paper]:
     """依傳入順序回傳，略過不存在的編號。"""
     return [paper for pid in paper_ids if (paper := get_paper(db, pid))]
+
+
+def withdrawn_papers(db: Database) -> set[int]:
+    """作者或 arXiv 已撤回的預印本。另有正式發表版本的不算。"""
+    rows = db.all(
+        "SELECT s.paper_id, s.raw FROM paper_sources s JOIN papers p ON p.id = s.paper_id "
+        "WHERE s.source = 'arxiv' AND p.pub_status <> 'published' AND s.raw LIKE '%withdrawn%'"
+    )
+    raws = [(row["paper_id"], json.loads(row["raw"])) for row in rows]
+    return {pid for pid, raw in raws if raw.get("withdrawn") or says_withdrawn(raw.get("comment"))}
 
 
 def _find_matches(db: Database, paper: Paper) -> list[Paper]:
@@ -186,4 +196,4 @@ def upsert_paper(
     return paper_id, outcome
 
 
-__all__ = ["PubStatus", "get_paper", "get_papers", "upsert_paper"]
+__all__ = ["PubStatus", "get_paper", "get_papers", "upsert_paper", "withdrawn_papers"]

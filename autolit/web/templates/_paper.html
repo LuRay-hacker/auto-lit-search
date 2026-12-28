@@ -1,6 +1,7 @@
-{% macro meta(paper) %}
+{% macro meta(paper, withdrawn=false) %}
 <p class="meta">
   <span class="status {{ paper.pub_status.value }}" {% if paper.pub_evidence %}title="依據：{{ paper.pub_evidence }}"{% endif %}>{{ paper.pub_status.label }}</span>
+  {% if withdrawn %}<span class="status withdrawn" title="作者或 arXiv 已撤回這篇論文，內容可能有誤">已撤回</span>{% endif %}
   {% if paper.venue %}<span>{{ paper.venue }}</span>{% endif %}
   {% if paper.published_at %}<span>{{ paper.published_at }}</span>{% elif paper.year %}<span>{{ paper.year }}</span>{% endif %}
   {% if paper.citations is not none %}<span>引用 {{ paper.citations }} 次</span>{% endif %}

@@ -10,9 +10,10 @@ import httpx
 import pytest
 
 from autolit import sources
-from autolit.core import PubStatus
+from autolit.core import PubStatus, withdrawn_papers
+from autolit.iterate import status
 from autolit.sources import acl, arxiv, paperlists
-from autolit.sources.base import TopicFilter
+from autolit.sources.base import Context, TopicFilter, editions
 from autolit.sources.http import Http, NotFound, SourceError
 
 CORE = ["arxiv", "acl", "paperlists"]
@@ -137,9 +138,10 @@ def test_since_continues_from_last_success(db, small, web):
     state = small.data_dir / "cache" / "fetch_state.json"
     last = date.today() - timedelta(days=30)
     state.write_text(json.dumps({"arxiv": last.isoformat()}), encoding="utf-8")
+    calls.clear()
     sources.fetch(db, small, sources=["arxiv"])
     expected = f"{last - timedelta(days=3):%Y%m%d}0000"
-    assert expected in calls[-1].url.params["search_query"]
+    assert expected in calls[0].url.params["search_query"]
 
 
 def test_arxiv_incomplete_pages_fail(tmp_path, web):
@@ -177,7 +179,7 @@ def test_publication_claim(comment, journal, status, venue):
 
 
 def test_acl_parse(settings):
-    batch = acl.parse_collection(ACL_XML, TopicFilter(settings.topics))
+    batch = acl.parse_collection(ACL_XML, TopicFilter(settings))
     [record] = batch.records
     assert record.paper.title == "A RAG Paper"
     assert record.paper.published_at == date(2026, 7, 1)
@@ -186,9 +188,7 @@ def test_acl_parse(settings):
 
 
 def test_paperlists_only_accepted(settings):
-    batch = paperlists.parse_list(
-        json.dumps(ROWS).encode(), "icml2026", TopicFilter(settings.topics)
-    )
+    batch = paperlists.parse_list(json.dumps(ROWS).encode(), "icml2026", TopicFilter(settings))
     assert [r.paper.title for r in batch.records] == ["Accepted RAG"]
     assert batch.records[0].external_id == "icml2026:aaa"
     assert batch.skipped == {"未錄取或狀態不明": 3, "非主會議": 1, "不符合主題詞": 1}
@@ -226,14 +226,109 @@ def test_paperlists_missing_details_come_from_arxiv(db, small, web):
         ("retrieval augmented LMs", True),
         ("LightRAG and RAGs", True),
         ("GraphRAG", True),
-        ("Agent memories", False),
+        ("Agent memories", True),
+        ("Memory-efficient serving of LLM agents", False),
+        ("GPU memory allocation", False),
+        ("Childhood memories", False),
+        ("Training a search agent", True),
+        ("A passage reranker", True),
+        ("Re-ranking products", False),
+        ("Image retrieval with LLMs", False),
         ("Dense retrieval", True),
         ("DRAG force on fragments", False),
         ("a rag doll", False),
     ],
 )
 def test_topic_filter(settings, text, expected):
-    assert TopicFilter(settings.topics)(text) is expected
+    assert TopicFilter(settings)(text) is expected
+
+
+def test_combined_rules_look_at_title_and_abstract(settings):
+    on_topic = TopicFilter(settings)
+    assert on_topic("Consolidating Memory", "We study LLM agents.")
+    # 只在摘要順帶提到 memory 的不收。
+    assert not on_topic("Consolidation", "LLM agents run out of memory.")
+    settings.sources.match_phrases = settings.sources.match_combined = []
+    assert not TopicFilter(settings)("Consolidating Memory", "We study LLM agents.")
+
+
+def test_arxiv_filters_locally_and_splits_long_ranges(db, small, web):
+    routes, calls = web
+    routes["export.arxiv.org"] = feed(entry(), entry("2612.00002", "Protein Folding"))
+    since = date.today() - timedelta(days=13)
+    report = sources.fetch(db, small, sources=["arxiv"], since=since)
+    assert (report.inserted, report.skipped) == (1, 1)
+    queries = [c.url.params["search_query"] for c in calls]
+    assert len(queries) == 2 and "ti:" not in queries[0]
+    assert f"{since:%Y%m%d}0000 TO {since + timedelta(days=6):%Y%m%d}2359" in queries[0]
+    assert f"{since + timedelta(days=7):%Y%m%d}0000 TO {date.today():%Y%m%d}2359" in queries[1]
+    # 整個分類的資料很大，不留在快取。
+    assert not list((small.data_dir / "cache" / "http").glob("*.bin"))
+
+
+@pytest.mark.parametrize(
+    ("today", "years"),
+    [
+        (date(2026, 10, 31), [2026, 2025]),
+        (date(2026, 12, 28), [2026, 2025, 2027]),
+        (date(2027, 1, 5), [2027, 2026]),
+        (date(2027, 6, 15), [2027, 2026]),
+    ],
+)
+def test_conference_years_follow_the_date(settings, today, years):
+    context = Context(settings, None, lambda _: today, today)
+    names = settings.sources.acl_events
+    assert {"acl", "emnlp", "naacl"} <= set(names)
+    assert set(acl.jobs(context)) == {f"acl:{n}-{y}" for n in names for y in years}
+    lists = settings.sources.paperlists
+    assert set(paperlists.jobs(context)) == {f"paperlists:{n}{y}" for n in lists for y in years}
+
+
+def test_year_can_still_be_fixed():
+    assert editions(["acl-2024", "cl"], date(2027, 6, 1), "-") == ["acl-2024", "cl-2027", "cl-2026"]
+
+
+def test_unpublished_list_is_checked_again_next_week_only(db, small, web):
+    routes, _ = web
+    report = sources.fetch(db, small, sources=["acl", "paperlists"])
+    assert set(report.errors) == {"acl:acl-2026", "paperlists:icml2026"}
+    assert not status.incomplete(small, report.errors)
+    # 曾經抓到的名單突然消失才算失敗。
+    routes["2026.acl.xml"] = ACL_XML
+    sources.fetch(db, small, sources=["acl"])
+    routes.clear()
+    for cached in (small.data_dir / "cache" / "http").iterdir():
+        cached.unlink()
+    assert status.incomplete(small, sources.fetch(db, small, sources=["acl"]).errors)
+
+
+def test_large_file_not_synced_yet_is_a_failure(db, small, web):
+    routes, _ = web
+    routes["raw.githubusercontent.com"] = b"version https://git-lfs.github.com/spec/v1\n"
+    report = sources.fetch(db, small, sources=["paperlists"])
+    assert status.incomplete(small, report.errors)
+
+
+def test_paper_withdrawn_later_is_labelled(db, small, web):
+    """推薦後才撤回的論文，每天補資料時會發現。"""
+    routes, _ = web
+    routes["export.arxiv.org"] = feed(entry())
+    sources.fetch(db, small, sources=["arxiv"])
+    assert withdrawn_papers(db) == set()
+    run = db.execute("INSERT INTO runs (kind) VALUES ('recommend')").lastrowid
+    db.execute(
+        "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+        "VALUES (?, 1, 1, 'ranked', 'x')",
+        (run,),
+    )
+    note = "<arxiv:comment>This paper has been withdrawn by the authors</arxiv:comment>"
+    routes["export.arxiv.org"] = feed(entry(extra=note))
+    routes["api.openalex.org"] = b'{"results": [], "meta": {"count": 0}}'
+    sources.enrich(db, small, [1])
+    assert withdrawn_papers(db) == {1}
+    # 之後有正式發表的版本，就不再視為撤回。
+    db.execute("UPDATE papers SET pub_status = 'published'")
+    assert withdrawn_papers(db) == set()
 
 
 def test_http_cache_etag_and_retry(tmp_path, web):

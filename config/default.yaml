@@ -23,8 +23,44 @@ topics:
 sources:
   arxiv_categories: [cs.CL, cs.IR, cs.AI, cs.LG]
   since_days: 7
-  acl_events: [acl-2026, emnlp-2026, eacl-2026, aacl-2026, findings-2026, tacl-2026, cl-2026]
-  paperlists: [iclr2026, icml2026, nips2026, colm2026, nips2025]
+  # 會議名單只寫名稱，年份依日期推算：今年與前一年，11 月起加上隔年。也可寫成 acl-2026 指定年份。
+  acl_events: [acl, emnlp, naacl, eacl, aacl, findings, tacl, cl]
+  paperlists: [iclr, icml, nips, colm]
+  # 以下只決定要收進哪些論文，與 topics 的主題詞任一符合就收。不會給模型看，修改後既有評估仍有效。
+  # 標題或摘要出現任一詞組：
+  match_phrases:
+    - search agent
+    - deep search
+    - conversational search
+    - context compression
+    - context compaction
+    - late interaction retrieval
+    - late interaction retriever
+    - dense retriever
+    - neural retrieval
+    - neural retriever
+    - LLM retriever
+    - LLM based retriever
+    - LLM reranker
+    - LLM based reranker
+    - listwise reranking
+    - document reranking
+  # 標題出現 title 任一詞，且標題或摘要出現 with 任一詞，且標題沒有 without 的詞：
+  match_combined:
+    - title: [memory, memories]
+      with: [agent, conversational, long term memory, personal memory]
+      without: [KV, GPU, serving, memory efficient, memory constrained, associative memory,
+                memory safety, thread-safety, robot, video, vision language action, VLA, world model]
+    - title: [reranking, reranker, re-ranking, re-ranker]
+      with: [retrieval, LLM, language model, document, passage, query]
+      without: [recommendation, image]
+    - title: [retrieval, retriever]
+      with: [LLM, language model, document, passage]
+      without: [image, video, music, audio, protein, molecule, trajectory, recommendation,
+                generative retrieval, person, handwriting]
+    - title: [knowledge graph, graph-grounded]
+      with: [LLM, language model, agent]
+      without: [traffic, multi-modal, extraction, construction]
 
 funnel:
   # 每次最多新評估幾篇摘要、新讀幾篇全文。評估過的論文會留在候補，不重複呼叫模型。

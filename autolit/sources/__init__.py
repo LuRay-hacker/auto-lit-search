@@ -138,10 +138,25 @@ class _State:
 def enrich(db: Database, settings: Settings, paper_ids: list[int]) -> int:
     """用 OpenAlex 補上引用數、發表狀態、識別碼與公開 PDF，回傳有更新的篇數。
 
+    同時重新核對所有推薦過的 arXiv 論文，發現後來才撤回的。
+
     重複論文可能因此合併，編號較大的一筆會消失，呼叫端應重新讀取。
     """
     with Http(settings.data_dir / "cache" / "http") as http:
-        return _enrich(db, settings, http, paper_ids)
+        updated = _enrich(db, settings, http, paper_ids)
+        _recheck_arxiv(db, http)
+    return updated
+
+
+def _recheck_arxiv(db: Database, http: Http) -> None:
+    rows = db.all(
+        "SELECT DISTINCT p.arxiv_id FROM papers p JOIN recommendations r ON r.paper_id = p.id "
+        "WHERE p.arxiv_id IS NOT NULL AND p.pub_status <> 'published' ORDER BY p.arxiv_id"
+    )
+    for record in arxiv.lookup(http, [row["arxiv_id"] for row in rows]):
+        upsert_paper(
+            db, record.paper, source="arxiv", external_id=record.external_id, raw=record.raw
+        )
 
 
 def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) -> int:

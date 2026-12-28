@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from autolit.core import Database, RankerParams, Settings
+from autolit.core import Database, RankerParams, Settings, withdrawn_papers
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 
 _RRF_K = 60
@@ -31,7 +31,7 @@ def candidate_pool(
 ) -> list[int]:
     """近期新論文，加上尚未推薦、使用者也沒有標記過的已發表論文。
 
-    專家代評值得讀的仍可推薦給使用者。
+    專家代評值得讀的仍可推薦給使用者。已撤回的論文不列入。
     """
     last = db.one(
         "SELECT max(started_at) AS at FROM runs WHERE kind = 'recommend' AND status = 'done'"
@@ -62,7 +62,8 @@ def candidate_pool(
         """,
         {"cutoff": cutoff, "late": late, "all": int(include_recommended)},
     )
-    return [row["id"] for row in rows]
+    withdrawn = withdrawn_papers(db)
+    return [row["id"] for row in rows if row["id"] not in withdrawn]
 
 
 def new_papers(db: Database, settings: Settings, pool: list[int]) -> list[int]:

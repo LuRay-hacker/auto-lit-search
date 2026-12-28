@@ -8,7 +8,7 @@ from functools import partial
 from lxml import etree
 
 from autolit.core import Paper, PubStatus
-from autolit.sources.base import Batch, Context, Job, Record, TopicFilter
+from autolit.sources.base import Batch, Context, Job, Record, TopicFilter, editions
 from autolit.sources.http import SourceError
 
 XML_URL = "https://raw.githubusercontent.com/acl-org/acl-anthology/master/data/xml/{}.xml"
@@ -27,17 +27,17 @@ _MONTHS = (
 
 
 def jobs(ctx: Context) -> dict[str, Job]:
-    return {
-        f"acl:{event}": partial(_fetch, ctx, event) for event in ctx.settings.sources.acl_events
-    }
+    events = editions(ctx.settings.sources.acl_events, ctx.today, "-")
+    return {f"acl:{event}": partial(_fetch, ctx, event) for event in events}
 
 
 def _fetch(ctx: Context, event: str) -> Batch:
     name, _, year = event.rpartition("-")
     if not name or not year.isdigit():
         raise SourceError(f"acl_events 的格式應為「會議-年份」：{event}")
+    # 尚未公開的名單會得到 NotFound，由執行狀態標示為「尚未公開」。
     body = ctx.http.get(XML_URL.format(f"{year}.{name}"))
-    return parse_collection(body, TopicFilter(ctx.settings.topics))
+    return parse_collection(body, TopicFilter(ctx.settings))
 
 
 def parse_collection(body: bytes, on_topic: TopicFilter) -> Batch:

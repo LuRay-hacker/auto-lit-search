@@ -23,11 +23,21 @@ class Topics(_Section):
     adjacent_terms: list[str]
 
 
+class Combined(_Section):
+    """詞組同時出現才算符合，避免 memory、retrieval 這類常見字單獨成立。"""
+
+    title: list[str] = Field(min_length=1)
+    with_: list[str] = Field(min_length=1, alias="with")
+    without: list[str] = Field(default_factory=list)
+
+
 class Sources(_Section):
     arxiv_categories: list[str]
     since_days: int = Field(gt=0)
     acl_events: list[str]
     paperlists: list[str]
+    match_phrases: list[str] = Field(default_factory=list)
+    match_combined: list[Combined] = Field(default_factory=list)
 
 
 class Funnel(_Section):

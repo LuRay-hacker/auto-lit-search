@@ -29,7 +29,7 @@
       <h3 class="title" lang="en">{{ i.paper.title }}</h3>
       <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% else %}<span class="tag">沒有推薦</span>　{{ i.why_not }}{% endif %}</p>
     </summary>
-    {{ p.meta(i.paper) }}
+    {{ p.meta(i.paper, i.withdrawn) }}
     {{ p.expert(i.expert) }}
     {% if i.picks %}<p>推薦紀錄：{% for r in i.picks %}<a href="/runs/{{ r.run_id }}">{{ r.created_at | local_time }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
     <p class="abstract" lang="en">{{ i.paper.abstract or "（沒有摘要）" }}</p>
