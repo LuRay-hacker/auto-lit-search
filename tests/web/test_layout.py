@@ -67,3 +67,20 @@ def test_calibration_uses_the_same_step_buttons(client, db):
     previous, following = re.findall(r"<a[^>]*aria-label=\"[上下]一篇\"[^>]*>", html)
     assert 'aria-disabled="true"' in previous and "href" not in previous
     assert "data-next" in following and "n=2" in following
+
+
+def test_tour_is_offered_on_every_page_without_needing_scripts(client, db):
+    for url in ("/", "/library", "/proposals", "/quality", "/history", "/nope"):
+        html = client.get(url).text
+        # 詢問視窗預設關閉；重看教學的按鈕在側欄和「更多」各一個，沒有 JavaScript 時隱藏。
+        assert '<dialog id="tour-ask"' in html and "<dialog open" not in html
+        assert html.count("data-tour hidden>") == 2 and "/static/tour.js?v=" in html
+        assert "以後不用再問" in html and " checked" not in html.split("data-tour-never")[1][:20]
+
+
+def test_tour_script_cannot_change_data(client):
+    script = client.get("/static/tour.js").text
+    assert script and not re.search(r"fetch|XMLHttpRequest|sendBeacon|submit|/api/", script)
+    # 教學會前往的頁面都要存在。
+    for page in set(re.findall(r'page: "([^"]+)"', script)):
+        assert client.get(page).status_code == 200

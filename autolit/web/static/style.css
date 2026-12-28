@@ -46,9 +46,11 @@ main { max-width: 1000px; margin: 0 auto; padding: 40px 20px 96px; }
 .side nav { display: flex; flex: 1; flex-direction: column; gap: 2px; }
 .side hr { width: 100%; margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
 .side .tools { margin-top: auto; padding-top: 24px; }
-.side .tools a { color: var(--muted); }
-.side nav a, .menu > div a { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 10px; color: var(--ink); font-size: 14px; font-weight: 500; text-decoration: none; transition: background .15s; }
-.side nav a:hover, .side nav a[aria-current], .menu > div a:hover, .menu > div a[aria-current] { background: var(--chip); color: var(--ink); }
+.side .tools :is(a, .help) { color: var(--muted); }
+.help { width: 100%; border: 0; background: none; }
+.help[hidden], .ask [hidden] { display: none !important; }
+:is(.side nav, .menu > div) :is(a, .help) { display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px; border-radius: 10px; color: var(--ink); font-size: 14px; font-weight: 500; text-decoration: none; transition: background .15s; }
+:is(.side nav, .menu > div) :is(a:hover, a[aria-current], .help:hover) { background: var(--chip); color: var(--ink); }
 .side .count, .menu .count { margin-left: auto; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .top {
   position: sticky; top: 0; z-index: 10; display: flex; gap: 24px; align-items: center; min-height: 60px;
@@ -63,6 +65,30 @@ main { max-width: 1000px; margin: 0 auto; padding: 40px 20px 96px; }
 .menu > summary { padding-right: 32px; }
 .menu > summary::after { right: 10px; }
 .menu > div { position: absolute; top: calc(100% + 8px); right: 0; width: 200px; padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: 0 8px 24px rgb(0 0 0 / .16); }
+
+/* 新手教學 */
+dialog { color: var(--body); }
+.ask { width: min(400px, calc(100% - 32px)); padding: 28px; border: 0; border-radius: 20px; background: var(--card); box-shadow: 0 16px 48px rgb(0 0 0 / .24); }
+.ask::backdrop { background: rgb(0 0 0 / .45); }
+.ask p { margin-top: 8px; }
+.ask-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 20px 0 16px; }
+.ask-buttons button { height: 42px; margin: 0; font-size: 15px; font-weight: 600; }
+.ask label { display: flex; gap: 8px; align-items: center; width: fit-content; padding: 4px 0; color: var(--muted); font-size: 14px; cursor: pointer; }
+.ask input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#tour { position: fixed; inset: 0; width: 100%; max-width: none; height: 100%; max-height: none; padding: 0; border: 0; overflow: hidden; background: none; }
+#tour::backdrop { background: none; }
+/* 目標處留亮，其餘用陰影蓋住。沒有目標時大小是 0，整頁都變暗。 */
+.spot { position: absolute; border-radius: 12px; outline: 2px solid var(--accent); box-shadow: 0 0 0 200vmax rgb(0 0 0 / .45); transition: left .2s, top .2s, width .2s, height .2s; }
+.spot.none { outline: 0; }
+.tip { position: absolute; display: flex; flex-direction: column; justify-content: space-between; width: 320px; max-width: calc(100% - 24px); min-height: 204px; padding: 20px; border-radius: 16px; background: var(--card); box-shadow: 0 8px 32px rgb(0 0 0 / .24); }
+.tip h2 { font-size: 17px; }
+.tip p { margin-top: 8px; font-size: 14.5px; line-height: 1.7; }
+.tip-buttons { display: grid; grid-template-columns: auto 1fr 68px 68px; gap: 8px; align-items: center; margin-top: 16px; }
+.tip-buttons button { height: 38px; min-width: 0; margin: 0; padding: 0; font-size: 14px; font-weight: 500; }
+.tip-buttons .quit { border: 0; background: none; color: var(--muted); }
+.tip-buttons .quit:hover { color: var(--ink); }
+.tip-buttons span { color: var(--muted); font-size: 13px; text-align: center; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tip-buttons [aria-disabled="true"] { opacity: .4; cursor: default; }
 
 /* 頁首 */
 .heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 24px; }
@@ -321,7 +347,7 @@ th { color: var(--muted); font-size: 13.5px; font-weight: 500; }
   .top .long, .menu > summary::after { display: none; }
   .menu { position: static; }
   .menu > div { top: auto; right: 8px; bottom: calc(100% + 8px); left: 8px; width: auto; }
-  .menu > div a { height: 48px; }
+  .menu > div :is(a, .help) { height: 48px; }
   #toast { bottom: calc(72px + env(safe-area-inset-bottom)); }
   .heading { align-items: start; flex-direction: column; gap: 12px; }
   .panel { padding: 18px; }
