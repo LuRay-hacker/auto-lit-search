@@ -12,7 +12,7 @@
         {% if c.old %}<span class="tag">舊論文</span>{% endif %}
         {% if c.rescued %}<span class="tag partial">AI 專家補選</span>{% endif %}
         <span class="tag {{ "" if worth is none else ("yes" if worth else "no") }}">{{ "AI 專家尚未判斷" if worth is none else ("AI 專家：值得讀" if worth else "AI 專家：不值得讀") }}</span>
-        <span class="tag {{ "yes" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
+        <span class="tag {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
         <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>
       </p>
       <h3 class="title" lang="en">{{ c.paper.title }}</h3>
@@ -58,8 +58,9 @@
 </article>
 {% endmacro %}
 {% block main %}
-{% if health and health.state %}{% include "_status.html" %}{% endif %}
+{% if health and health.state %}{% include "_problems.html" %}{% endif %}
 {% if not run %}
+{% if health and health.state %}{% include "_status.html" %}{% endif %}
 <section class="empty">
   <h1>還沒有推薦清單</h1>
   <p>先抓取論文，再產生推薦。完成後重新整理這一頁。</p>
@@ -79,6 +80,7 @@ uv run autolit recommend</pre>
   </div>
   {% if cards %}<p class="progress">{{ expert }}</p>{% endif %}
 </div>
+{% if health and health.state %}{% include "_status.html" %}{% endif %}
 {% if merged %}<nav class="tabs" aria-label="清單"><a href="/" aria-current="page">每日推薦</a><a href="/library?list=new">所有新論文（篩選與排序）</a><a href="/library?list=later">稍後讀</a></nav>{% endif %}
 {% if directions and (directions.tracked or directions.pending) %}
 <section class="directions" aria-label="研究方向">
@@ -120,7 +122,7 @@ uv run autolit recommend</pre>
 {% set recent = others | rejectattr("daily") | first %}
 {% if merged and recent and (today - recent.date).days < 7 %}<p class="notice info">最近一份每週清單有 {{ recent.count }} 篇，<a href="/runs/{{ recent.id }}">在這裡查看</a>。</p>{% endif %}
 {% if others %}
-<details class="past"><summary>其他清單（{{ others | length }}）</summary><ul>
+<details class="past"><summary>其他清單（{{ others | length }}）</summary><ul class="list panel">
 {% for r in others %}<li><a href="/runs/{{ r.id }}">{{ (r.finished_at or r.started_at) | local_time }}</a> · {{ "每日" if r.daily else "每週" }} · {{ r.count }} 篇</li>{% endfor %}
 </ul></details>
 {% endif %}

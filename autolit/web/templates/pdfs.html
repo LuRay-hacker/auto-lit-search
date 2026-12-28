@@ -6,20 +6,22 @@
   <h1>匯入 PDF</h1>
   <p>把自己下載的論文 PDF 放進下面的資料夾，再重新整理這一頁。檔名不用改，系統會自動配對。</p>
 </div></div>
+<div class="files">
 <pre>{{ folder }}</pre>
 <p class="scope">已推薦的論文會在接下來的每日流程優先讀，計入每天的全文篇數上限。系統只讀取檔案，不會移動或刪除。</p>
 {% if failed %}
 <h2>沒有配對成功（{{ failed | length }}）</h2>
-<ul>{% for pdf in failed %}<li><strong>{{ pdf.name }}</strong>：{{ pdf.problem }}</li>{% endfor %}</ul>
+<ul class="list">{% for pdf in failed %}<li><strong>{{ pdf.name }}</strong><small>{{ pdf.problem }}</small></li>{% endfor %}</ul>
 <p>確定是下方清單中的哪一篇時，可以把檔名改成「paper-編號.pdf」，例如 paper-123.pdf。</p>
 {% endif %}
 {% if matched %}
 <h2>已配對（{{ matched | length }}）</h2>
-<ul>{% for m in matched %}<li>{{ m.name }}：{{ title(m.paper) }}（{{ m.state }}）</li>{% endfor %}</ul>
+<ul class="list">{% for m in matched %}<li>{{ title(m.paper) }}<small>{{ m.name }} · {{ m.state }}</small></li>{% endfor %}</ul>
 {% endif %}
 <h2>缺全文的推薦論文（{{ missing | length }}）</h2>
 {% if missing %}
 <p>點標題開啟官方頁面。ACM 的論文多半可免費下載，IEEE 等通常要登入學校帳號。</p>
-<ul>{% for paper in missing %}<li>{{ title(paper) }}{% if paper.venue %} · {{ paper.venue }}{% endif %} · 編號 {{ paper.id }}</li>{% endfor %}</ul>
+<ul class="list">{% for paper in missing %}<li>{{ title(paper) }}<small>{% if paper.venue %}{{ paper.venue }} · {% endif %}編號 {{ paper.id }}</small></li>{% endfor %}</ul>
 {% else %}<p>目前沒有。</p>{% endif %}
+</div>
 {% endblock %}

@@ -1,0 +1,11 @@
+{% if health.state == "running" %}<p class="notice">新的推薦正在產生，或上次執行中斷。{% if run %}以下是較早完成的清單。{% endif %}</p>{% endif %}
+{% if health.problems %}
+<div class="notice" role="status">
+  {% for x in health.problems %}
+  <div class="problem"><p><strong>{{ x.title }}</strong>：{{ x.why }}{{ x.effect }}</p><p>{{ x.todo }}</p>
+  {% if x.raw %}<details><summary>原始訊息</summary><p>{{ x.raw }}</p></details>{% endif %}</div>
+  {% endfor %}
+  {% if health.gave_up %}<p class="problem"><strong>今天已失敗 {{ health.max_failures }} 次，不會再自動重試，明天會重新開始。</strong>處理好上面的問題後，也可以自己執行 uv run autolit daily。</p>{% endif %}
+  {% if health.state == "failed" and run %}<p class="problem">以下是較早完成的清單。</p>{% endif %}
+</div>
+{% endif %}
