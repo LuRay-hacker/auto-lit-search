@@ -13,11 +13,21 @@ from autolit.core.db import Database
 
 
 class LLMError(RuntimeError):
-    """呼叫失敗或輸出不合格。"""
+    """呼叫失敗或輸出不合格。code 是執行狀態中的原因代碼。"""
+
+    code = "model"
 
 
 class QuotaExhausted(LLMError):
     """額度用完。流程應保存進度並停止，等額度恢復後續跑。"""
+
+    code = "quota"
+
+
+class QuotaUnknown(QuotaExhausted):
+    """讀不到額度。為避免產生費用，視同額度用完。"""
+
+    code = "quota_unknown"
 
 
 class LLMResult(BaseModel):

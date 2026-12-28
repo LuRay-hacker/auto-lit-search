@@ -26,6 +26,7 @@ from autolit.ranking.abstract_eval import (
     integer_schema,
     join_reason,
     object_schema,
+    scoring_text,
     topic_text,
     version_tag,
 )
@@ -151,8 +152,7 @@ class DeepItem:
 
 
 def _version(name: str, settings: Settings, prompt: str, schema: dict[str, Any]) -> str:
-    content = prompt + json.dumps(schema, sort_keys=True) + topic_text(settings)
-    return version_tag(name, content)
+    return version_tag(name, scoring_text(settings, prompt, schema))
 
 
 def deep_version(settings: Settings) -> str:

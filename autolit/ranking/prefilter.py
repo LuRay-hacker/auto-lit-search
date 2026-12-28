@@ -12,6 +12,9 @@ from autolit.ranking.embedding import paper_vectors, topic_similarity
 _RRF_K = 60
 # 單一子題最多占初篩名額的比例，避免用詞特別固定的子題占滿名額。
 _MAX_SHARE = 6
+# 頂會存量每天的名額中，單一主題的上限，以及保留給其他主題的比例。
+_BACKLOG_SHARE = 0.25
+_BACKLOG_EXPLORE = 0.2
 # 晚到的預印本最多往前看幾天。
 _LATE = timedelta(days=30)
 
@@ -126,6 +129,45 @@ def cut(ranked: list[Ranked], keep: int) -> dict[int, str]:
         for r in ranked
         if r.paper_id not in kept_ids
     }
+
+
+def pick_backlog(
+    ranked: list[Ranked], plain: list[Ranked], keep: int, core_terms: list[str]
+) -> list[int]:
+    """從頂會存量選出今天要評估的論文。
+
+    多數依含偏好的排名；其餘依不含偏好的排名，優先給今天還沒選到的主題，避免越推越窄。
+    還有其他主題可選時，單一主題不超過上限。
+    """
+
+    def topic(item: Ranked) -> str:
+        # 核心詞只是同一主題的不同寫法。
+        return "core" if item.subtopic in core_terms else item.subtopic
+
+    most = max(1, int(keep * _BACKLOG_SHARE))
+    counts: Counter[str] = Counter()
+    chosen: dict[int, None] = {}
+
+    def take(item: Ranked) -> None:
+        chosen[item.paper_id] = None
+        counts[topic(item)] += 1
+
+    for item in ranked:
+        if len(chosen) >= keep - int(keep * _BACKLOG_EXPLORE):
+            break
+        if counts[topic(item)] < most:
+            take(item)
+    queues: dict[str, list[Ranked]] = {}
+    for item in plain:
+        if item.paper_id not in chosen:
+            queues.setdefault(topic(item), []).append(item)
+    while len(chosen) < keep and queues:
+        open_topics = [t for t in queues if counts[t] < most] or list(queues)
+        name = min(open_topics, key=lambda t: counts[t])
+        take(queues[name].pop(0))
+        if not queues[name]:
+            del queues[name]
+    return list(chosen)
 
 
 def baseline_scores(

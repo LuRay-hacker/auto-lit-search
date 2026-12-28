@@ -46,6 +46,7 @@ class Daily(_Section):
     """每日模式的上限。其餘規則沿用 funnel。"""
 
     evaluate: int = Field(gt=0)
+    backlog_evaluate: int = Field(ge=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
     backlog: int = Field(ge=0)

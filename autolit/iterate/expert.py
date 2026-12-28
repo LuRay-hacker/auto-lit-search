@@ -121,7 +121,8 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
                 worth += verdict
     if error and not judged:
         raise error
-    return {"judged": judged, "worth_reading": worth, "asked": len(papers)}
+    result = {"judged": judged, "worth_reading": worth, "asked": len(papers)}
+    return result | ({"error": str(error)[:200], "code": error.code} if error else {})
 
 
 _UNSEEN = (

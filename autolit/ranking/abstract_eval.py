@@ -32,10 +32,11 @@ REASON_RULES = """- plain_zh：用一句白話說明這篇在解決什麼問題�
 - idea_zh：一句，提出你推測可以怎麼延伸。這不是論文的結論，不要寫成論文已經證明。
 - 以上三項用繁體中文（台灣用語），專有名詞保留英文，不換行。"""
 _REASON_FIELDS = ("plain_zh", "did_zh", "idea_zh")
-# 只改說明文字、沒有改評分標準的版本，沿用舊版本的評估，不必重新消耗額度。
+# 沒有改評分標準的版本，沿用舊版本的評估，不必重新消耗額度。
 _SAME_SCORING = {
-    "abstract-8caae7e454": "abstract-aabde9a1d0",
-    "deep-455e8b0912": "deep-0251a018a4",
+    "abstract-ba0397d9cf": "abstract-aabde9a1d0",
+    "deep-831c6bcbf7": "deep-0251a018a4",
+    "review-a34a20331b": "review-729cd028e3",
 }
 
 _PROMPT = (
@@ -136,9 +137,15 @@ SCHEMA = object_schema(
 
 
 def prompt_version(settings: Settings) -> str:
-    """提示、格式或主題改變時會得到新版本，舊評估不會被誤用。"""
-    content = _PROMPT + json.dumps(SCHEMA, sort_keys=True) + topic_text(settings)
-    return version_tag("abstract", content)
+    """提示、格式或主題描述改變時會得到新版本，舊評估不會被誤用。
+
+    增減主題詞只影響找論文的範圍，不改變評分標準，因此不必重新評估幾千篇。
+    """
+    return version_tag("abstract", scoring_text(settings, _PROMPT, SCHEMA))
+
+
+def scoring_text(settings: Settings, prompt: str, schema: dict[str, Any]) -> str:
+    return prompt + json.dumps(schema, sort_keys=True) + settings.topics.description.strip()
 
 
 def topic_text(settings: Settings) -> str:

@@ -14,6 +14,7 @@ from autolit.core import (
     LLMResult,
     Paper,
     QuotaExhausted,
+    QuotaUnknown,
     open_db,
     ranker_version,
     upsert_paper,
@@ -378,7 +379,7 @@ def flow(monkeypatch):
         add_papers(db, 3)
         return FetchReport(fetched=3)
 
-    def recommend(db, settings, model, *, depth, limit, daily):
+    def recommend(db, settings, model, *, depth, limit, daily, taste):
         calls["limit"] = limit
         calls["recommend"] += 1
         if calls["fail"]:
@@ -605,3 +606,85 @@ def test_expert_failure_does_not_lose_the_recommendations(settings, flow, monkey
         row = db.one("SELECT status, stats FROM runs WHERE kind = 'daily'")
         assert row["status"] == "done"
         assert "額度用完" in json.loads(row["stats"])["steps"]["expert"]["error"]
+
+
+def saved_status(settings):
+    with open_db(settings) as db:
+        row = db.one("SELECT stats FROM runs WHERE kind = 'daily' ORDER BY id DESC LIMIT 1")
+        return json.loads(row["stats"])["status"]
+
+
+def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
+    flow["fail"] = False
+    fetched = FetchReport(
+        by_source={"jmlr": 1, "acl:acl-2026": 2},
+        errors={
+            "acl:emnlp-2026": "raw.githubusercontent.com 沒有這份資料（404）：x",
+            "eccv": "api.crossref.org 連線失敗：逾時",
+        },
+    )
+    monkeypatch.setattr(sources, "fetch", lambda *a, **k: fetched)
+    monkeypatch.setattr(
+        expert, "judge_new", lambda *a: {"judged": 1, "worth_reading": 1, "asked": 3}
+    )
+    recommend = ranking.recommend
+
+    def with_stats(db, *args, **kwargs):
+        run = recommend(db, *args, **kwargs)
+        stats = {
+            "reviewed": 0,
+            "review_error": "額度剩 9%",
+            "review_code": "quota",
+            "backlog": {"total": 100, "evaluated": 40, "limit": 40, "code": None, "picked": []},
+        }
+        db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run))
+        return run
+
+    monkeypatch.setattr(ranking, "recommend", with_stats)
+    iterate.run_weekly(settings, "daily")
+    status = saved_status(settings)
+    states = {name: item["state"] for name, item in status["sources"].items()}
+    assert states["acl:emnlp-2026"] == "not_published" and states["eccv"] == "failed"
+    assert states["jmlr"] == states["arxiv"] == "ok" and states["openalex"] == "ok"
+    steps = {name: (item["state"], item["code"]) for name, item in status["steps"].items()}
+    assert steps["fetch"] == ("partial", "network")
+    assert steps["recommend"] == ("ok", None)
+    assert steps["review"] == ("failed", "quota")
+    assert steps["expert"] == ("partial", "model")
+    assert steps["proposals"] == ("failed", "model")
+    assert status["backlog"] == {
+        "remaining": 60, "evaluated": 40, "limit": 40, "code": None, "days_left": 2,
+    }  # fmt: skip
+
+
+def test_status_is_written_when_the_run_fails(settings, flow, monkeypatch):
+    def unknown(*args, **kwargs):
+        raise QuotaUnknown("無法確認訂閱額度")
+
+    monkeypatch.setattr(ranking, "recommend", unknown)
+    with pytest.raises(QuotaExhausted):
+        iterate.run_weekly(settings, "daily")
+    steps = saved_status(settings)["steps"]
+    assert steps["recommend"]["code"] == "quota_unknown"
+    assert steps["expert"]["state"] == steps["proposals"]["state"] == "pending"
+
+
+def test_unpublished_lists_do_not_cause_daily_refetching(settings, flow, monkeypatch):
+    flow["fail"] = False
+    errors = {"paperlists:nips2027": "githubusercontent.com 沒有這份資料（404）：x"}
+    calls = []
+
+    def fetch(db, settings, *, sources):
+        calls.append(sources)
+        return FetchReport(errors=errors)
+
+    monkeypatch.setattr(sources, "fetch", fetch)
+    for expected in (1, 1):
+        iterate.run_weekly(settings, "daily")
+        assert len(calls) == expected
+    with open_db(settings) as db:
+        db.execute("DELETE FROM runs")
+    errors["eccv"] = "連線失敗"
+    for expected in (2, 3):
+        iterate.run_weekly(settings, "daily")
+        assert len(calls) == expected

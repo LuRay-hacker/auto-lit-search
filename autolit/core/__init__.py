@@ -1,7 +1,14 @@
 """M0 共用：其他模組只從這裡匯入共用型別。"""
 
 from autolit.core.db import Database, open_db
-from autolit.core.llm import LLMError, LLMProvider, LLMResult, QuotaExhausted, complete_and_log
+from autolit.core.llm import (
+    LLMError,
+    LLMProvider,
+    LLMResult,
+    QuotaExhausted,
+    QuotaUnknown,
+    complete_and_log,
+)
 from autolit.core.models import FetchReport, Paper, PubStatus
 from autolit.core.papers import get_paper, get_papers, upsert_paper
 from autolit.core.scoring import (
@@ -25,6 +32,7 @@ __all__ = [
     "Preference",
     "PubStatus",
     "QuotaExhausted",
+    "QuotaUnknown",
     "RankerParams",
     "RankerVersion",
     "Settings",

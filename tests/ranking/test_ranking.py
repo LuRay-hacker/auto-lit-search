@@ -528,7 +528,7 @@ def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
     no_fulltext.update(ids[::5])
     monkeypatch.setattr(settings.llm, "reviewer", None)
     monkeypatch.setattr(settings.daily, "min_quality", 10)
-    monkeypatch.setattr(settings.daily, "evaluate", 8)
+    monkeypatch.setattr(settings.daily, "backlog_evaluate", 8)
     monkeypatch.setattr(settings.daily, "deep", 2)
     picked = []
     for _ in range(5):
@@ -776,7 +776,7 @@ def test_daily_leaves_what_it_cannot_finish_for_tomorrow(db, settings, monkeypat
         db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
     )
     day1 = {r["paper_id"] for r in recs(db, first)}
-    assert len(day1) == 6 and day1.isdisjoint(new[6:])  # 由新到舊
+    assert len(day1 & set(new)) == 6 and day1.isdisjoint(new[6:])  # 由新到舊
     second = ranking.recommend(
         db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
     )
@@ -837,3 +837,86 @@ def test_new_papers_without_a_reading_slot_are_read_later(db, settings, monkeypa
     llm = FakeProvider(same_score)
     ranking.recommend(db, settings, llm, depth="deep", limit=5, daily=True)
     assert missed in deep_ids(llm)
+
+
+def run_stats(db, run_id):
+    return json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+
+
+def test_backlog_keeps_its_share_on_busy_days(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "evaluate", 5)
+    monkeypatch.setattr(settings.daily, "backlog_evaluate", 10)
+    old = {add(db, i) for i in range(35)}
+    new = {preprint(db, i) for i in range(40, 60)}
+    seen = set()
+    for total, evaluated in ((35, 10), (25, 10), (15, 10), (5, 5)):
+        llm = FakeProvider(same_score)
+        run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+        asked = {p["id"] for x in llm.prompts if '"fulltext"' not in x for p in papers_in(x)}
+        assert len(asked & new) == 5 and len(asked & old) == evaluated
+        assert asked.isdisjoint(seen)
+        seen |= asked
+        backlog = run_stats(db, run)["backlog"]
+        assert (backlog["total"], backlog["evaluated"]) == (total, evaluated)
+    assert old <= seen
+
+
+@pytest.mark.parametrize(("five_hours", "expected"), [(0.9, 40), (0.4, 15), (0.3, 0), (0.15, 0)])
+def test_backlog_shrinks_before_the_users_share_is_touched(
+    db, settings, monkeypatch, no_fulltext, five_hours, expected
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    for i in range(50):
+        add(db, i)
+    for i in range(60, 70):
+        preprint(db, i)
+    llm = FakeProvider(same_score)
+    llm.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours)]
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    backlog = run_stats(db, run)["backlog"]
+    assert backlog["evaluated"] == backlog["limit"] == expected
+    assert backlog["code"] == (None if expected == 40 else "quota")
+
+
+def test_resumed_run_keeps_the_backlog_it_chose(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "backlog_evaluate", 10)
+    for i in range(30):
+        add(db, i)
+    with pytest.raises(QuotaExhausted):
+        ranking.recommend(
+            db, settings, FakeProvider(QuotaExhausted("額度用完")), depth="deep", daily=True
+        )
+    chosen = run_stats(db, 1)["backlog"]["picked"]
+    run = ranking.recommend(db, settings, FakeProvider(same_score), depth="deep", daily=True)
+    backlog = run_stats(db, run)["backlog"]
+    assert run == 1 and backlog["picked"] == chosen and backlog["evaluated"] == 10
+
+
+def test_backlog_is_not_filled_by_one_topic():
+    def ranked(order):
+        return [prefilter.Ranked(pid, 1 / (i + 1), topic) for i, (pid, topic) in enumerate(order)]
+
+    papers = [(i, "RAG") for i in range(60)] + [(i, "retrieval-augmented") for i in range(60, 90)]
+    papers += [(100 + i, f"t{i % 4}") for i in range(80)] + [(200, "rare")]
+    # 偏好把冷門主題排在最後，保留名額仍會選到它。
+    chosen = prefilter.pick_backlog(
+        ranked(papers), ranked(papers), 40, ["RAG", "retrieval-augmented"]
+    )
+    topics = dict(papers)
+    names = ["core" if topics[p] in ("RAG", "retrieval-augmented") else topics[p] for p in chosen]
+    assert len(set(chosen)) == 40 and 200 in chosen
+    assert max(names.count(n) for n in set(names)) <= 10
+    # 只剩一個主題時不浪費名額。
+    alone = ranked([(i, "RAG") for i in range(60)])
+    assert len(prefilter.pick_backlog(alone, alone, 40, ["RAG"])) == 40
+
+
+def test_changing_topic_words_keeps_existing_evaluations(settings):
+    before = [f(settings) for f in (abstract_eval.prompt_version, deep_eval.deep_version)]
+    assert before == ["abstract-aabde9a1d0", "deep-0251a018a4"]
+    settings.topics.adjacent_terms.append("tool retrieval")
+    assert [f(settings) for f in (abstract_eval.prompt_version, deep_eval.deep_version)] == before
+    settings.topics.description = "Something else"
+    assert abstract_eval.prompt_version(settings) != before[0]

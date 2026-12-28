@@ -8,7 +8,7 @@ import httpx
 import numpy as np
 
 from autolit.core import Database, Settings, get_papers
-from autolit.ranking.errors import RankingError
+from autolit.ranking.errors import EmbeddingError
 
 _BATCH = 32
 _TASK = "Given a research topic, retrieve papers that study this topic"
@@ -21,14 +21,14 @@ def embed(settings: Settings, texts: list[str]) -> np.ndarray:
     try:
         response = httpx.post(url, json={"model": model, "input": texts}, timeout=300)
         if response.status_code == 404:
-            raise RankingError(f"缺少向量模型，請先執行：ollama pull {model}")
+            raise EmbeddingError(f"缺少向量模型，請先執行：ollama pull {model}")
         response.raise_for_status()
         matrix = np.asarray(response.json()["embeddings"], dtype=np.float32)
     except (httpx.HTTPError, ValueError, KeyError) as exc:
-        raise RankingError(f"無法計算向量，請確認 Ollama 已啟動：{exc}") from exc
+        raise EmbeddingError(f"無法計算向量，請確認 Ollama 已啟動：{exc}") from exc
     norms = np.linalg.norm(matrix, axis=1, keepdims=True) if matrix.ndim == 2 else None
     if norms is None or len(matrix) != len(texts) or not np.all(norms > 0):
-        raise RankingError("Ollama 回傳的向量數量或內容不正確")
+        raise EmbeddingError("Ollama 回傳的向量數量或內容不正確")
     return matrix / norms
 
 

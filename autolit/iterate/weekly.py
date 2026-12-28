@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from autolit.core import Database, QuotaExhausted, Settings, open_db
 from autolit.core.day import day_of, day_start
-from autolit.iterate import expert, proposals, versions
+from autolit.iterate import expert, learning, proposals, status, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
@@ -48,7 +48,10 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             try:
                 steps[name] = {"result": action()}
             except Exception as exc:
-                steps[name] = {"error": str(exc)[:500] or type(exc).__name__}
+                steps[name] = {
+                    "error": str(exc)[:500] or type(exc).__name__,
+                    "code": status.reason_code(exc),
+                }
                 log.warning("%s 失敗：%s", name, exc)
                 if required:
                     raise
@@ -57,6 +60,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     "UPDATE runs SET stats = json_set(stats, '$.steps', json(?)) WHERE id = ?",
                     (json.dumps(steps, ensure_ascii=False), run_id),
                 )
+                _note_status(db, settings, run_id)
             return steps[name].get("result")
 
         try:
@@ -98,13 +102,23 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     "'day', ?, 'count', ?)) WHERE id = ?",
                     (today, _failures(db, run_id, today) + 1, run_id),
                 )
+            _note_status(db, settings, run_id, final=True)
             raise
         db.execute(
             "UPDATE runs SET status = 'done', error = NULL, "
             "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
             (run_id,),
         )
+        _note_status(db, settings, run_id, final=True)
         return recommended
+
+
+def _note_status(db: Database, settings: Settings, run_id: int, *, final: bool = False) -> None:
+    """狀態只供顯示，整理失敗不影響流程。"""
+    try:
+        status.update(db, settings, run_id, final=final)
+    except Exception:
+        log.exception("無法整理執行狀態")
 
 
 def due(
@@ -178,7 +192,7 @@ def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:
         # 不指定日期，才會從上次成功的日期接續，補齊雲端缺漏的部分。
         report = sources.fetch(db, settings, sources=wanted)
         result["direct"] = report.model_dump()
-        full = full and not report.errors
+        full = full and not status.incomplete(settings, report.errors)
     # 有來源失敗時不算完整，明天會再抓一次。
     return {**result, "full": full}
 
@@ -200,7 +214,10 @@ def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
 
     daily = mode == "daily"
     limit = settings.daily.recommend if daily else settings.funnel.weekly
-    return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily)
+    taste = learning.taste(db, settings) if daily else None
+    return ranking.recommend(
+        db, settings, model, depth="deep", limit=limit, daily=daily, taste=taste
+    )
 
 
 def _finished(db: Database, run_id: int, mode: Mode) -> int | None:

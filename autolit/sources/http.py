@@ -37,6 +37,8 @@ _failures: dict[str, tuple[int, float]] = {}
 class SourceError(RuntimeError):
     """來源暫時無法使用，或回傳的內容不如預期。"""
 
+    code = "network"
+
 
 class NotFound(SourceError):
     """來源明確表示沒有這份資料。"""

@@ -92,6 +92,17 @@ def train(
     )
 
 
+def taste(db: Database, settings: Settings) -> Preference | None:
+    """用目前所有判斷學出的偏好。判斷不足時回傳 None。"""
+    from autolit import ranking
+
+    labels = load_labels(db)
+    if not enough(labels):
+        return None
+    vectors = ranking.embed_papers(db, settings, sorted(labels))
+    return train(vectors, labels, settings.embedding.model)
+
+
 def out_of_fold(vectors: dict[int, np.ndarray], labels: dict[int, int]) -> dict[int, float]:
     """重複五折交叉驗證的偏好分數。每篇的分數都來自沒看過它的模型。"""
     ids = sorted(set(vectors) & set(labels))

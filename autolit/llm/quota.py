@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel
 
-from autolit.core import LLMError, QuotaExhausted
+from autolit.core import LLMError, QuotaExhausted, QuotaUnknown
 
 # 同時進行的呼叫會一起消耗額度（全文一篇約 2% 到 3%），所以要留足夠餘裕，不能碰到上限。
 MIN_REMAINING = 0.10
@@ -50,7 +50,7 @@ class QuotaGuard:
                 raise
             except LLMError as exc:
                 reason = str(exc)
-        raise QuotaExhausted(f"無法確認訂閱額度，為避免產生費用而停止：{reason}")
+        raise QuotaUnknown(f"無法確認訂閱額度，為避免產生費用而停止：{reason}")
 
 
 def from_timestamp(value: float | None) -> datetime | None:
