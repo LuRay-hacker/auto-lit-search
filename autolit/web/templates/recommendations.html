@@ -71,7 +71,7 @@ uv run autolit recommend</pre>
   <div>
     {% if merged %}
     <h1>每日新論文</h1>
-    <p>近 7 天有 {{ cards | length - rescued }} 篇新論文達到推薦門檻{% if rescued %}，另外 {{ rescued }} 篇由 AI 專家補選{% endif %}。{% if moved %}另有 {{ moved }} 篇較早發表的，改放在<a href="/library?list=picks">舊論文庫</a>。{% endif %}</p>
+    <p>近 7 天依門檻與排名推薦了 {{ cards | length - rescued }} 篇新論文{% if rescued %}，另外 {{ rescued }} 篇由 AI 專家補選{% endif %}。{% if moved %}另有 {{ moved }} 篇較早發表的，改放在<a href="/library?list=picks">舊論文庫</a>。{% endif %}</p>
     {% else %}
     <h1>{{ cards | length }} 篇推薦論文</h1>
     <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>
@@ -112,6 +112,7 @@ uv run autolit recommend</pre>
 {% else %}
 <p class="none">{% if not section.ran %}今天的推薦還沒產生。{% else %}{{ day_name }}沒有達到門檻的新論文。{% endif %}</p>
 {% endfor %}
+{% if section.full %}<p class="day-note">另有 {{ section.full }} 篇也達到推薦門檻，但{{ "今天" if merged and section.date == today else "當天" }}名額已滿{% if section.full_unreviewed == section.full %}，還沒由第二個模型複查{% elif section.full_unreviewed %}，其中 {{ section.full_unreviewed }} 篇還沒由第二個模型複查{% endif %}。<a href="/library?list=full&amp;runs={{ section.runs }}">查看這 {{ section.full }} 篇</a></p>{% endif %}
 {% if merged and section.cards %}</details>{% endif %}
 {% endfor %}
 <p class="scope">各組內依系統的排序。同分時，先比主題相關度，再比本地初篩分數。</p>

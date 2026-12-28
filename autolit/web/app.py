@@ -267,9 +267,13 @@ def _section(
     # 較早的每日清單混有舊論文。推薦紀錄不變，只是改到舊論文庫顯示。
     old = [card for card in cards if card["old"]] if split else []
     cards = [card for card in cards if card not in old]
+    full = library.full(db, [run["id"] for run in runs])
     return {
         "date": day,
         "moved": len(old),
+        "full": len(full),
+        "full_unreviewed": library.unreviewed(db, full),
+        "runs": ",".join(str(run["id"]) for run in runs),
         "ran": bool(runs),
         "cards": cards,
         "expert": _expert_summary(cards),
@@ -314,6 +318,7 @@ def create_app(settings: Settings) -> FastAPI:
     )
 
     app.state.settings = settings
+    app.state.evaluation = (None, None)
     app.state.zotero_url = zotero.BASE_URL
 
     @app.middleware("http")
@@ -429,7 +434,7 @@ def create_app(settings: Settings) -> FastAPI:
         return page(
             request,
             "library.html",
-            nav="home" if filters.list == "new" else "library" if in_old else None,
+            nav="home" if filters.list in ("new", "full") else "library" if in_old else None,
             f=shown,
             auto_sort=not filters.sort,
             ranges=library.RANGES,
@@ -443,7 +448,7 @@ def create_app(settings: Settings) -> FastAPI:
             options=library.options(db),
             result=library.search(db, shown, settings),
             progress=library.progress(db, health["backlog"]) if in_old else None,
-            filtered=bool(chosen.keys() - {"list", "sort"}),
+            filtered=bool(chosen.keys() - {"list", "sort", "runs"}),
             link=lambda **change: (
                 "/library?" + urlencode({k: v for k, v in {**chosen, **change}.items() if v})
             ),
@@ -513,12 +518,16 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/quality/evaluation", response_class=HTMLResponse)
     def evaluation(request: Request, db: Db):
-        # 回測要算幾秒，所以由網頁另外載入。
+        # 回測要算幾秒，所以由網頁另外載入，資料沒變時沿用上次的結果。
         from autolit import iterate
         from autolit.ranking.errors import RankingError
 
         try:
-            report = iterate.evaluate(db, settings)
+            inputs = iteration.evaluation_inputs(db, settings)
+            known, report = app.state.evaluation
+            if inputs != known:
+                report = iterate.evaluate(db, settings)
+                app.state.evaluation = (inputs, report)
         except RankingError as exc:
             return page(request, "_evaluation.html", error=str(exc))
         rows = [

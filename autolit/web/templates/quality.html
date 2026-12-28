@@ -9,7 +9,7 @@
 <h3 class="group">補選</h3>
 <p>評分比推薦門檻低一點的新論文，AI 專家每天會再看幾篇，認為值得讀的就補進推薦。{% if r.judged %}目前看過 {{ r.judged }} 篇，認為值得讀的有 {{ r.worth_reading }} 篇（{{ (r.worth_reading * 100 / r.judged) | round | int }}%）。{% else %}目前還沒有看過任何一篇。{% endif %}</p>
 {% if not r.active %}<p class="weak">補選已自動停止：值得讀的比例低於 {{ verdicts.least }}%，繼續看只會多花 AI 額度。不用處理。</p>{% endif %}
-<p class="scope">補選的論文一定是值得讀的，所以不算進上面的比例。</p>
+<p class="scope">補進推薦的都是專家已認為值得讀的，所以不算進上面的比例。</p>
 </section>
 <section class="past"><h2>排序版本</h2><ul>
 {% for v in versions %}

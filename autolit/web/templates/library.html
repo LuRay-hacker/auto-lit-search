@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% import "_paper.html" as p %}
-{% block title %}{{ "舊論文庫" if f.list in ("picks", "pending", "old") else ("新論文" if f.list == "new" else "論文庫") }}{% endblock %}
+{% block title %}{{ "舊論文庫" if f.list in ("picks", "pending", "old") else ("新論文" if f.list in ("new", "full") else "論文庫") }}{% endblock %}
 {% block main %}
-<div class="heading"><div><h1>{{ "舊論文庫" if progress else ("新論文" if f.list == "new" else "論文庫") }}</h1><p{% if progress %} class="roomy"{% endif %}>{% if progress %}收錄時已發表超過 30 天的論文。評估完成後，每天只需要看新論文。{% elif f.list == "new" %}收錄時發表未滿 30 天，或剛公布的會議論文，包括沒有推薦的原因，以及還在排隊等待評估的。{% else %}系統收錄的 {{ options.total }} 篇論文，包括沒有推薦的和原因。{% endif %}</p></div></div>
+<div class="heading"><div><h1>{{ "舊論文庫" if progress else ("新論文" if f.list in ("new", "full") else "論文庫") }}</h1><p{% if progress %} class="roomy"{% endif %}>{% if progress %}收錄時已發表超過 30 天的論文。評估完成後，每天只需要看新論文。{% elif f.list == "full" %}達到推薦門檻，但當天名額已滿，所以沒有列入每日推薦的論文。之後補進推薦的不會列在這裡。{% elif f.list == "new" %}收錄時發表未滿 30 天，或剛公布的會議論文，包括沒有推薦的原因，以及還在排隊等待評估的。{% else %}系統收錄的 {{ options.total }} 篇論文，包括沒有推薦的和原因。{% endif %}</p></div></div>
 {% if progress %}
 <details class="stock"><summary><strong>已評估 {{ progress.done }} / {{ progress.total }} 篇</strong>{% if not progress.left %}，全部完成{% elif progress.finish %}，約 {{ progress.finish.year }}/{{ progress.finish.month }}/{{ progress.finish.day }} 完成{% endif %}</summary>
   <p>這裡是收錄時已發表超過 30 天的論文。{% if progress.left %}還剩 {{ progress.left }} 篇。{% if progress.finish %}照目前的速度，預計 {{ progress.finish.year }} 年 {{ progress.finish.month }} 月 {{ progress.finish.day }} 日左右完成。{% else %}預計完成日期要等下次自動執行後才能估算。{% endif %}{% else %}舊論文都評估完了。{% endif %}</p>
@@ -12,8 +12,8 @@
 {% endif %}
 {% set own = [("later", "稍後讀（%d）" % options.later), ("read", "已讀（%d）" % options.read), ("", "全部論文")] %}
 <nav class="tabs" aria-label="清單">
-  {% if f.list == "new" %}<a href="/">每日推薦</a>{% endif %}
-  {% for value, label in ([("new", "所有新論文")] if f.list == "new" else [("picks", "舊論文精選"), ("pending", "等待 AI 專家確認"), ("old", "所有舊論文")]) + own %}<a href="/library{% if value %}?list={{ value }}{% endif %}"{% if f.list == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  {% if f.list in ("new", "full") %}<a href="/">每日推薦</a>{% endif %}
+  {% for value, label in ([("new", "所有新論文"), ("full", "名額已滿")] if f.list in ("new", "full") else [("picks", "舊論文精選"), ("pending", "等待 AI 專家確認"), ("old", "所有舊論文")]) + own %}<a href="/library{% if value %}?list={{ value }}{% endif %}"{% if f.list == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
 {% set applied = [] %}
 {% if f.q %}{% set _ = applied.append("搜尋「%s」" % f.q) %}{% endif %}
@@ -22,13 +22,13 @@
 {% for value, label in options.statuses if value == f.status %}{% set _ = applied.append(label) %}{% endfor %}
 {% if f.recommended %}{% set _ = applied.append("推薦過" if f.recommended == "yes" else "沒推薦過") %}{% endif %}
 {% if not auto_sort %}{% set _ = applied.append("排序：" + sorts[f.sort]) %}{% endif %}
-<div class="narrow"><button type="button" data-toggle="filters" aria-controls="filters" aria-expanded="false">搜尋、日期與排序</button>{% if applied %}<p><strong>已套用：</strong>{{ applied | join("、") }}　<a href="/library{% if f.list %}?list={{ f.list }}{% endif %}">清除條件</a></p>{% endif %}</div>
+<div class="narrow"><button type="button" data-toggle="filters" aria-controls="filters" aria-expanded="false">搜尋、日期與排序</button>{% if applied %}<p><strong>已套用：</strong>{{ applied | join("、") }}　<a href="/library{% if f.list %}?list={{ f.list }}{% if f.runs %}&amp;runs={{ f.runs }}{% endif %}{% endif %}">清除條件</a></p>{% endif %}</div>
 <form class="filters" id="filters" action="/library" role="search">
-  {% if f.list %}<input type="hidden" name="list" value="{{ f.list }}">{% endif %}{% if f.loose %}<input type="hidden" name="loose" value="1">{% endif %}
+  {% if f.list %}<input type="hidden" name="list" value="{{ f.list }}">{% endif %}{% if f.runs %}<input type="hidden" name="runs" value="{{ f.runs }}">{% endif %}{% if f.loose %}<input type="hidden" name="loose" value="1">{% endif %}
   <label class="wide">搜尋標題或摘要（請用英文），也可以貼 arXiv 或 DOI 的編號、網址<input type="search" name="q" value="{{ f.q }}"></label>
   <button class="primary">搜尋</button>
   <label>排序<select name="sort" data-submit><option value="">自動{% if auto_sort %}：{{ sorts[f.sort] }}{% endif %}</option>{% for value, label in sorts.items() %}<option value="{{ value }}"{% if value == f.sort and not auto_sort %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-  <div class="ranges" role="group" aria-label="發表日期快速選項">{% for value, option in ranges.items() %}<button name="range" value="{{ value }}" aria-pressed="{{ "true" if f.range == value else "false" }}">{{ option[0] }}</button>{% endfor %}<button name="range" value="all" aria-pressed="{{ "false" if f.since or f.until else "true" }}">全部日期</button>{% if filtered %}<a href="/library{% if f.list %}?list={{ f.list }}{% endif %}">清除條件</a>{% endif %}</div>
+  <div class="ranges" role="group" aria-label="發表日期快速選項">{% for value, option in ranges.items() %}<button name="range" value="{{ value }}" aria-pressed="{{ "true" if f.range == value else "false" }}">{{ option[0] }}</button>{% endfor %}<button name="range" value="all" aria-pressed="{{ "false" if f.since or f.until else "true" }}">全部日期</button>{% if filtered %}<a href="/library{% if f.list %}?list={{ f.list }}{% if f.runs %}&amp;runs={{ f.runs }}{% endif %}{% endif %}">清除條件</a>{% endif %}</div>
   <details class="more"{% if f.venue or f.status or f.recommended or ((f.since or f.until) and not f.range) %} open{% endif %}><summary>自訂日期與更多條件</summary><div class="filters">
   <label>發表日期從<input type="date" name="since" value="{{ f.since }}"></label>
   <label>到<input type="date" name="until" value="{{ f.until }}"></label>
@@ -97,6 +97,6 @@
 {% else %}{{ topics(result["items"], first) }}{% endif %}
 {% if result.pages > 1 %}<div class="pager">{% if result.page > 1 %}<a href="{{ link(page=result.page - 1) }}">上一頁</a>{% else %}<span></span>{% endif %}{% if result.page < result.pages %}<a href="{{ link(page=result.page + 1) }}">下一頁</a>{% endif %}</div>{% endif %}
 {% else %}
-<p class="none">{% if f.list in ("later", "read") and not filtered %}這份清單還沒有論文。在推薦或論文庫的論文旁點「{{ "稍後讀" if f.list == "later" else "已讀" }}」就會出現在這裡，不點也沒關係。{% elif f.list == "picks" and not filtered %}目前沒有通過兩關的舊論文。AI 專家判斷後會出現在這裡，<a href="/library?list=pending">等待確認的在這裡</a>。{% elif f.list == "pending" and not filtered %}目前沒有等待確認的論文。{% else %}沒有符合條件的論文。{% if f.list %}<a href="{{ link(list="") }}">改在全部論文中找</a>{% endif %}{% endif %}</p>
+<p class="none">{% if f.list in ("later", "read") and not filtered %}這份清單還沒有論文。在推薦或論文庫的論文旁點「{{ "稍後讀" if f.list == "later" else "已讀" }}」就會出現在這裡，不點也沒關係。{% elif f.list == "picks" and not filtered %}目前沒有通過兩關的舊論文。AI 專家判斷後會出現在這裡，<a href="/library?list=pending">等待確認的在這裡</a>。{% elif f.list == "full" and not filtered %}目前沒有因為名額已滿而沒推薦的論文。{% elif f.list == "pending" and not filtered %}目前沒有等待確認的論文。{% else %}沒有符合條件的論文。{% if f.list %}<a href="{{ link(list="") }}">改在全部論文中找</a>{% endif %}{% endif %}</p>
 {% endif %}
 {% endblock %}

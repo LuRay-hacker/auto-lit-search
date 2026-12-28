@@ -9,10 +9,11 @@ from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autolit.core import Database, PubStatus, Settings, get_paper, withdrawn_papers
 from autolit.core.day import day_of
+from autolit.ranking import pipeline
 from autolit.ranking.backlog import _MAX_TRIES
 from autolit.web import feedback
 
@@ -63,6 +64,9 @@ _READING = (
 )
 
 
+_DEFAULT_SORT = {"picks": "topic", "pending": "topic", "full": "rank"}
+
+
 class Filters(BaseModel):
     """網址參數。空字串代表不篩選。"""
 
@@ -78,7 +82,9 @@ class Filters(BaseModel):
     # 只知道年份、無法確定是否在日期範圍內的論文也列出。
     loose: Literal["", "1"] = ""
     sort: Literal["", "new", "old", "rank", "match", "topic"] = ""
-    list: Literal["", "picks", "pending", "old", "new", "later", "read"] = ""
+    list: Literal["", "picks", "pending", "old", "new", "full", "later", "read"] = ""
+    # 只看這幾次執行（list 是 full 時使用），以逗號分隔。
+    runs: str = Field("", pattern=r"^(\d{1,9}(,\d{1,9}){0,19})?$")
     page: int = 1
 
     @field_validator("since", "until")
@@ -99,7 +105,7 @@ class Filters(BaseModel):
         curated = self.list in ("picks", "pending")
         # 精選只分層級，不把差 1 分當成名次。
         if not self.sort or (curated and self.sort == "rank"):
-            change["sort"] = "match" if self.q.strip() else ("topic" if curated else "new")
+            change["sort"] = "match" if self.q.strip() else _DEFAULT_SORT.get(self.list, "new")
         return self.model_copy(update=change)
 
 
@@ -131,6 +137,21 @@ def _identifiers(text: str) -> dict[str, str]:
         "doi": doi.group().rstrip("/.,") if doi else "",
         "arxiv": arxiv.group(1) if arxiv else "",
     }
+
+
+def full(db: Database, run_ids: list[int]) -> list[int]:
+    """這幾次執行達到門檻、只因名額已滿而沒推薦的論文，不重複。之後已推薦的不算。"""
+    rows = pipeline.over_limit(db, run_ids)
+    return list(dict.fromkeys(row["paper_id"] for row in rows))
+
+
+def unreviewed(db: Database, paper_ids: list[int]) -> int:
+    """其中幾篇還沒由第二個模型複查，評分只來自第一個模型。"""
+    return db.one(
+        "SELECT count(*) FROM json_each(?) WHERE value NOT IN "
+        "(SELECT paper_id FROM evaluations WHERE stage = 'review')",
+        (json.dumps(paper_ids),),
+    )[0]
 
 
 def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
@@ -165,6 +186,8 @@ def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
         clauses.append("p.backlog = 1")
     elif filters.list == "new":
         clauses.append("p.backlog = 0")
+    elif filters.list == "full":
+        clauses.append("p.id IN (SELECT value FROM json_each(:full))")
     elif filters.list:
         clauses.append(f"p.id IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = :list)")
     return " AND ".join(clauses), values
@@ -225,6 +248,13 @@ def _order(filters: Filters, has_words: bool) -> str:
 def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]:
     """filters 必須先經過 resolved()。"""
     withdrawn = withdrawn_papers(db)
+    left_out = []
+    if filters.list == "full":
+        # 沒有指定執行時，列出所有執行的。
+        runs = [int(run) for run in filters.runs.split(",") if run] or [
+            row["id"] for row in db.all("SELECT id FROM runs WHERE kind = 'recommend'")
+        ]
+        left_out = full(db, runs)
 
     def where(change: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
         clause, values = _where(filters.model_copy(update=change or {}))
@@ -236,6 +266,7 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
             "min_relevance": settings.funnel.min_relevance,
             "pick_score": settings.backlog.min_quality,
             "withdrawn": json.dumps(sorted(withdrawn)),
+            "full": json.dumps(left_out),
         }
 
     def count(change: dict[str, str] | None = None) -> int:
@@ -415,6 +446,9 @@ def _daily_result(db: Database, paper_id: int) -> tuple[str, str]:
         return "等待下次挑選", "已評估，還沒參加每日挑選"
     # 原因裡的「今天」是指評估當天，所以要附上日期。
     day = day_of(datetime.fromisoformat(rows[stage]["started_at"]))
+    if rows[stage]["reason"] == pipeline.SLOTS_FULL:
+        more = "，還沒由第二個模型複查" if unreviewed(db, [paper_id]) else ""
+        return "沒有推薦", f"{day.month} 月 {day.day} 日{pipeline.SLOTS_FULL}{more}"
     where = f"{day.month} 月 {day.day} 日{STAGES[stage]}"
     if rows[stage]["kept"]:
         return "沒有推薦", f"{where}通過，但那次流程沒有完成"

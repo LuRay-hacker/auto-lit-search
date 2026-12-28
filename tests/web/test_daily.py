@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -55,7 +56,7 @@ def test_merges_seven_days_with_dates(client, db):
     daily_run(db, [], days_ago=2)
     today = daily_run(db, [1])
     html = client.get("/").text
-    assert html.count('<article class="paper"') == 3 and "近 7 天有 3 篇新論文" in html
+    assert html.count('<article class="paper"') == 3 and "推薦了 3 篇新論文" in html
     assert f"{label(0)}（今天）" in html and label(6) in html
     assert html.index("Verifying Retrieval") < html.index("Reranking with")
     assert "這一天沒有達到門檻的新論文" in html and "今天沒有達到門檻" not in html
@@ -94,7 +95,7 @@ def test_old_papers_move_to_their_own_area(client, db):
     run_id = daily_run(db, [1, 2])
     html = client.get("/").text
     assert html.count("<article") == 1 and 'data-paper="2"' in html
-    assert "有 1 篇新論文達到" in html and "另有 1 篇較早發表的" in html
+    assert "推薦了 1 篇新論文" in html and "另有 1 篇較早發表的" in html
     # 推薦紀錄保留，在原本的清單仍看得到，並標明是舊論文。
     record = client.get(f"/runs/{run_id}").text
     assert record.count("<article") == 2 and record.count(">舊論文</span>") == 1
@@ -257,7 +258,7 @@ def test_rescued_papers_are_labelled_and_counted_apart(client, db):
     rescue(db, 3, 1)
     rescue(db, 4, 0)
     html = client.get("/").text
-    assert "2 篇新論文達到推薦門檻，另外 1 篇由 AI 專家補選" in html
+    assert "推薦了 2 篇新論文，另外 1 篇由 AI 專家補選" in html
     assert "AI 專家認為值得讀 1 篇，另外補選 1 篇" in html
     card = next(c for c in html.split("<article")[1:] if 'data-paper="3"' in c)
     assert '<span class="tag partial">AI 專家補選</span>' in card.split("</summary>")[0]
@@ -290,3 +291,73 @@ def test_says_when_rescue_has_stopped(client, db, monkeypatch):
     rescue(db, 4, 0)
     html = client.get("/quality").text
     assert "補選已自動停止：值得讀的比例低於 10%" in html
+
+
+def test_shows_papers_left_out_because_the_list_was_full(client, db):
+    from autolit.ranking.pipeline import SLOTS_FULL
+
+    seed_demo(db)
+    db.execute("DELETE FROM recommendations")
+    today = daily_run(db, [1, 2])
+    earlier = daily_run(db, [3], days_ago=1)
+    assert "名額已滿" not in client.get("/").text
+    for run_id, paper_id in ((today, 4), (today, 5), (earlier, 6), (earlier, 2)):
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, kept, reason) "
+            "VALUES (?, ?, 'select', 0, ?)",
+            (run_id, paper_id, SLOTS_FULL),
+        )
+    html = client.get("/").text
+    assert "另有 2 篇也達到推薦門檻，但今天名額已滿，還沒由第二個模型複查。" in html
+    # 隔天已經補進推薦的不再算。
+    assert "另有 1 篇也達到推薦門檻，但當天名額已滿，還沒由第二個模型複查。" in html
+
+    def listed(url: str) -> set[str]:
+        return set(re.findall(r'<article class="paper" data-paper="(\d+)"', client.get(url).text))
+
+    links = re.findall(r'href="(/library\?list=full[^"]*)"', html)
+    assert [listed(link.replace("&amp;", "&")) for link in links] == [{"4", "5"}, {"6"}]
+    assert listed("/library?list=full") == {"4", "5", "6"}
+    result = {"relevance": 9, "novelty": 9, "extension": 9, "grounded": True, "reason_zh": "白話"}
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (4, 'abstract', 'codex', 'x', 'x', ?)",
+        (json.dumps(result),),
+    )
+    reason = "日達到推薦門檻，但當天名額已滿"
+    assert f"{reason}，還沒由第二個模型複查</p>" in client.get("/library?list=full").text
+    # 複查過的不寫後半句。
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (4, 'review', 'antigravity', 'x', 'x', '{}')"
+    )
+    assert f"{reason}</p>" in client.get("/library?list=full").text
+    assert "名額已滿，其中 1 篇還沒由第二個模型複查" in client.get("/").text
+    assert client.get("/library?list=full&runs=1;2").status_code == 404
+
+
+def test_twenty_good_papers_show_fifteen_and_link_to_the_other_five(client, db):
+    from autolit.core import Paper, PubStatus, upsert_paper
+    from autolit.ranking.pipeline import SLOTS_FULL
+
+    ids = [
+        upsert_paper(
+            db,
+            Paper(title=f"[示範] {i}", abstract="x", year=2026, pub_status=PubStatus.PREPRINT),
+            source="demo",
+            external_id=str(i),
+        )[0]
+        for i in range(20)
+    ]
+    run_id = daily_run(db, ids[:15])
+    for paper_id in ids[15:]:
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, kept, reason) "
+            "VALUES (?, ?, 'deep', 0, ?)",
+            (run_id, paper_id, SLOTS_FULL),
+        )
+    html = client.get("/").text
+    assert html.count('<article class="paper"') == 15 and "另有 5 篇也達到推薦門檻" in html
+    link = re.search(r'href="(/library\?list=full[^"]*)"', html)[1].replace("&amp;", "&")
+    found = re.findall(r'<article class="paper" data-paper="(\d+)"', client.get(link).text)
+    assert sorted(map(int, found)) == ids[15:]

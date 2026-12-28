@@ -78,7 +78,7 @@ def test_evaluation_without_enough_labels_shows_no_numbers(client, db):
     assert "證據不足" in html and "AUC" not in html
 
 
-def test_evaluation_table_and_errors(client, monkeypatch):
+def test_evaluation_table_and_errors(client, db, monkeypatch):
     report = {
         "labels": 20,
         "worth_reading": 10,
@@ -92,6 +92,9 @@ def test_evaluation_table_and_errors(client, monkeypatch):
     html = client.get("/quality/evaluation").text
     assert "AI 專家判斷 20 篇" in html and "不能只解讀為你的偏好" in html
     assert html.index("目前版本") < html.index("只比對關鍵字") and "資料不足" in html
+
+    # 有新資料才重算，否則沿用上次的結果。
+    seed_demo(db)
 
     def fail(db, settings):
         raise RankingError("Ollama 沒有開啟")
@@ -178,3 +181,41 @@ def test_new_overlapping_research(client, db):
     assert html.index("可能已經解決這個問題") < html.index("原因5") < html.index("可能有部分重疊")
     assert "quote-4" in html and "&lt;b&gt;原因4" in html
     assert not any(f"原因{i}" in html for i in (6, 7, 8))
+
+
+def test_evaluation_is_only_computed_again_when_data_changes(client, db, monkeypatch):
+    seed_demo(db)
+    calls = []
+    empty = {
+        "methods": {},
+        "labels": 0,
+        "worth_reading": 0,
+        "raters": {},
+        "sufficient": False,
+        "message": "少",
+    }
+    monkeypatch.setattr(iterate, "evaluate", lambda db, settings: calls.append(1) or empty)
+
+    def computed() -> int:
+        calls.clear()
+        assert "少" in client.get("/quality/evaluation").text
+        return len(calls)
+
+    assert [computed(), computed()] == [1, 0]
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
+        "VALUES (1, 'weekly', 'expert', 1)"
+    )
+    assert [computed(), computed()] == [1, 0]
+    # 沒有判斷過的論文有了評估，不影響回測。
+    result = '{"relevance": 9, "novelty": 9, "extension": 9}'
+    insert = (
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (?, 'abstract', 'codex', 'x', 'x', ?)"
+    )
+    db.execute(insert, (2, result))
+    assert computed() == 0
+    db.execute(insert, (1, result))
+    assert [computed(), computed()] == [1, 0]
+    db.execute("UPDATE papers SET abstract = '改過的摘要' WHERE id = 1")
+    assert [computed(), computed()] == [1, 0]

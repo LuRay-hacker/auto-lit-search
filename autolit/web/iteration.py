@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from autolit.core import Database, get_paper, withdrawn_papers
+from autolit.core import Database, Settings, get_paper, ranker_version, withdrawn_papers
 from autolit.core.text import title_key
-from autolit.iterate import expert
+from autolit.iterate import expert, learning
 
 METHODS = {
     "current": "目前版本",
@@ -50,6 +51,28 @@ def highlights(db: Database, since: str) -> dict[str, Any]:
         "alerts": alerts,
         "pending": [item for item in items if item["status"] == "pending"],
     }
+
+
+def evaluation_inputs(db: Database, settings: Settings) -> str:
+    """回測用到的資料摘要。相同時結果不會變，不必重算。"""
+    labels = learning.load_labels(db)
+    papers = db.all(
+        "SELECT id, title, abstract FROM papers WHERE id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY id",
+        (json.dumps(sorted(labels)),),
+    )
+    parts = [
+        sorted(labels.items()),
+        learning.raters(db),
+        sorted(learning.load_evaluations(db, settings, list(labels)).items()),
+        [tuple(paper) for paper in papers],
+        ranker_version(db, "active").model_dump(mode="json"),
+        settings.topics.model_dump(mode="json"),
+        settings.embedding.model_dump(mode="json"),
+        # 關鍵字的稀有程度依全部論文計算。
+        db.one("SELECT count(*), max(id) FROM papers")[:],
+    ]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
 
 
 def verdicts(db: Database) -> dict[str, Any]:
