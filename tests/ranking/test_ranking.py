@@ -5,6 +5,7 @@ import itertools
 import json
 import re
 import zlib
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -771,6 +772,78 @@ def test_daily_recommends_every_new_paper_that_passes(db, settings, monkeypatch,
     assert recs(db, run) == [] and llm.prompts == []
     assert db.one("SELECT status FROM runs WHERE id = ?", (run,))[0] == "done"
     assert run_stats(db, run)["new_arxiv"] == 0
+
+
+def reason_counts(db, run):
+    rows = db.all("SELECT reason FROM run_candidates WHERE run_id = ? AND kept = 0", (run,))
+    return Counter(r["reason"] for r in rows)
+
+
+@pytest.mark.parametrize("depth", ["abstract", "deep"])
+def test_daily_records_which_papers_only_lacked_a_slot(
+    db, settings, monkeypatch, no_fulltext, depth
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    new = [preprint(db, i) for i in range(20)]
+    weak = [preprint(db, i) for i in range(20, 23)]
+
+    def score(prompt):
+        reply = same_score(prompt)
+        for item in reply.get("papers", []):
+            if item["id"] in weak:
+                item["novelty"] = 1
+        return reply
+
+    llm = FakeProvider(score)
+    run = ranking.recommend(db, settings, llm, depth=depth, limit=15, daily=True)
+    picked = {r["paper_id"] for r in recs(db, run)}
+    left = [r["paper_id"] for r in pipeline.over_limit(db, [run])]
+    assert len(picked) == 15 and len(left) == 5
+    assert picked | set(left) == set(new) and picked.isdisjoint(left)
+    # 分數不足的另有原因。
+    counts = reason_counts(db, run)
+    assert counts[pipeline.SLOTS_FULL] == 5
+    assert sum(n for why, n in counts.items() if "未達每日推薦門檻" in why) == 3
+    # 隔天有名額就會推薦。
+    again = ranking.recommend(db, settings, llm, depth=depth, limit=15, daily=True)
+    assert {r["paper_id"] for r in recs(db, again)} == set(left)
+    assert pipeline.over_limit(db, [run, again]) == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_daily_reviews_more_when_the_review_rejects_some(
+    db, settings, monkeypatch, no_fulltext, fails
+):
+    """複查刷掉幾篇時，由其他達標的遞補，不會空著名額卻說名額已滿。"""
+    new = [preprint(db, i) for i in range(25)]
+    seen = []
+
+    def strict(prompt):
+        if fails and len(seen) >= 15:
+            raise LLMError("沒有回應")
+        reply = second_opinion(prompt)
+        for item in reply["papers"]:
+            seen.append(item["id"])
+            low = seen.index(item["id"]) < 4
+            points = 0 if low else 2
+            item["novelty"] = 5 * points
+            item["extension"] = dict.fromkeys(abstract_eval.EXTENSION_ITEMS, points)
+        return reply
+
+    reviewer = FakeProvider(strict)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
+    run = ranking.recommend(
+        db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
+    )
+    picked = {r["paper_id"] for r in recs(db, run)}
+    left = [r["paper_id"] for r in pipeline.over_limit(db, [run])]
+    if fails:
+        assert len(picked) < 15 and left == []
+        assert run_stats(db, run)["reviewed"] and "review_error" not in run_stats(db, run)
+    else:
+        assert len(picked) == 15 and len(seen) == len(set(seen)) == 19
+        assert len(left) == 6 and set(left) == set(new) - set(seen)
 
 
 def test_daily_leaves_what_it_cannot_finish_for_tomorrow(db, settings, monkeypatch, no_fulltext):

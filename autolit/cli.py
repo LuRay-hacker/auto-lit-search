@@ -103,7 +103,7 @@ IfDue = Annotated[bool, typer.Option("--if-due", help="還沒到期或沒有網�
 
 @app.command()
 def daily(if_due: IfDue = False) -> None:
-    """執行一次每日流程：看過新論文的摘要，推薦所有達到門檻的。中斷後再次執行會續跑。"""
+    """執行一次每日流程：看過新論文的摘要，依排名推薦達到門檻的，每天有上限。中斷後再次執行會續跑。"""
     _run("daily", if_due)
 
 
