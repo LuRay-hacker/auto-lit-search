@@ -282,7 +282,7 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
         # 只知道年份、因為無法確定而沒有列出的篇數。
         "unsure": count({"loose": "1"}) - total if dated and not filters.loose else 0,
         "earliest": earliest if earliest and filters.since < earliest else None,
-        "items": [_item(db, row, row["id"] in withdrawn) for row in rows],
+        "items": [_item(db, settings, row, row["id"] in withdrawn) for row in rows],
     }
 
 
@@ -316,7 +316,7 @@ def progress(db: Database, backlog: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _item(db: Database, row: Any, withdrawn: bool) -> dict[str, Any]:
+def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[str, Any]:
     paper_id = row["id"]
     paper = get_paper(db, paper_id)
     own, expert = feedback.state(db, paper_id), feedback.state(db, paper_id, "expert")
@@ -325,38 +325,81 @@ def _item(db: Database, row: Any, withdrawn: bool) -> dict[str, Any]:
         "WHERE r.paper_id = ? AND runs.status = 'done' ORDER BY r.id DESC",
         (paper_id,),
     )
+    result = json.loads(row["result"]) if row["result"] else None
     return {
         "paper": paper,
         # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
-        "analysis": json.loads(row["result"])["reason_zh"].split("\n") if row["result"] else None,
+        "analysis": result["reason_zh"].split("\n") if result else None,
         "score": row["score"],
         "novelty": row["novelty"],
         "extension": row["extension"],
         "relevance": row["relevance"],
-        "tier": row["tier"] if row["result"] else None,
-        "topic": TOPICS.get(json.loads(row["result"]).get("topic"), TOPICS["other"])
-        if row["result"]
-        else None,
+        "tier": row["tier"] if result else None,
+        "topic": TOPICS.get(result.get("topic"), TOPICS["other"]) if result else None,
         "withdrawn": withdrawn,
         "state": own,
         "expert": expert,
         "picks": picks,
-        "why_not": None if picks else _why_not(db, paper, own, expert, withdrawn),
+        "standing": None
+        if picks
+        else _standing(db, settings, paper, result, own, expert, withdrawn),
     }
 
 
-def _why_not(
-    db: Database, paper: Any, own: dict[str, Any], expert: dict[str, Any], withdrawn: bool
-) -> str:
-    """這篇為什麼還沒推薦。先說會一直排除的原因，再看最近一次評估。"""
+def _standing(
+    db: Database,
+    settings: Settings,
+    paper: Any,
+    result: dict[str, Any] | None,
+    own: dict[str, Any],
+    expert: dict[str, Any],
+    withdrawn: bool,
+) -> tuple[str, str]:
+    """沒有推薦過的論文目前的狀況與原因。還沒輪到評估的是排隊中，不能說成沒有推薦。"""
+    row = db.one(
+        "SELECT p.backlog, coalesce(x.tries, 0) AS tries FROM papers p "
+        "LEFT JOIN evaluation_failures x ON x.paper_id = p.id WHERE p.id = ?",
+        (paper.id,),
+    )
+    # 舊論文不進每日推薦，只看有沒有列入精選。
+    no = "沒有列入精選" if row["backlog"] else "沒有推薦"
+    judged = own["worth_reading"] if own["worth_reading"] is not None else expert["worth_reading"]
     if withdrawn:
-        return "作者或 arXiv 已撤回這篇論文"
+        return no, "作者或 arXiv 已撤回這篇論文"
     if not paper.abstract:
-        return "沒有摘要，系統無法評估"
+        return "無法評估", "沒有摘要"
+    if own["reading_state"] == "read":
+        return no, "你已標成已讀"
+    if judged == 0:
+        who = "AI 專家" if own["worth_reading"] is None else "你"
+        return no, f"{who}判斷不值得讀"
+    if result is None:
+        if row["tries"] >= _MAX_TRIES:
+            return "無法評估", "連續三天評估失敗，系統不再嘗試"
+        return "排隊等待評估", "還沒輪到，不是被淘汰"
+    if row["backlog"]:
+        return _curated(settings, result, judged)
     if own["worth_reading"] is not None or own["reading_state"]:
-        return "你已加入清單或給過意見，系統不會再推薦"
-    if expert["worth_reading"] == 0:
-        return "AI 專家判斷不值得讀"
+        return no, "你已加入清單或給過意見，系統不會再推薦"
+    return _daily_result(db, paper.id)
+
+
+def _curated(settings: Settings, result: dict[str, Any], judged: int | None) -> tuple[str, str]:
+    """評估過的舊論文有沒有列入精選。條件和 _CURATED 相同。"""
+    score, least = result["novelty"] + result["extension"], settings.backlog.min_quality
+    if result["relevance"] < settings.funnel.min_relevance:
+        return "沒有列入精選", f"主題相關度 {result['relevance']:g}，低於門檻"
+    if not result["grounded"]:
+        return "沒有列入精選", "依據不足：引句無法在原文中找到"
+    if score < least:
+        return "沒有列入精選", f"新穎加延伸空間 {score:g} 分，未達精選門檻 {least:g}"
+    if judged is None:
+        return "等待 AI 專家確認", "分數已達精選門檻"
+    return "已列入精選", ""
+
+
+def _daily_result(db: Database, paper_id: int) -> tuple[str, str]:
+    """評估過的新論文，最近一次每日流程停在哪一步。"""
     # 版本比較用的紀錄不列入，避免透露是哪一版選的。
     rows = {
         row["stage"]: row
@@ -364,18 +407,30 @@ def _why_not(
             "SELECT c.stage, c.kept, c.reason, runs.started_at FROM run_candidates c "
             "JOIN runs ON runs.id = c.run_id WHERE c.paper_id = :id AND c.run_id = "
             "(SELECT max(run_id) FROM run_candidates WHERE paper_id = :id)",
-            {"id": paper.id},
+            {"id": paper_id},
         )
     }
     stage = next((name for name in reversed(STAGES) if name in rows), None)
-    if stage is None:
-        return "還沒輪到評估"
+    if stage is None or _evaluated_after(db, paper_id, rows[stage]):
+        return "等待下次挑選", "已評估，還沒參加每日挑選"
     # 原因裡的「今天」是指評估當天，所以要附上日期。
     day = day_of(datetime.fromisoformat(rows[stage]["started_at"]))
     where = f"{day.month} 月 {day.day} 日{STAGES[stage]}"
     if rows[stage]["kept"]:
-        return f"{where}通過，但那次流程沒有完成"
-    return f"{where}：{rows[stage]['reason'] or '沒有入選'}"
+        return "沒有推薦", f"{where}通過，但那次流程沒有完成"
+    return "沒有推薦", f"{where}：{rows[stage]['reason'] or '沒有入選'}"
+
+
+def _evaluated_after(db: Database, paper_id: int, last: Any) -> bool:
+    """最近一次只排到初篩、之後才評估的，當時的原因已經過時。"""
+    return (
+        last["stage"] == "prefilter"
+        and not db.one(
+            "SELECT EXISTS (SELECT 1 FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
+            "AND created_at <= ?)",
+            (paper_id, last["started_at"]),
+        )[0]
+    )
 
 
 def options(db: Database) -> dict[str, Any]:

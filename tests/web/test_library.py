@@ -80,11 +80,11 @@ def test_bad_filter_is_rejected(client):
     assert client.get("/library?page=x").status_code == 404
 
 
-def test_says_why_a_paper_was_not_recommended(client, db, extra):
+def test_says_why_a_paper_was_not_recommended(client, db, settings, extra):
     def why() -> str:
         return client.get("/library?q=zebra").text
 
-    assert "還沒輪到評估" in why()
+    assert "排隊等待評估" in why() and "沒有推薦</span>" not in why()
     runs = [
         db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
         for _ in range(2)
@@ -100,6 +100,9 @@ def test_says_why_a_paper_was_not_recommended(client, db, extra):
             "VALUES (?, ?, ?, ?, ?)",
             (run_id, extra, stage, kept, reason),
         )
+    # 沒有評估結果的都是排隊中，不論上次停在哪一步。
+    assert "排隊等待評估" in why() and "沒有推薦</span>" not in why()
+    evaluate(db, settings, extra, relevance=9, novelty=5)
     html = why()
     assert "日摘要評估：摘要排名未進深讀名單" in html
     # 不能透露版本比較的內容。
@@ -113,9 +116,55 @@ def test_says_why_a_paper_was_not_recommended(client, db, extra):
     client.post(
         f"/api/papers/{extra}/feedback", json={"context": "weekly", "reading_state": "later"}
     )
+    assert "AI 專家判斷不值得讀" in why()
+    db.execute("DELETE FROM feedback WHERE rater = 'expert'")
     assert "你已加入清單" in why()
     db.execute("UPDATE papers SET abstract = NULL WHERE id = ?", (extra,))
     assert "沒有摘要" in client.get("/library?q=sparse").text
+
+
+def test_waiting_papers_are_not_called_rejected(client, db, settings, extra):
+    def why() -> str:
+        html = client.get("/library?q=zebra").text
+        return re.search(r'<span class="tag">(.*?)</p>', html)[1]
+
+    def prefilter(reason: str, started: str) -> None:
+        run_id = db.execute(
+            "INSERT INTO runs (kind, status, started_at) VALUES ('recommend', 'done', ?)",
+            (started,),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, kept, reason) "
+            "VALUES (?, ?, 'prefilter', 0, ?)",
+            (run_id, extra, reason),
+        )
+
+    prefilter("今天的名額先給新論文", "2026-01-01T00:00:00Z")
+    assert why().startswith("排隊等待評估")
+    # 排隊之後才評估，舊原因不再適用。
+    evaluate(db, settings, extra, relevance=9, novelty=8)
+    assert why().startswith("等待下次挑選")
+    prefilter("與近 8 週推薦過度相似", "2099-01-01T00:00:00Z")
+    assert why().startswith("沒有推薦") and "過度相似" in why()
+
+    # 舊論文只說有沒有列入精選。
+    make_old(db, extra)
+    assert "沒有列入精選" in why() and "16 分，未達精選門檻 18" in why()
+    db.execute("DELETE FROM evaluations")
+    evaluate(db, settings, extra, relevance=3, novelty=10)
+    assert "主題相關度 3" in why()
+    db.execute("DELETE FROM evaluations")
+    evaluate(db, settings, extra, relevance=9, novelty=10)
+    assert why().startswith("等待 AI 專家確認")
+    expert(db, extra, 1)
+    assert why().startswith("已列入精選") and shown(client, "list=picks") == [extra]
+    db.execute("DELETE FROM evaluations")
+    db.execute("DELETE FROM feedback")
+    assert why().startswith("排隊等待評估")
+    db.execute(
+        "INSERT INTO evaluation_failures (paper_id, tries, last_on) VALUES (?, 3, '')", (extra,)
+    )
+    assert why().startswith("無法評估")
 
 
 def test_recommended_paper_links_to_its_list(client, extra):
