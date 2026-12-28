@@ -230,9 +230,13 @@ def test_old_and_new_papers_are_separate(client, db, settings):
     html = client.get("/library?list=picks").text
     assert "已評估 2 / 7 篇" in html and "還剩 5 篇" in html
     assert "下次自動執行後才能估算" in html
+    # 一直評估失敗的不再等，進度才會有完成的一天。
+    db.execute("INSERT INTO evaluation_failures (paper_id, tries, last_on) VALUES (3, 3, '')")
+    html = client.get("/library?list=old").text
+    assert "已評估 2 / 6 篇" in html and "另有 1 篇" in html
     db.execute(
         "INSERT INTO runs (kind, status, started_at, stats) VALUES ('daily', 'done', "
-        """'2026-12-29T01:00:00Z', '{"status": {"backlog": {"remaining": 1, "days_left": 3}}}')"""
+        """'2026-12-29T01:00:00Z', '{"status": {"backlog": {"remaining": 1, "finish_on": "2027-01-01"}}}')"""
     )
     assert "預計 2027 年 1 月 1 日左右完成" in client.get("/library?list=old").text
 

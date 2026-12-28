@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any, Literal
 from urllib.parse import unquote
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from autolit.core import Database, PubStatus, Settings, get_paper, withdrawn_papers
 from autolit.core.day import day_of
+from autolit.ranking.backlog import _MAX_TRIES
 from autolit.web import feedback
 
 PAGE_SIZE = 50
@@ -293,23 +294,25 @@ def old_papers(db: Database, paper_ids: list[int]) -> set[int]:
     return {row["id"] for row in rows}
 
 
-def progress(db: Database, backlog: dict[str, Any] | None, last_run: date | None) -> dict[str, Any]:
-    """舊論文評估到哪裡。預計完成日期依最近一次執行的速度估算，沒有紀錄時是 None。"""
+def progress(db: Database, backlog: dict[str, Any] | None) -> dict[str, Any]:
+    """舊論文評估到哪裡。預計完成日期由每日流程估算，沒有紀錄時是 None。"""
     rows = db.all(
         "SELECT p.id, EXISTS (SELECT 1 FROM evaluations e "
         "WHERE e.paper_id = p.id AND e.stage = 'abstract') AS done, "
-        "coalesce(p.abstract, '') = '' AS empty FROM papers p WHERE p.backlog = 1"
+        "coalesce(p.abstract, '') = '' OR EXISTS (SELECT 1 FROM evaluation_failures x "
+        "WHERE x.paper_id = p.id AND x.tries >= ?) AS empty FROM papers p WHERE p.backlog = 1",
+        (_MAX_TRIES,),
     )
     withdrawn = withdrawn_papers(db)
     ready = [row for row in rows if row["done"] or not (row["empty"] or row["id"] in withdrawn)]
     done = sum(row["done"] for row in ready)
-    days = (backlog or {}).get("days_left")
+    finish = (backlog or {}).get("finish_on")
     return {
         "total": len(ready),
         "done": done,
         "left": len(ready) - done,
         "skipped": len(rows) - len(ready),
-        "finish": last_run + timedelta(days=days) if last_run and days is not None else None,
+        "finish": date.fromisoformat(finish) if finish else None,
     }
 
 

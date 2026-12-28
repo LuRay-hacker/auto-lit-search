@@ -79,6 +79,34 @@ def _source_label(name: str) -> str:
     return f"{head.upper()} {conference[len(head) :].strip()}".strip()
 
 
+_PROVIDERS = {"codex": "ChatGPT", "antigravity": "Gemini"}
+_ROLES = {"primary": "主要分析", "reviewer": "複查與 AI 專家"}
+
+
+def _models(models: list[dict[str, Any]]) -> dict[str, Any]:
+    """目前使用的模型。改用備用模型或有新模型時，另外列出白話提示。"""
+    hints, notes = [], []
+    for m in models:
+        name = _PROVIDERS.get(m["provider"], m["provider"])
+        if m["fallback"]:
+            hints.append("正在使用備用模型")
+            notes.append(
+                f"{name} 原本設定的 {m['configured']} 目前不能用，系統已自動改用 {m['model']}，"
+                "評分標準可能和之前稍有不同。不用處理，原本的模型恢復後會自動換回來。"
+            )
+        if m["new_models"]:
+            hints.append("有新模型可用")
+            notes.append(
+                f"{name} 有新模型可用：{'、'.join(m['new_models'])}。系統不會自動更換，"
+                "以免評分標準改變。想換的話，請告訴 Claude 先比較再更換。"
+            )
+    return {
+        "models": [{"role": _ROLES.get(m["role"], m["role"]), "model": m["model"]} for m in models],
+        "model_hints": list(dict.fromkeys(hints)),
+        "model_notes": notes,
+    }
+
+
 def _read(row: Any) -> dict[str, Any]:
     """舊紀錄沒有 status 欄位，回傳空白內容。"""
     status = json.loads(row["stats"]).get("status") if row else None
@@ -180,6 +208,6 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "sources": sources,
         "quota": status.get("quota") or [],
         "backlog": status.get("backlog"),
-        "day": day_of(datetime.fromisoformat(row["started_at"])) if row else None,
+        **_models(status.get("models") or []),
         "backlog_why": CODES.get((status.get("backlog") or {}).get("code") or "", (None,))[0],
     }

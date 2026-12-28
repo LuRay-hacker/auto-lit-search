@@ -96,12 +96,34 @@ def test_healthy_status(client, db):
         db,
         steps={"fetch": step("ok"), "proposals": step("skipped")},
         quota=[{"provider": "codex", "window": "ChatGPT 5 小時", "remaining": 0.84}],
-        backlog={"remaining": 2013, "evaluated": 0, "limit": 0, "code": "quota", "days_left": None},
+        backlog={"remaining": 2013, "evaluated": 0, "limit": 0, "code": "quota", "finish_on": None},
     )
     html = client.get("/").text
     assert '<div class="notice"' not in html and "上次成功" in html
     assert "ChatGPT 5 小時：剩 84%" in html and "這次不需要" in html
-    assert "2013 篇" in html and "名額較少：AI 額度快用完" in html and "None" not in html
+    assert "2013 篇" in html and "比平常少：AI 額度快用完" in html and "None" not in html
+
+
+def test_models_in_use(client, db):
+    seed_demo(db)
+
+    def model(role: str, provider: str, name: str, **change) -> dict:
+        used = {"role": role, "provider": provider, "model": name, "configured": name}
+        return {**used, "fallback": False, "new_models": [], **change}
+
+    usual = model("primary", "codex", "gpt-a")
+    flow(db, models=[usual, model("reviewer", "antigravity", "gemini-a")])
+    html = client.get("/").text
+    assert "主要分析：gpt-a" in html and "複查與 AI 專家：gemini-a" in html
+    assert "備用模型" not in html and "新模型" not in html
+    backup = model("reviewer", "antigravity", "gemini-b", configured="gemini-a", fallback=True)
+    flow(db, models=[{**usual, "new_models": ["gpt-b"]}, backup])
+    html = client.get("/").text
+    summary = html.split("系統狀態：")[1].split("</summary>")[0]
+    assert "有新模型可用" in summary and "正在使用備用模型" in summary
+    assert "gemini-a 目前不能用" in html and "改用 gemini-b" in html and "gpt-b" in html
+    # 只是提醒，不算問題。
+    assert '<div class="notice"' not in html and "個問題" not in html
 
 
 def test_old_records_without_status(client, db):

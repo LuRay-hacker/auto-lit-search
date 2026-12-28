@@ -434,7 +434,7 @@ def create_app(settings: Settings) -> FastAPI:
             pick_score=settings.backlog.min_quality,
             options=library.options(db),
             result=library.search(db, shown, settings),
-            progress=library.progress(db, health["backlog"], health["day"]) if in_old else None,
+            progress=library.progress(db, health["backlog"]) if in_old else None,
             filtered=bool(chosen.keys() - {"list", "sort"}),
             link=lambda **change: (
                 "/library?" + urlencode({k: v for k, v in {**chosen, **change}.items() if v})

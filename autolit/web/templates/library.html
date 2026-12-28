@@ -7,7 +7,7 @@
 <details class="stock"><summary><strong>已評估 {{ progress.done }} / {{ progress.total }} 篇</strong>{% if not progress.left %}，全部完成{% elif progress.finish %}，約 {{ progress.finish.year }}/{{ progress.finish.month }}/{{ progress.finish.day }} 完成{% endif %}</summary>
   <p>這裡是收錄時已發表超過 30 天的論文。{% if progress.left %}還剩 {{ progress.left }} 篇。{% if progress.finish %}照目前的速度，預計 {{ progress.finish.year }} 年 {{ progress.finish.month }} 月 {{ progress.finish.day }} 日左右完成。{% else %}預計完成日期要等下次自動執行後才能估算。{% endif %}{% else %}舊論文都評估完了。{% endif %}</p>
   <progress value="{{ progress.done }}" max="{{ [progress.total, 1] | max }}" aria-label="舊論文評估進度"></progress>
-  {% if progress.skipped %}<p class="scope">另有 {{ progress.skipped }} 篇沒有摘要或已撤回，不列入評估。</p>{% endif %}
+  {% if progress.skipped %}<p class="scope">另有 {{ progress.skipped }} 篇沒有摘要、已撤回或連續三天評估失敗，不列入評估。</p>{% endif %}
 </details>
 {% endif %}
 {% set own = [("later", "稍後讀（%d）" % options.later), ("read", "已讀（%d）" % options.read), ("", "全部論文")] %}
