@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from autolit.core import Database, Settings, open_db
+from autolit.core import Database, QuotaExhausted, Settings, open_db
 from autolit.core.day import day_of, day_start
 from autolit.iterate import proposals, versions
 
@@ -23,6 +23,8 @@ _PROPOSAL_RETRY = timedelta(days=6, hours=12)
 _FULL_FETCH = timedelta(days=6, hours=12)
 # 失敗後隔多久才讓排程再試，避免一直重複連線。
 _RETRY = timedelta(hours=1)
+# 額度以外的失敗，一天最多自動執行幾次。額度用完時不會呼叫模型，不必限制。
+_MAX_FAILURES = 3
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -52,8 +54,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     raise
             finally:
                 db.execute(
-                    "UPDATE runs SET stats = ? WHERE id = ?",
-                    (json.dumps({"steps": steps}, ensure_ascii=False), run_id),
+                    "UPDATE runs SET stats = json_set(stats, '$.steps', json(?)) WHERE id = ?",
+                    (json.dumps(steps, ensure_ascii=False), run_id),
                 )
             return steps[name].get("result")
 
@@ -82,6 +84,13 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
                 (str(exc)[:500] or type(exc).__name__, run_id),
             )
+            if not isinstance(exc, QuotaExhausted):
+                today = str(day_of(datetime.now(UTC)))
+                db.execute(
+                    "UPDATE runs SET stats = json_set(stats, '$.failures', json_object("
+                    "'day', ?, 'count', ?)) WHERE id = ?",
+                    (today, _failures(db, run_id, today) + 1, run_id),
+                )
             raise
         db.execute(
             "UPDATE runs SET status = 'done', error = NULL, "
@@ -97,10 +106,12 @@ def due(
     """這次該不該執行。排程在登入後和每隔幾分鐘各問一次，到期就盡快執行。"""
     now = (now or datetime.now(UTC)).astimezone()
     latest = db.one(
-        "SELECT status, finished_at FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,)
+        "SELECT id, status, finished_at FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,)
     )
     if latest and latest["status"] == "failed" and latest["finished_at"]:
         if now - datetime.fromisoformat(latest["finished_at"]) < _RETRY:
+            return False
+        if _failures(db, latest["id"], str(day_of(now))) >= _MAX_FAILURES:
             return False
     kinds = "('daily', 'weekly')" if mode == "daily" else "('weekly')"
     last = db.one(f"SELECT max(started_at) FROM runs WHERE kind IN {kinds} AND status = 'done'")[0]
@@ -109,6 +120,13 @@ def due(
     # 以日期計算，每週固定在同一天，不會隨執行時刻越來越早或越來越晚。
     passed = day_of(now) - day_of(datetime.fromisoformat(last))
     return passed.days >= (1 if mode == "daily" else settings.sources.since_days)
+
+
+def _failures(db: Database, run_id: int, day: str) -> int:
+    """這次流程在某一天已失敗幾次，不含額度用完。"""
+    stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    failures = stats.get("failures") or {}
+    return failures["count"] if failures.get("day") == day else 0
 
 
 def ready(settings: Settings, *, sleep: Callable[[float], None] = time.sleep) -> bool:

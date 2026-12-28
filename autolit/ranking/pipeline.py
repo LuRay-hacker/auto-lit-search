@@ -41,8 +41,9 @@ from autolit.ranking.prefilter import (
 from autolit.ranking.select import Candidate, Selection, select, shortlist
 
 _RECENT_DAYS = 56
-# qwen3-embedding:0.6b 實測：初篩前 200 名的兩兩相似度，99.9% 低於 0.83。
-_RECENT_SIMILARITY = 0.85
+# qwen3-embedding:0.6b 實測 2,500 篇：不同論文的相似度最高 0.917，同一篇的兩筆紀錄是 0.996。
+# 只擋幾乎相同的論文。門檻太低時，近期推薦越多，誤擋的新論文也越多。
+_RECENT_SIMILARITY = 0.93
 _NEIGHBORS = 8
 # 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
 _UNFINISHED = "模型未完成評估"
@@ -81,6 +82,8 @@ class _Run:
     daily: bool = False
     # 每日模式的新論文，不佔較早論文的名額。每週模式不區分，保持空的。
     new: list[int] = field(default_factory=list)
+    # 這次沒排到全文、只依摘要推薦的論文。沒選上時，之後仍可補讀。
+    skimmed: set[int] = field(default_factory=set)
 
 
 @dataclass
@@ -247,11 +250,6 @@ def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, lis
     results = evaluate_abstracts(db, settings, llm, papers)
     run.vectors = paper_vectors(db, settings, [p.id for p in papers])
     failed = _failures(settings, [p.id for p in papers], results)
-    recent = _recent_vectors(db, settings)
-    for paper in papers:
-        vector = run.vectors[paper.id]
-        if paper.id not in failed and any(float(vector @ r) > _RECENT_SIMILARITY for r in recent):
-            failed[paper.id] = "與近 8 週推薦過度相似"
     passed = [p for p in papers if p.id not in failed]
     run.stats |= {"prefilter": len(papers), "evaluated": len(results), "passed": len(passed)}
     if not passed:
@@ -304,6 +302,7 @@ def _deep_stage(
         short = max(0, run.settings.daily.backlog - len(handled - set(run.new)))
         extra = [pid for pid in waiting if pid in run.new] + older[:short]
         without += get_papers(run.db, extra)
+        run.skimmed = set(extra)
     chosen = [item.paper for item in items] + [p for p in kept if p.id in known] + without
     if not chosen:
         # 先記下連不上的論文，累計次數才算得到這次。
@@ -355,7 +354,12 @@ def _deep_stage(
         if not passed:
             raise RankingError("沒有論文通過複查")
     ranking = _rank(run, passed, results)
-    return ranking, results, _rows("deep", ranking, failed)
+    # 沒排到全文的不記成深讀，否則之後會被當成已經讀過。落選原因改記在摘要階段。
+    for index, (stage, pid, score, reason) in enumerate(rows):
+        if pid in run.skimmed:
+            rows[index] = (stage, pid, score, reason or failed.get(pid))
+    deep_rows = [row for row in _rows("deep", ranking, failed) if row[1] not in run.skimmed]
+    return ranking, results, deep_rows
 
 
 def _tried_before(run: _Run) -> set[int]:
@@ -412,9 +416,16 @@ def _reading_queue(
     if count <= 0 or not order:
         return [], []
     if run.daily:
-        # 先讀新論文，留一個名額給較早發表的。摘要就未達門檻的新論文不必讀全文。
+        # 先讀今天才評估的新論文，再補讀之前沒排到的，並留一個名額給較早發表的。
+        # 摘要就未達門檻的新論文不必讀全文。
         minimum = run.settings.daily.min_quality
         new = [pid for pid in order if pid in run.new and _quality(abstracts[pid]) >= minimum]
+        rows = run.db.all(
+            "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'abstract' AND run_id <> ?",
+            (run.id,),
+        )
+        seen = {row["paper_id"] for row in rows}
+        new.sort(key=lambda pid: pid in seen)
         older = [pid for pid in order if pid not in run.new]
         first = max(1, count - 1)
         queue = new[:first] + older[: count - len(new[:first])]
@@ -631,8 +642,10 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
         known = _evaluated(run, "abstract", [r.paper_id for r in ranked])
         # 新舊版本共用同一個名額上限。
         quota = max(1, settings.funnel.prefilter // len(run.versions))
-        todo = [r for r in ranked if r.paper_id not in known]
-        dropped = _daily_cut(run, todo) if run.daily else cut(todo, quota)
+        # 先排除太相似的，不為它們消耗額度，也不佔名額。
+        similar = _too_similar(db, settings, [r.paper_id for r in ranked])
+        todo = [r for r in ranked if r.paper_id not in known and r.paper_id not in similar]
+        dropped = similar | (_daily_cut(run, todo) if run.daily else cut(todo, quota))
         with db.tx():
             _record(
                 db, run.id, [(stage, r.paper_id, r.score, dropped.get(r.paper_id)) for r in ranked]
@@ -710,6 +723,20 @@ def _record(db: Database, run_id: int, rows: list[Row]) -> None:
             "VALUES (?, ?, ?, ?, ?, ?)",
             (run_id, paper_id, stage, score, int(reason is None), reason),
         )
+
+
+def _too_similar(db: Database, settings: Settings, paper_ids: list[int]) -> dict[int, str]:
+    """與近期推薦幾乎相同的論文，回傳淘汰原因。"""
+    recent = _recent_vectors(db, settings)
+    if not recent:
+        return {}
+    vectors = paper_vectors(db, settings, paper_ids)
+    closest = (np.stack(list(vectors.values())) @ np.stack(recent).T).max(axis=1)
+    return {
+        pid: "與近 8 週推薦過度相似"
+        for pid, value in zip(vectors, closest, strict=True)
+        if value > _RECENT_SIMILARITY
+    }
 
 
 def _recent_vectors(db: Database, settings: Settings) -> list[np.ndarray]:

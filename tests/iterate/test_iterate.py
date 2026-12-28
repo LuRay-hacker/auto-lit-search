@@ -13,6 +13,7 @@ from autolit.core import (
     LLMError,
     LLMResult,
     Paper,
+    QuotaExhausted,
     open_db,
     ranker_version,
     upsert_paper,
@@ -511,3 +512,31 @@ def test_labels_trigger_new_proposals_before_a_month(db):
     assert weekly._proposal_due(db)
     db.execute("INSERT INTO proposals (title, body) VALUES ('t', '{\"basis\": \"feedback\"}')")
     assert not weekly._proposal_due(db)
+
+
+def test_repeated_failures_stop_for_the_day_but_quota_does_not(settings, flow, monkeypatch):
+    def later(db):
+        db.execute("UPDATE runs SET finished_at = '2020-01-01T00:00:00Z'")
+
+    for _ in range(3):
+        with open_db(settings) as db:
+            assert iterate.due(db, settings, "daily")
+        with pytest.raises(LLMError):
+            iterate.run_weekly(settings, "daily")
+        with open_db(settings) as db:
+            later(db)
+    with open_db(settings) as db:
+        assert not iterate.due(db, settings, "daily")
+        assert iterate.due(db, settings, "daily", now=datetime.now(UTC) + timedelta(days=1))
+        db.execute("DELETE FROM runs")
+
+    def no_quota(*args, **kwargs):
+        raise QuotaExhausted("額度用完")
+
+    monkeypatch.setattr(ranking, "recommend", no_quota)
+    for _ in range(4):
+        with pytest.raises(QuotaExhausted):
+            iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        later(db)
+        assert iterate.due(db, settings, "daily")

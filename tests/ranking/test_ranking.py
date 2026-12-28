@@ -371,10 +371,13 @@ def test_near_copy_of_recent_recommendation_is_not_repeated(db, settings):
         (first,),
     )
     copy = add(db, 500, title=shown["title"] + " extended", abstract=shown["abstract"])
-    second = ranking.recommend(db, settings, FakeProvider(judge))
+    llm = FakeProvider(judge)
+    second = ranking.recommend(db, settings, llm)
     assert copy not in {r["paper_id"] for r in recs(db, second)}
+    # 用額度之前就排除。
+    assert copy not in {p["id"] for x in llm.prompts for p in papers_in(x)}
     row = db.one(
-        "SELECT reason FROM run_candidates WHERE paper_id = ? AND stage = 'abstract'", (copy,)
+        "SELECT reason FROM run_candidates WHERE paper_id = ? AND stage = 'prefilter'", (copy,)
     )
     assert "過度相似" in row["reason"]
 
@@ -782,3 +785,26 @@ def test_older_waiting_papers_are_read_by_relevance(db, settings, monkeypatch, n
     assert just_out in asked and asked.isdisjoint(off) and len(asked & set(related)) == 2
     stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])
     assert stats["new_waiting"] == 4
+
+
+def test_new_papers_without_a_reading_slot_are_read_later(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "deep", 1)
+    monkeypatch.setattr(settings.daily, "recommend", 1)
+    first, later = [preprint(db, i) for i in range(2)]
+
+    def deep_ids(llm):
+        found = [re.search(r"module number (\d+)", p) for p in llm.prompts if '"fulltext"' in p]
+        return {int(m.group(1)) for m in found}
+
+    llm = FakeProvider(same_score)
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=1, daily=True)
+    read_first = deep_ids(llm)
+    assert len(read_first) == 1 and len(recs(db, run)) == 1
+    missed = ({first, later} - read_first).pop()
+    rows = db.all("SELECT stage, reason FROM run_candidates WHERE paper_id = ?", (missed,))
+    assert "deep" not in {r["stage"] for r in rows}
+    monkeypatch.setattr(settings.daily, "recommend", 5)
+    llm = FakeProvider(same_score)
+    ranking.recommend(db, settings, llm, depth="deep", limit=5, daily=True)
+    assert missed in deep_ids(llm)
