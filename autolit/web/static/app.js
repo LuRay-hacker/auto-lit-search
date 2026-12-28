@@ -307,8 +307,10 @@ function select(card, remember = true) {
   card.scrollIntoView({ block: "nearest" });
   reader.scrollTop = 0;
   const place = cards.indexOf(card);
-  reader.querySelector('[data-step="-1"]').disabled = place === 0;
-  reader.querySelector('[data-step="1"]').disabled = place === cards.length - 1;
+  // 不用 disabled，否則連按到最後一篇時焦點會消失。
+  for (const [step, end] of [[-1, 0], [1, cards.length - 1]]) {
+    reader.querySelector(`[data-step="${step}"]`).setAttribute("aria-disabled", place === end);
+  }
   if (remember) {
     // 重新整理或從別頁返回時，仍停在同一篇。
     history.replaceState(null, "", `#${card.id}`);
@@ -357,10 +359,7 @@ if (cards.length) {
   reader.addEventListener("click", (event) => {
     const step = event.target.closest("[data-step]");
     const next = step && cards[cards.indexOf(current) + Number(step.dataset.step)];
-    if (!next) return;
-    select(next);
-    // 到頭尾時按鈕會停用，焦點移到另一顆，鍵盤才不會迷路。
-    if (step.disabled) reader.querySelector("[data-step]:not(:disabled)")?.focus();
+    if (next) select(next);
   });
   // 上下鍵在各列與日期標題間移動；從選取的那列按 Tab 直接到右側工具列。
   document.querySelector(".content").addEventListener("keydown", (event) => {
@@ -369,7 +368,7 @@ if (cards.length) {
     if (!row.matches(".day > summary, .cards .fold > summary")) return;
     if (event.key === "Tab" && !event.shiftKey && row.matches(".selected .fold > summary")) {
       event.preventDefault();
-      reader.querySelector(".toolbar :is(button, a):not(:disabled)").focus();
+      reader.querySelector(".toolbar :is(button, a)").focus();
       return;
     }
     const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
