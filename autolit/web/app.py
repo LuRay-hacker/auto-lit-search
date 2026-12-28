@@ -389,7 +389,7 @@ def create_app(settings: Settings) -> FastAPI:
             nav="library",
             f=filters,
             options=library.options(db),
-            result=library.search(db, filters),
+            result=library.search(db, filters, settings.llm.primary),
             filtered=bool(chosen.keys() - {"list"}),
             link=lambda **change: "/library?" + urlencode({**chosen, **change}),
         )

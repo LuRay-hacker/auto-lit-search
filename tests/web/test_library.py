@@ -164,3 +164,20 @@ def test_shows_chinese_analysis_of_the_abstract(client, db, extra):
         assert ("舊的一行" in html) is (version == "1")
     summary, details = html.split("</summary>", 1)
     assert "白話" in summary and "做法" in details and "延伸" in details.split("系統推測")[1]
+
+
+def test_analysis_prefers_the_primary_model(client, db, settings, extra):
+    def add(provider: str, version: str, reason: str) -> str:
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', ?, 'x', ?, ?)",
+            (extra, provider, version, json.dumps({"reason_zh": reason})),
+        )
+        return client.get("/library?q=zebra").text
+
+    primary = settings.llm.primary
+    assert "複查模型一" in add("other", "1", "複查模型一")
+    assert "主模型一" in add(primary, "1", "主模型一")
+    html = add("other", "2", "複查模型二")
+    assert "主模型一" in html and "複查模型" not in html
+    assert "主模型二" in add(primary, "2", "主模型二")

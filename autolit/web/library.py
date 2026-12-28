@@ -87,7 +87,8 @@ def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
     return " AND ".join(clauses), values
 
 
-def search(db: Database, filters: Filters) -> dict[str, Any]:
+def search(db: Database, filters: Filters, primary: str) -> dict[str, Any]:
+    """primary 是主分析模型的提供者，例如 codex。"""
     where, values = _where(filters)
     total = db.one(f"SELECT count(*) FROM papers p WHERE {where}", values)[0]
     pages = max(1, -(-total // PAGE_SIZE))
@@ -108,11 +109,11 @@ def search(db: Database, filters: Filters) -> dict[str, Any]:
         "total": total,
         "page": page,
         "pages": pages,
-        "items": [_item(db, row["id"], row["id"] in withdrawn) for row in rows],
+        "items": [_item(db, row["id"], row["id"] in withdrawn, primary) for row in rows],
     }
 
 
-def _item(db: Database, paper_id: int, withdrawn: bool) -> dict[str, Any]:
+def _item(db: Database, paper_id: int, withdrawn: bool, primary: str) -> dict[str, Any]:
     paper = get_paper(db, paper_id)
     own, expert = feedback.state(db, paper_id), feedback.state(db, paper_id, "expert")
     picks = db.all(
@@ -120,10 +121,11 @@ def _item(db: Database, paper_id: int, withdrawn: bool) -> dict[str, Any]:
         "WHERE r.paper_id = ? AND runs.status = 'done' ORDER BY r.id DESC",
         (paper_id,),
     )
+    # 複查模型也可能評過同一篇，以主分析模型的最新結果為準，沒有才用其他模型。
     row = db.one(
         "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
-        "ORDER BY id DESC LIMIT 1",
-        (paper_id,),
+        "ORDER BY provider = ? DESC, id DESC LIMIT 1",
+        (paper_id, primary),
     )
     return {
         "paper": paper,
