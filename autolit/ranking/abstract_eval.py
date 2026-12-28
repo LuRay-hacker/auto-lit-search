@@ -162,9 +162,17 @@ def build_prompt(settings: Settings, papers: list[Paper]) -> str:
 
 
 def evaluate_abstracts(
-    db: Database, settings: Settings, llm: LLMProvider, papers: list[Paper]
+    db: Database,
+    settings: Settings,
+    llm: LLMProvider,
+    papers: list[Paper],
+    *,
+    unanswered: set[int] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """評估論文，已評估過的直接沿用。結果可能少於輸入，缺少的代表評估失敗。"""
+    """評估論文，已評估過的直接沿用。結果可能少於輸入，缺少的代表評估失敗。
+
+    同一批的其他論文成功、只有某幾篇沒有結果時，把那幾篇加進 unanswered。
+    """
     version = prompt_version(settings)
     ids = [p.id for p in papers]
     todo = [p for p in papers if p.id not in evaluations.load(db, "abstract", llm, version, ids)]
@@ -174,7 +182,9 @@ def evaluate_abstracts(
     random.Random(len(todo)).shuffle(todo)
     batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
     errors = evaluations.run_parallel(
-        settings, batches, lambda conn, batch: _evaluate_batch(conn, settings, llm, batch)
+        settings,
+        batches,
+        lambda conn, batch: _evaluate_batch(conn, settings, llm, batch, unanswered),
     )
     results = evaluations.load(db, "abstract", llm, version, ids)
     if papers and len(results) * 2 < len(papers):
@@ -185,7 +195,11 @@ def evaluate_abstracts(
 
 
 def _evaluate_batch(
-    db: Database, settings: Settings, llm: LLMProvider, batch: list[Paper]
+    db: Database,
+    settings: Settings,
+    llm: LLMProvider,
+    batch: list[Paper],
+    unanswered: set[int] | None = None,
 ) -> LLMError | None:
     """評估一批並存檔。單次失敗會重試；仍失敗則回傳錯誤，讓其他批次繼續。"""
     pending = {p.id: p for p in batch}
@@ -210,7 +224,20 @@ def _evaluate_batch(
             if result["grounded"] or final:
                 evaluations.store(db, "abstract", llm, prompt_version(settings), paper.id, result)
                 del pending[paper.id]
+    if unanswered is not None and len(pending) < len(batch):
+        unanswered.update(pending)
     return error
+
+
+def responds(db: Database, settings: Settings, llm: LLMProvider, paper: Paper) -> bool:
+    """用一篇以前成功過的論文，確認模型現在能正常評估。"""
+    try:
+        reply = complete_and_log(
+            db, llm, build_prompt(settings, [paper]), SCHEMA, purpose="abstract"
+        )
+    except LLMError:
+        return False
+    return any(item["id"] == paper.id for item in reply.data["papers"])
 
 
 def _to_result(item: dict[str, Any], paper: Paper) -> dict[str, Any]:

@@ -151,7 +151,7 @@ def _continue_backlog(settings: Settings) -> None:
         count = iterate.continue_backlog(settings)
     except iterate.AlreadyRunning:
         return
-    if count is not None:
+    if count:
         typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 評估了 {count} 篇舊論文")
 
 

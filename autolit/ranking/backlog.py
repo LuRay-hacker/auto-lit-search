@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -19,7 +20,7 @@ from autolit.core import (
 )
 from autolit.core.day import day_of, day_start
 from autolit.ranking import budget
-from autolit.ranking.abstract_eval import evaluate_abstracts
+from autolit.ranking.abstract_eval import BATCH_SIZE, evaluate_abstracts, responds
 from autolit.ranking.prefilter import WAIT, rank_pool
 
 # 一直評估失敗的論文，每天最多試一次，試過這麼多天就不再試，才有看完的一天。
@@ -70,44 +71,69 @@ def evaluate(
         )
     }
     todo = [pid for pid in waiting(db, llm.name) if pid not in failed]
-    left = max(0, settings.backlog.daily - evaluated_on(db, llm.name, today))
-    wanted = min(len(todo), left, settings.backlog.batch)
-    limit = budget.within_quota(llm, wanted, budget.ABSTRACT_COST) if wanted else 0
-    code = "quota" if limit < wanted else None
+    done = evaluated_on(db, llm.name, today)
+    share = budget.old_papers_today(db, settings, llm, done)
+    daily = settings.backlog.daily if share is None else min(settings.backlog.daily, share)
+    wanted = min(len(todo), max(0, daily - done), settings.backlog.batch)
+    # 每週的額度已經在上面分配好，這裡只看 5 小時的。
+    cost = {"5 小時": budget.ABSTRACT_COST["5 小時"]}
+    limit = budget.within_quota(llm, wanted, cost) if wanted else 0
+    code = "quota" if limit < wanted or not daily else None
     if not limit:
-        return {"evaluated": 0, "code": code}
+        return {"evaluated": 0, "limit": daily, "code": code}
     chosen = _order(db, settings, todo, taste)[:limit]
+    unanswered: set[int] = set()
+    problem: LLMError | None = None
     try:
-        evaluate_abstracts(db, settings, llm, get_papers(db, chosen))
+        evaluate_abstracts(db, settings, llm, get_papers(db, chosen), unanswered=unanswered)
     except QuotaExhausted as exc:
-        # 已完成的都有存檔，其餘等額度恢復。不是論文的問題，不計入失敗次數。
-        missing = set(chosen) & set(waiting(db, llm.name))
-        return {"evaluated": len(chosen) - len(missing), "code": exc.code}
-    except LLMError:
-        _note_failures(db, llm.name, chosen, today)
-        raise
-    missing = _note_failures(db, llm.name, chosen, today)
-    return {"evaluated": len(chosen) - len(missing), "code": code}
+        # 已完成的都有存檔，其餘等額度恢復。
+        code, problem = exc.code, exc
+    except LLMError as exc:
+        problem = exc
+    missing = set(chosen) & set(waiting(db, llm.name))
+    if missing == set(chosen) and not isinstance(problem, QuotaExhausted):
+        unanswered |= _stuck(db, settings, llm, sorted(missing))
+        missing &= set(waiting(db, llm.name))
+    # 模型、網路或額度的問題會讓整批失敗，不是論文的問題，不計入失敗次數。
+    _note_failures(db, unanswered & missing, today)
+    if problem and not isinstance(problem, QuotaExhausted) and not unanswered:
+        raise problem
+    return {"evaluated": len(chosen) - len(missing), "limit": daily, "code": code}
 
 
-def _note_failures(db: Database, provider: str, chosen: list[int], today: date) -> set[int]:
-    """記下這次沒有結果的論文。模型整天都沒有回應時不計，那不是論文的問題。"""
-    missing = set(chosen) & set(waiting(db, provider))
-    works = db.one(
-        "SELECT EXISTS (SELECT 1 FROM evaluations WHERE stage = 'abstract' AND provider = ? "
-        "AND created_at > ?)",
-        (provider, f"{datetime.now(UTC) - timedelta(days=1):%Y-%m-%dT%H:%M:%SZ}"),
+def _stuck(db: Database, settings: Settings, llm: LLMProvider, missing: list[int]) -> set[int]:
+    """只剩幾篇、而且全部失敗時，分辨是論文的問題還是模型沒有回應。"""
+    if len(missing) > BATCH_SIZE:
+        return set()
+    known = db.one(
+        "SELECT max(paper_id) FROM evaluations WHERE stage = 'abstract' AND provider = ?",
+        (llm.name,),
     )[0]
-    if works:
-        with db.tx():
-            for pid in missing:
-                db.execute(
-                    "INSERT INTO evaluation_failures (paper_id, last_on) VALUES (?, ?) "
-                    "ON CONFLICT (paper_id) DO UPDATE "
-                    "SET tries = tries + 1, last_on = excluded.last_on",
-                    (pid, str(today)),
-                )
-    return missing
+    try:
+        if not known or not responds(db, settings, llm, get_papers(db, [known])[0]):
+            return set()
+        if len(missing) == 1:
+            return set(missing)
+        # 模型正常，表示其中有論文會讓整批失敗，改成一篇一篇試。
+        for paper in get_papers(db, missing):
+            with contextlib.suppress(LLMError):
+                evaluate_abstracts(db, settings, llm, [paper])
+        works = responds(db, settings, llm, get_papers(db, [known])[0])
+    except QuotaExhausted:
+        return set()
+    return set(missing) & set(waiting(db, llm.name)) if works else set()
+
+
+def _note_failures(db: Database, papers: set[int], today: date) -> None:
+    with db.tx():
+        for pid in papers:
+            db.execute(
+                "INSERT INTO evaluation_failures (paper_id, last_on) VALUES (?, ?) "
+                "ON CONFLICT (paper_id) DO UPDATE "
+                "SET tries = tries + 1, last_on = excluded.last_on",
+                (pid, str(today)),
+            )
 
 
 def to_judge(db: Database, settings: Settings) -> list[int]:
@@ -171,8 +197,12 @@ def evaluated_on(db: Database, provider: str, day: date, days: int = 1) -> int:
     )[0]
 
 
-def progress(db: Database, settings: Settings, provider: str) -> dict[str, Any]:
-    """剩餘篇數與預計完成日期。"""
+def progress(
+    db: Database, settings: Settings, provider: str, limit: int | None = None
+) -> dict[str, Any]:
+    """剩餘篇數與預計完成日期。limit 是依額度算出的今天名額。"""
+    if limit is None:
+        limit = settings.backlog.daily
     today = day_of(datetime.now(UTC))
     remaining = len(waiting(db, provider))
     done = evaluated_on(db, provider, today)
@@ -182,13 +212,13 @@ def progress(db: Database, settings: Settings, provider: str) -> dict[str, Any]:
         days = 0
     elif pace:
         # 今天剩下的名額也算進去。
-        after = remaining - max(0, settings.backlog.daily - done)
+        after = remaining - max(0, limit - done)
         days = max(0, math.ceil(after / pace))
         finish = (today + timedelta(days=days)).isoformat()
     return {
         "remaining": remaining,
         "evaluated": done,
-        "limit": settings.backlog.daily if remaining else 0,
+        "limit": limit if remaining else 0,
         "days_left": days,
         "finish_on": finish,
     }
@@ -196,7 +226,9 @@ def progress(db: Database, settings: Settings, provider: str) -> dict[str, Any]:
 
 def _pace(db: Database, settings: Settings, provider: str, today: date) -> float:
     """每天大約看幾篇。有三天以上的紀錄時用實際速度，電腦沒開或額度不足的日子也算進去。"""
-    planned = settings.backlog.daily
+    # 還沒有實際紀錄時，依一週的總用量上限扣掉新論文來估計。
+    spare = budget.WEEKLY_CAP / 7 - budget.new_papers_daily(settings)
+    planned = min(settings.backlog.daily, max(1, int(spare / budget.ABSTRACT_COST["每週"])))
     first = db.one(
         "SELECT min(started_at) FROM runs WHERE kind = 'daily' "
         "AND json_extract(stats, '$.steps.backlog.result') IS NOT NULL"
@@ -207,4 +239,4 @@ def _pace(db: Database, settings: Settings, provider: str, today: date) -> float
     if days < 3:
         return planned
     done = evaluated_on(db, provider, today - timedelta(days=days), days)
-    return min(planned, done / days)
+    return min(settings.backlog.daily, done / days)

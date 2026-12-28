@@ -27,6 +27,7 @@ from autolit.llm.quota import QuotaWindow
 from autolit.ranking import (
     RankingError,
     abstract_eval,
+    budget,
     deep_eval,
     embedding,
     evaluations,
@@ -922,7 +923,7 @@ def test_backlog_finishes_and_then_uses_no_quota(db, settings, monkeypatch):
         for _ in range(4):
             llm = FakeProvider(same_score)
             result = ranking.backlog.evaluate(db, settings, llm)
-            assert result == {"evaluated": len(abstracts_asked(llm)), "code": None}
+            assert result == {"evaluated": len(abstracts_asked(llm)), "limit": 25, "code": None}
             asked += abstracts_asked(llm)
         days.append(asked)
         db.execute(
@@ -939,24 +940,66 @@ def test_backlog_finishes_and_then_uses_no_quota(db, settings, monkeypatch):
     }  # fmt: skip
 
 
+def windows(five_hours, week, days):
+    return [
+        QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours),
+        QuotaWindow(
+            name="ChatGPT 每週", remaining=week, resets_at=datetime.now(UTC) + timedelta(days=days)
+        ),
+    ]
+
+
 @pytest.mark.parametrize(
-    ("five_hours", "week", "count"), [(1, 1, 50), (0.24, 1, 20), (1, 0.21, 6), (0.2, 1, 0)]
+    ("five_hours", "week", "count"), [(1, 0.99, 50), (0.24, 0.99, 20), (1, 0.21, 0), (0.2, 0.99, 0)]
 )
 def test_backlog_leaves_quota_for_the_user(db, settings, five_hours, week, count):
     for i in range(60):
         old_paper(db, i)
     llm = FakeProvider(same_score)
-    llm.quota = lambda: [
-        QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours),
-        QuotaWindow(
-            name="ChatGPT 每週",
-            remaining=week,
-            resets_at=datetime.now(UTC) + timedelta(days=4),
-        ),
-    ]
+    llm.quota = lambda: windows(five_hours, week, 6.9)
     result = ranking.backlog.evaluate(db, settings, llm)
     assert len(abstracts_asked(llm)) == result["evaluated"] == count
     assert result["code"] == (None if count == 50 else "quota")
+
+
+@pytest.mark.parametrize("own", [0, 0.03, 0.05, 0.07])
+def test_old_papers_never_take_the_quota_of_new_ones(db, settings, monkeypatch, own):
+    """用真正的分配方式走三週。own 是使用者自己每天用掉的每週額度。"""
+    used = {"abstract": 0, "deep": 0}
+    abstract, deep = 0.00045, 0.003  # 實測的單篇用量
+    monkeypatch.setattr(
+        budget,
+        "_used",
+        lambda *a: used["abstract"] * 0.0005 + used["deep"] * 0.0035,
+    )
+    start = datetime(2027, 1, 4, 0, 0, tzinfo=UTC)
+    remaining, total = 1.0, 0
+    llm = FakeProvider({})
+    for day in range(21):
+        if day % 7 == 0:
+            remaining, used = 1.0, {"abstract": 0, "deep": 0}
+        now = start + timedelta(days=day)
+        reset = start + timedelta(days=day - day % 7 + 7)
+        # 早上先處理新論文，全部都要做得完。
+        busy = 60 if day == 9 else 30
+        remaining -= busy * abstract + 5 * deep
+        used["abstract"] += busy
+        used["deep"] += 5
+        done = 0
+        for hour in range(1, 13):
+            llm.quota = lambda left=remaining, at=reset: [
+                QuotaWindow(name="ChatGPT 每週", remaining=left, resets_at=at)
+            ]
+            share = budget.old_papers_today(db, settings, llm, done, now + timedelta(hours=hour))
+            batch = max(0, min(50, 140 - done, share - done))
+            done += batch
+            used["abstract"] += batch
+            remaining -= batch * abstract + own / 12
+        total += done
+        # 之後幾天的新論文與使用者的額度都還在，而且系統一週不超過一半。
+        assert remaining >= 0.2 + (6 - day % 7) * (30 * abstract + 5 * deep)
+        assert used["abstract"] * abstract + used["deep"] * deep <= 0.5
+    assert total > (900 if own < 0.06 else 0)
 
 
 def test_backlog_keeps_what_was_done_when_quota_runs_out(db, settings):
@@ -970,7 +1013,7 @@ def test_backlog_keeps_what_was_done_when_quota_runs_out(db, settings):
 
     result = ranking.backlog.evaluate(db, settings, FakeProvider(limited))
     saved = db.one("SELECT count(*) FROM evaluations")[0]
-    assert result == {"evaluated": saved, "code": "quota"} and saved == 20
+    assert (result["evaluated"], result["code"]) == (saved, "quota") and saved == 20
     llm = FakeProvider(same_score)
     assert ranking.backlog.evaluate(db, settings, llm)["evaluated"] == len(ids) - saved
 
@@ -983,7 +1026,10 @@ def test_backlog_gives_up_on_papers_that_never_get_an_answer(db, settings):
         reply["papers"] = [p for p in reply["papers"] if p["id"] != ids[0]]
         return reply
 
-    for _ in range(3):
+    ranking.backlog.evaluate(db, settings, FakeProvider(skips_one))
+    db.execute("UPDATE evaluation_failures SET last_on = date(last_on, '-1 day')")
+    assert ranking.backlog.waiting(db, "fake") == ids[:1]  # 只剩這一篇時也要能停下來
+    for _ in range(2):
         for _ in range(2):  # 同一天只試一次
             llm = FakeProvider(skips_one)
             with contextlib.suppress(LLMError):
@@ -994,11 +1040,32 @@ def test_backlog_gives_up_on_papers_that_never_get_an_answer(db, settings):
 
 
 def test_model_outage_is_not_blamed_on_the_papers(db, settings):
+    ids = [old_paper(db, i) for i in range(70)]
+    ranking.backlog.evaluate(db, settings, FakeProvider(same_score))
+    left = ranking.backlog.waiting(db, "fake")
+    assert len(left) == len(ids) - 50
+    for _ in range(5):
+        for _ in range(3):
+            with pytest.raises(LLMError):
+                ranking.backlog.evaluate(db, settings, FakeProvider(LLMError("沒有回應")))
+        db.execute("UPDATE evaluations SET created_at = datetime(created_at, '-1 day')")
+    assert ranking.backlog.waiting(db, "fake") == left
+    assert db.one("SELECT count(*) FROM evaluation_failures")[0] == 0
+
+
+def test_paper_that_breaks_its_batch_is_found(db, settings):
     ids = [old_paper(db, i) for i in range(5)]
-    for _ in range(4):
-        with pytest.raises(LLMError):
-            ranking.backlog.evaluate(db, settings, FakeProvider(LLMError("沒有回應")))
-    assert ranking.backlog.waiting(db, "fake") == ids
+    known = get_paper(db, add(db, 9))
+    abstract_eval.evaluate_abstracts(db, settings, FakeProvider(same_score), [known])
+
+    def breaks(prompt):
+        if ids[0] in [p["id"] for p in papers_in(prompt)]:
+            raise LLMError("模型拒絕回答")
+        return same_score(prompt)
+
+    result = ranking.backlog.evaluate(db, settings, FakeProvider(breaks))
+    assert ranking.backlog.waiting(db, "fake") == ids[:1] and result["evaluated"] == 4
+    assert db.one("SELECT paper_id, tries FROM evaluation_failures")[:] == (ids[0], 1)
 
 
 def test_new_model_reuses_old_scores_on_its_own_scale(db, settings):

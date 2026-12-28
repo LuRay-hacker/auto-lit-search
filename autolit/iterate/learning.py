@@ -29,11 +29,11 @@ def load_labels(db: Database) -> dict[int, int]:
     """明確標記過的論文，沒有標記不算負評。
 
     以 AI 專家的判斷為主，使用者自己標記過的以使用者為準。
-    舊論文精選的判斷不列入：那些論文全是高分，會讓回測低估目前的排序。
+    刻意挑選的論文（舊論文精選全是高分、抽查多是低分）不列入，否則回測會失真。
     """
     rows = db.all(
         "SELECT paper_id, worth_reading FROM latest_feedback WHERE worth_reading IS NOT NULL "
-        "AND id NOT IN (SELECT feedback_id FROM feedback_models WHERE purpose = 'backlog')"
+        "AND id NOT IN (SELECT feedback_id FROM feedback_models WHERE purpose <> 'daily')"
     )
     return {row["paper_id"]: row["worth_reading"] for row in rows}
 
