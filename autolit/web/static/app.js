@@ -54,6 +54,12 @@ document.addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
 
+  if (button.dataset.toggle) {
+    const open = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded", String(!open));
+    return;
+  }
+
   if (button.dataset.field) {
     const card = button.closest("[data-endpoint]");
     // 再點一次已選的項目就取消。

@@ -340,3 +340,15 @@ def test_date_ranges(client, db, monkeypatch):
     assert shown(client, f"{query}&loose=1") == [2] == shown(client, "until=2020-12-31")
     assert "2020（只知道年份）" in client.get(f"/library?{query}&loose=1").text
     assert client.get("/library?since=2026-13-01").status_code == 404
+
+
+def test_applied_conditions_stay_visible_when_the_form_is_collapsed(client, db):
+    seed_demo(db)
+    plain = client.get("/library?list=old").text
+    assert 'data-toggle="filters"' in plain and "已套用" not in plain
+    html = client.get("/library?list=new&range=3m&q=graph&recommended=no&sort=old").text
+    applied = html.split("已套用：")[1].split("</p>")[0]
+    for text in ("搜尋「graph」", "近三個月", "沒推薦過", "排序：", "清除條件"):
+        assert text in applied
+    custom = client.get("/library?since=2026-01-01").text
+    assert "2026-01-01 到 現在" in custom.split("已套用：")[1]

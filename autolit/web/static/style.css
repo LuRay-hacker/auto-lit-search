@@ -182,6 +182,7 @@ input, select { display: block; width: 100%; padding: 7px 10px; font: inherit; c
 .tabs { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 18px; }
 .tabs a[aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
 .stock, .directions { margin-bottom: 18px; padding: 10px 16px; background: var(--tint); border-radius: 8px; }
+.narrow { display: none; }
 .stock progress { width: 100%; height: 10px; margin-top: 8px; accent-color: var(--accent); }
 .directions h2 { font-size: 1rem; }
 .directions ul { margin: 2px 0 0; padding: 0; list-style: none; font-size: .94rem; }
@@ -194,6 +195,11 @@ input, select { display: block; width: 100%; padding: 7px 10px; font: inherit; c
   .cards .paper { padding: 12px; }
   .filters label { flex: 1 1 40%; min-width: 0; }
   .filters .wide { flex-basis: 100%; }
+  .roomy { display: none; }
+  .narrow { display: block; margin-bottom: 14px; }
+  .narrow p { margin-top: 8px; font-size: .92rem; }
+  /* 手機上預設收起，按「搜尋、日期與排序」才展開。 */
+  .narrow:has([aria-expanded="false"]) + .filters { display: none; }
   .ranges button { padding: 5px 10px; font-size: .92rem; }
   .paper { grid-template-columns: minmax(0, 1fr); padding: 18px 16px; }
   .number { text-align: left; }
