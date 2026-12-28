@@ -12,11 +12,15 @@
 {% endmacro %}
 
 {% macro links(paper) %}
-{% for label, url in [("論文頁面", paper.landing_url), ("PDF", paper.pdf_url), ("程式碼", paper.code_url)] if url %}
+{# 有閱讀區時，data-tool 的部分會移到上方工具列。 #}
+<div class="common" data-tool="mid">
+{% for label, url in [("PDF", paper.pdf_url), ("論文頁面", paper.landing_url)] if url %}
 <a href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }}</a>
 {% endfor %}
-<a href="/papers/{{ paper.id }}.ris" download>RIS</a>
 <button type="button" data-zotero>存進 Zotero</button>
+</div>
+{% if paper.code_url %}<a href="{{ paper.code_url }}" target="_blank" rel="noopener noreferrer">程式碼</a>{% endif %}
+<a href="/papers/{{ paper.id }}.ris" download>RIS</a>
 {% endmacro %}
 
 {% macro choice(field, value, label, state, kind="") %}
@@ -31,7 +35,11 @@
 {% endmacro %}
 
 {% macro reading(state) %}
-<div class="quick" role="group" aria-label="加入清單（選填）">{{ choice("reading_state", "later", "稍後讀", state) }}{{ choice("reading_state", "read", "已讀", state) }}</div>
+<div class="quick" data-tool="left" role="group" aria-label="加入清單（選填）">{{ choice("reading_state", "later", "稍後讀", state) }}{{ choice("reading_state", "read", "已讀", state) }}</div>
+{% endmacro %}
+
+{% macro mark(state) %}
+<span class="tag mark" data-mark="{{ state.reading_state or "" }}">{{ {"later": "稍後讀", "read": "已讀"}.get(state.reading_state, "") }}</span>
 {% endmacro %}
 
 {% macro expert(state, abstract_only=false) %}

@@ -41,8 +41,39 @@ function save(card, change) {
   return job;
 }
 
+const wide = matchMedia("(min-width: 1180px)");
+const reader = document.querySelector(".reader");
+const MARKS = { later: "稍後讀", read: "已讀", adopted: "已採用", kept: "已保留", rejected: "已否決" };
+let current = null;
+
+// 選取中的論文，內容在閱讀區而不在卡片裡。
+function cardOf(element) {
+  return element.closest("[data-endpoint]") || (element.closest(".reader") ? current : null);
+}
+
+function within(card, selector) {
+  const places = card === current ? [card, reader] : [card];
+  return places.flatMap((place) => [...place.querySelectorAll(selector)]);
+}
+
+function showMark(card, state) {
+  const mark = card.querySelector("[data-mark]");
+  const name = "reading_state" in state ? state.reading_state : state.status;
+  if (!mark || name === undefined) return;
+  const next = MARKS[name] ? name : "";
+  if (next === mark.dataset.mark) return;
+  for (const [key, change] of [[mark.dataset.mark, -1], [next, 1]]) {
+    for (const count of document.querySelectorAll(`[data-count="${key}"]`)) {
+      count.textContent = Math.max(0, Number(count.textContent) + change) || "";
+    }
+  }
+  mark.dataset.mark = next;
+  mark.textContent = MARKS[next] || "";
+}
+
 function show(card, state) {
-  for (const button of card.querySelectorAll("[data-field]")) {
+  showMark(card, state);
+  for (const button of within(card, "[data-field]")) {
     const current = state[button.dataset.field];
     let value = JSON.parse(button.dataset.value);
     if (typeof value === "boolean") value = Number(value);
@@ -54,14 +85,8 @@ document.addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
 
-  if (button.dataset.toggle) {
-    const open = button.getAttribute("aria-expanded") === "true";
-    button.setAttribute("aria-expanded", String(!open));
-    return;
-  }
-
   if (button.dataset.field) {
-    const card = button.closest("[data-endpoint]");
+    const card = cardOf(button);
     // 再點一次已選的項目就取消。
     const clear = button.getAttribute("aria-pressed") === "true";
     const value = clear ? null : JSON.parse(button.dataset.value);
@@ -82,7 +107,7 @@ document.addEventListener("click", async (event) => {
     button.textContent = "存入中…";
     say("如果 Zotero 跳出視窗，請在那裡選擇是否允許");
     try {
-      const card = button.closest("[data-paper]");
+      const card = cardOf(button);
       const { key, created } = await post(`/api/papers/${card.dataset.paper}/zotero`, {});
       showSaved(button, key);
       say(created ? "已存進 Zotero" : "Zotero 裡已經有這篇，沒有重複新增");
@@ -145,7 +170,7 @@ async function findSaved() {
   for (const button of document.querySelectorAll("[data-zotero]:not([data-checked])")) {
     if (button.closest("details:not([open])")) continue;
     button.dataset.checked = "";
-    const id = button.closest("[data-paper]").dataset.paper;
+    const id = cardOf(button).dataset.paper;
     const response = await fetch(`/api/papers/${id}/zotero`).catch(() => null);
     if (!response?.ok) return;
     const { key } = await response.json();
@@ -156,24 +181,35 @@ findSaved();
 // toggle 不會往上傳，要在擷取階段接收。
 document.addEventListener("toggle", findSaved, true);
 
-// 儲存卡片中改過的文字欄位（理由、備註）。
+// 儲存卡片中改過的文字欄位（理由、備註）。正在儲存的不重送。
+const sending = new Map();
 async function saveText(card) {
-  const change = {};
-  const boxes = [...card.querySelectorAll("[data-text]")].filter((b) => b.value !== b.defaultValue);
-  if (!boxes.length) return false;
-  for (const box of boxes) change[box.dataset.text] = box.value;
-  await save(card, change);
-  for (const box of boxes) box.defaultValue = change[box.dataset.text];
-  return true;
+  const boxes = within(card, "[data-text]").filter((box) => box.value !== box.defaultValue);
+  const fresh = boxes.filter((box) => sending.get(box)?.value !== box.value);
+  if (fresh.length) {
+    const change = Object.fromEntries(fresh.map((box) => [box.dataset.text, box.value]));
+    const job = save(card, change).then(() => {
+      for (const box of fresh) box.defaultValue = change[box.dataset.text];
+    });
+    for (const box of fresh) sending.set(box, { value: box.value, job });
+    const clear = () => {
+      for (const box of fresh) if (sending.get(box)?.job === job) sending.delete(box);
+    };
+    job.then(clear, clear);
+  }
+  await Promise.all(boxes.map((box) => sending.get(box)?.job));
+  return fresh.length > 0;
 }
 
-document.addEventListener("focusout", async (event) => {
-  if (!event.target.matches("[data-text]")) return;
-  try {
-    if (await saveText(event.target.closest("[data-endpoint]"))) say("文字已儲存");
-  } catch (error) {
-    say(`文字沒有存成功：${error.message}`, true);
-  }
+function saveQuietly(card) {
+  return saveText(card).then(
+    (saved) => saved && say("文字已儲存"),
+    (error) => say(`文字沒有存成功：${error.message}`, true),
+  );
+}
+
+document.addEventListener("focusout", (event) => {
+  if (event.target.matches("[data-text]")) saveQuietly(cardOf(event.target));
 });
 
 // 文字還沒存就離開時提醒。
@@ -199,4 +235,147 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("change", (event) => {
   if (event.target.matches("select[data-submit]")) event.target.form.requestSubmit();
+});
+
+// 三欄版面：把選取那一篇的內容移到閱讀區，縮小視窗時移回原位，內容只有一份。
+const cards = reader ? [...document.querySelectorAll(".cards > .paper")] : [];
+let moved = [];
+let copies = [];
+
+function move(node, target) {
+  const mark = document.createComment("");
+  node.replaceWith(mark);
+  target.append(node);
+  moved.push([node, mark]);
+}
+
+function putBack() {
+  for (const copy of copies) copy.remove();
+  for (const [node, mark] of moved) mark.replaceWith(node);
+  copies = [];
+  moved = [];
+}
+
+function copyOf(node) {
+  const copy = node.cloneNode(true);
+  copies.push(copy);
+  return copy;
+}
+
+// 標題等資訊在清單和閱讀區都需要，閱讀區用複製的。
+function addHeading(card, detail) {
+  let meta = detail.querySelector(":scope > .meta");
+  if (!meta) {
+    meta = document.createElement("p");
+    meta.className = "meta";
+    copies.push(meta);
+    detail.prepend(meta);
+  }
+  meta.prepend(...[...card.querySelectorAll('[data-copy="tag"]')].map(copyOf));
+  const heading = document.createElement("h2");
+  heading.className = "title";
+  const title = card.querySelector('[data-copy="title"]');
+  heading.textContent = title.textContent;
+  if (title.lang) heading.lang = title.lang;
+  copies.push(heading);
+  meta.after(heading);
+  const authors = detail.querySelector(":scope > .authors");
+  (authors || heading).after(...[...card.querySelectorAll('[data-copy="text"]')].map(copyOf));
+}
+
+function select(card, remember = true) {
+  if (card === current) return;
+  if (current) {
+    saveQuietly(current);
+    current.classList.remove("selected");
+    current.querySelector("summary").removeAttribute("aria-current");
+    putBack();
+  }
+  current = card;
+  const detail = card.querySelector(".detail");
+  for (const node of card.querySelectorAll("[data-tool]")) {
+    move(node, reader.querySelector(`.toolbar .${node.dataset.tool}`));
+  }
+  move(detail, reader.querySelector(".page"));
+  addHeading(card, detail);
+  card.classList.add("selected");
+  card.querySelector("summary").setAttribute("aria-current", "true");
+  const day = card.closest(".day");
+  if (day) day.open = true;
+  card.scrollIntoView({ block: "nearest" });
+  reader.scrollTop = 0;
+  const place = cards.indexOf(card);
+  reader.querySelector('[data-step="-1"]').disabled = place === 0;
+  reader.querySelector('[data-step="1"]').disabled = place === cards.length - 1;
+  if (remember) {
+    // 重新整理或從別頁返回時，仍停在同一篇。
+    history.replaceState(null, "", `#${card.id}`);
+    document.getElementById("picked").textContent = `閱讀區：${reader.querySelector(".title").textContent}`;
+  }
+  findSaved();
+}
+
+function linked() {
+  return cards.find((card) => card.id === decodeURIComponent(location.hash.slice(1)));
+}
+
+function arrange() {
+  if (wide.matches) {
+    const open = cards.find((card) => card.querySelector(".fold").open);
+    for (const card of cards) card.querySelector(".fold").open = false;
+    reader.hidden = false;
+    select(linked() || open || cards[0], false);
+  } else {
+    const card = current || linked();
+    if (current) {
+      putBack();
+      current.classList.remove("selected");
+      current.querySelector("summary").removeAttribute("aria-current");
+      current = null;
+    }
+    reader.hidden = true;
+    if (card) {
+      const day = card.closest(".day");
+      if (day) day.open = true;
+      card.querySelector(".fold").open = true;
+      card.scrollIntoView();
+    }
+  }
+}
+
+if (cards.length) {
+  for (const card of cards) {
+    card.addEventListener("click", (event) => {
+      if (!wide.matches || event.target.closest("a, button, input, textarea")) return;
+      event.preventDefault();
+      select(card);
+    });
+  }
+  reader.addEventListener("click", (event) => {
+    const step = event.target.closest("[data-step]");
+    const next = step && cards[cards.indexOf(current) + Number(step.dataset.step)];
+    if (next) select(next);
+  });
+  addEventListener("hashchange", () => {
+    const card = linked();
+    if (!card) return;
+    if (wide.matches) select(card);
+    else card.querySelector(".fold").open = true;
+  });
+  wide.addEventListener("change", arrange);
+  arrange();
+}
+
+// 「更多」選單：按 Esc、點外面或移到別處時關閉。
+const menu = document.querySelector(".menu");
+document.addEventListener("click", (event) => {
+  if (!menu.contains(event.target)) menu.open = false;
+});
+menu.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !menu.contains(event.relatedTarget)) menu.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !menu.open) return;
+  menu.open = false;
+  menu.querySelector("summary").focus();
 });

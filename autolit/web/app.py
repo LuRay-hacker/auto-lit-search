@@ -317,9 +317,14 @@ def create_app(settings: Settings) -> FastAPI:
     for name in templates.env.list_templates():
         templates.env.get_template(name)
     templates.env.globals["asset_version"] = int(
-        max(path.stat().st_mtime for path in (HERE / "static").iterdir())
+        max(path.stat().st_mtime for path in (HERE / "static").rglob("*"))
     )
 
+    def reading_counts() -> dict[str, int]:
+        with open_db(settings) as db:
+            return library.reading_counts(db)
+
+    templates.env.globals["reading_counts"] = reading_counts
     app.state.settings = settings
     app.state.evaluation = (None, None)
     app.state.zotero_url = zotero.BASE_URL
@@ -393,6 +398,7 @@ def create_app(settings: Settings) -> FastAPI:
             today=today,
             sections=sections,
             cards=cards,
+            split=bool(cards),
             others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
             expert=_expert_summary(cards),
@@ -434,10 +440,16 @@ def create_app(settings: Settings) -> FastAPI:
         if filters.range == "all":
             del chosen["range"]
         shown = filters.resolved(day_of(datetime.now().astimezone()))
+        found = library.search(db, shown, settings)
         return page(
             request,
             "library.html",
-            nav="home" if filters.list in ("new", "full") else "library" if in_old else None,
+            nav="home"
+            if filters.list in ("new", "full")
+            else "library"
+            if in_old
+            else filters.list or "all",
+            split=bool(found["items"]),
             f=shown,
             auto_sort=not filters.sort,
             ranges=library.RANGES,
@@ -449,7 +461,7 @@ def create_app(settings: Settings) -> FastAPI:
             tier_names=library.TIERS,
             pick_score=settings.backlog.min_quality,
             options=library.options(db),
-            result=library.search(db, shown, settings),
+            result=found,
             progress=library.progress(db, health["backlog"]) if in_old else None,
             filtered=bool(chosen.keys() - {"list", "sort", "runs"}),
             link=lambda **change: (
@@ -500,7 +512,10 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/proposals", response_class=HTMLResponse)
     def proposals(request: Request, db: Db):
-        return page(request, "proposals.html", nav="proposals", items=iteration.proposals(db))
+        items = iteration.proposals(db)
+        return page(
+            request, "proposals.html", nav="proposals", items=items, split=bool(items), unit="個"
+        )
 
     @app.post("/api/proposals/{proposal_id}")
     def decide(db: Db, proposal_id: int, change: iteration.DecisionIn):

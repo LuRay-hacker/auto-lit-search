@@ -6,9 +6,10 @@
   <h1>匯入 PDF</h1>
   <p>把自己下載的論文 PDF 放進下面的資料夾，再重新整理這一頁。檔名不用改，系統會自動配對。</p>
 </div></div>
-<div class="files">
-<pre>{{ folder }}</pre>
-<p class="scope">已推薦的論文會在接下來的每日流程優先讀，計入每天的全文篇數上限。系統只讀取檔案，不會移動或刪除。</p>
+<div class="columns files">
+<div><pre>{{ folder }}</pre>
+<p class="scope">已推薦的論文會在接下來的每日流程優先讀，計入每天的全文篇數上限。系統只讀取檔案，不會移動或刪除。</p></div>
+<div>
 {% if failed %}
 <h2>沒有配對成功（{{ failed | length }}）</h2>
 <ul class="list">{% for pdf in failed %}<li><strong>{{ pdf.name }}</strong><small>{{ pdf.problem }}</small></li>{% endfor %}</ul>
@@ -23,5 +24,5 @@
 <p>點標題開啟官方頁面。ACM 的論文多半可免費下載，IEEE 等通常要登入學校帳號。</p>
 <ul class="list">{% for paper in missing %}<li>{{ title(paper) }}<small>{% if paper.venue %}{{ paper.venue }} · {% endif %}編號 {{ paper.id }}</small></li>{% endfor %}</ul>
 {% else %}<p>目前沒有。</p>{% endif %}
-</div>
+</div></div>
 {% endblock %}

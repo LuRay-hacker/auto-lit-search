@@ -78,7 +78,7 @@ def test_reading_lists_survive_reload(client, db):
     client.post("/api/papers/2/feedback", json={"context": "weekly", "reading_state": "later"})
     client.post("/api/papers/3/feedback", json={"context": "weekly", "reading_state": "read"})
     later, read = (client.get(f"/library?list={name}").text for name in ("later", "read"))
-    assert TOPICS[1] in later and TOPICS[2] not in later and "稍後讀（1）" in later
+    assert TOPICS[1] in later and TOPICS[2] not in later and 'data-count="later">1<' in later
     assert TOPICS[2] in read and TOPICS[1] not in read
     client.post("/api/papers/2/feedback", json={"context": "weekly", "reading_state": None})
     assert TOPICS[1] not in client.get("/library?list=later").text

@@ -2,8 +2,8 @@
 {% block title %}推薦成效{% endblock %}
 {% block main %}
 <div class="heading"><div><h1>推薦成效</h1><p>用已有判斷的論文檢查系統排得準不準。</p></div></div>
-<section class="panel"><h2>回測結果</h2><div data-evaluation aria-live="polite"><p>正在計算…</p></div></section>
-<section class="panel past"><h2>AI 專家的判斷</h2>
+<div class="columns"><section class="panel"><h2>回測結果</h2><div data-evaluation aria-live="polite"><p>正在計算…</p></div></section>
+<div><section class="panel"><h2>AI 專家的判斷</h2>
 <p>{% if verdicts.judged %}每日推薦的論文中，AI 專家判斷過 {{ verdicts.judged }} 篇，認為值得讀的有 {{ verdicts.worth }} 篇（{{ (verdicts.worth * 100 / verdicts.judged) | round | int }}%）。{% else %}每日推薦的論文還沒有 AI 專家的判斷。{% endif %}</p>
 {% set r = verdicts.rescue %}
 <h3 class="group">補選</h3>
@@ -11,7 +11,7 @@
 {% if not r.active %}<p class="weak">補選已自動停止：值得讀的比例低於 {{ verdicts.least }}%，繼續看只會多花 AI 額度。不用處理。</p>{% endif %}
 <p class="scope">補進推薦的都是專家已認為值得讀的，所以不算進上面的比例。</p>
 </section>
-<section class="panel past"><h2>排序版本</h2><ul class="list">
+<section class="panel"><h2>排序版本</h2><ul class="list">
 {% for v in versions %}
 <li class="version">
   <div><strong>第 {{ v.id }} 版</strong>　{{ v.note }}
@@ -21,5 +21,5 @@
   {% if v.status == "retired" %}<button type="button" data-activate="{{ v.id }}">改用這一版</button>{% endif %}
 </li>
 {% endfor %}
-</ul></section>
+</ul></section></div></div>
 {% endblock %}

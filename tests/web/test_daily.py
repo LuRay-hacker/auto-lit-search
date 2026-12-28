@@ -98,7 +98,7 @@ def test_old_papers_move_to_their_own_area(client, db):
     assert "推薦了 1 篇新論文" in html and "另有 1 篇較早發表的" in html
     # 推薦紀錄保留，在原本的清單仍看得到，並標明是舊論文。
     record = client.get(f"/runs/{run_id}").text
-    assert record.count("<article") == 2 and record.count(">舊論文</span>") == 1
+    assert record.count("<article") == 2 and record.count('data-copy="tag">舊論文</span>') == 1
     # 只有舊論文的日子，不能說成有新論文。
     make_old(db, 2)
     html = client.get("/").text
@@ -147,8 +147,12 @@ def test_reason_separates_paper_content_from_guess(client, db):
     text = "白話\n做法\n延伸"
     db.execute("UPDATE recommendations SET reason_zh = ? WHERE paper_id = 1", (text,))
     new, old = client.get("/").text.split("</article>")[:2]
-    assert new.count("<p>白話</p>") == 1 and "<p>每日理由。</p>" in old
-    assert new.index("<p>白話</p>") < new.index("論文做了什麼") < new.index("<p>做法</p>")
+    assert new.count('data-copy="text">白話</p>') == 1 and "每日理由。</p>" in old
+    assert (
+        new.index('data-copy="text">白話</p>')
+        < new.index("論文做了什麼")
+        < new.index("<p>做法</p>")
+    )
     assert new.index("不是論文的結論）") < new.index("<p>延伸</p>")
     # 舊評估只有一行，整段顯示並註明後半段是推測。
     assert "<p>每日理由</p>" in old and "是系統的推測，不是論文的結論" in old
@@ -300,7 +304,7 @@ def test_shows_papers_left_out_because_the_list_was_full(client, db):
     db.execute("DELETE FROM recommendations")
     today = daily_run(db, [1, 2])
     earlier = daily_run(db, [3], days_ago=1)
-    assert "名額已滿" not in client.get("/").text
+    assert "也達到推薦門檻" not in client.get("/").text
     for run_id, paper_id in ((today, 4), (today, 5), (earlier, 6), (earlier, 2)):
         db.execute(
             "INSERT INTO run_candidates (run_id, paper_id, stage, kept, reason) "
@@ -315,7 +319,7 @@ def test_shows_papers_left_out_because_the_list_was_full(client, db):
     def listed(url: str) -> set[str]:
         return set(re.findall(r'<article class="paper" data-paper="(\d+)"', client.get(url).text))
 
-    links = re.findall(r'href="(/library\?list=full[^"]*)"', html)
+    links = re.findall(r'href="(/library\?list=full&[^"]+)"', html)
     assert [listed(link.replace("&amp;", "&")) for link in links] == [{"4", "5"}, {"6"}]
     assert listed("/library?list=full") == {"4", "5", "6"}
     result = {"relevance": 9, "novelty": 9, "extension": 9, "grounded": True, "reason_zh": "白話"}
@@ -358,6 +362,6 @@ def test_twenty_good_papers_show_fifteen_and_link_to_the_other_five(client, db):
         )
     html = client.get("/").text
     assert html.count('<article class="paper"') == 15 and "另有 5 篇也達到推薦門檻" in html
-    link = re.search(r'href="(/library\?list=full[^"]*)"', html)[1].replace("&amp;", "&")
+    link = re.search(r'href="(/library\?list=full&[^"]+)"', html)[1].replace("&amp;", "&")
     found = re.findall(r'<article class="paper" data-paper="(\d+)"', client.get(link).text)
     assert sorted(map(int, found)) == ids[15:]

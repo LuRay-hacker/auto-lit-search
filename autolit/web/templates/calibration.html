@@ -14,11 +14,12 @@
   <p class="progress"><strong>{{ done }}</strong> / {{ marks | length }} 已標記</p>
 </div>
 {% if expert_done %}<p class="notice info">AI 專家已判斷 {{ expert_done }} 篇，你不必再標記。想自己判斷時直接點選，結果以你的為準；和 AI 專家結論相同也會記成你的確認。</p>{% endif %}
-<nav class="dots" aria-label="選擇論文">
+<div class="calibration"><nav class="dots" aria-label="選擇論文">
 {% for mark in marks %}<a href="{{ url }}&amp;n={{ loop.index }}" class="{{ '' if mark is none else ('yes' if mark else 'no') }}" {% if loop.index == n %}aria-current="true"{% endif %} aria-label="第 {{ loop.index }} 篇，{{ '未標記' if mark is none else ('值得讀' if mark else '不值得讀') }}">{{ loop.index }}</a>{% endfor %}
 </nav>
 {% if paper %}
-<article class="paper" data-paper="{{ paper.id }}" data-endpoint="/api/papers/{{ paper.id }}/feedback" data-context="calibration" data-rater="{{ rater }}" data-after="{{ url }}">
+<div><article class="paper" data-paper="{{ paper.id }}" data-endpoint="/api/papers/{{ paper.id }}/feedback" data-context="calibration" data-rater="{{ rater }}" data-after="{{ url }}">
+  <div class="judge">{{ p.verdict(state) }}<div class="pager">  {% if n > 1 %}<a data-prev href="{{ url }}&amp;n={{ n - 1 }}">上一篇</a>{% else %}<span></span>{% endif %}  {% if n < marks | length %}<a data-next href="{{ url }}&amp;n={{ n + 1 }}">下一篇</a>{% endif %}</div></div>
   <div class="number" aria-hidden="true">{{ n }}</div>
   <div class="body">
     <h2 lang="en">{{ paper.title | plain_title }}</h2>
@@ -26,15 +27,12 @@
     <p class="abstract" lang="en">{{ paper.abstract or "（沒有摘要）" }}</p>
     {% if expert %}{{ p.expert(expert) }}{% endif %}
     {{ p.more(state, rater) }}
-    <div class="actions">{{ p.verdict(state) }}<div class="links">{{ p.links(paper) }}</div></div>
+    <div class="links">{{ p.links(paper) }}</div>
   </div>
 </article>
-<div class="pager">
-  {% if n > 1 %}<a data-prev href="{{ url }}&amp;n={{ n - 1 }}">上一篇</a>{% else %}<span></span>{% endif %}
-  {% if n < marks | length %}<a data-next href="{{ url }}&amp;n={{ n + 1 }}">下一篇</a>{% endif %}
 </div>
 {% else %}
-<section class="empty"><h2>{{ marks | length }} 篇都標記完了</h2><p>點上方編號可以回頭修改。</p></section>
-{% endif %}
+<section class="empty"><h2>{{ marks | length }} 篇都標記完了</h2><p>點編號可以回頭修改。</p></section>
+{% endif %}</div>
 {% endif %}
 {% endblock %}

@@ -467,12 +467,17 @@ def _evaluated_after(db: Database, paper_id: int, last: Any) -> bool:
     )
 
 
-def options(db: Database) -> dict[str, Any]:
-    """篩選選單與各清單的篇數。"""
+def reading_counts(db: Database) -> dict[str, int]:
+    """稍後讀與已讀各有幾篇。"""
     counts = {
         row["reading_state"]: row["n"]
         for row in db.all(f"SELECT reading_state, count(*) AS n FROM ({_READING}) GROUP BY 1")
     }
+    return {"later": counts.get("later", 0), "read": counts.get("read", 0)}
+
+
+def options(db: Database) -> dict[str, Any]:
+    """篩選選單的選項。"""
     return {
         "venues": [
             row["venue"]
@@ -483,6 +488,4 @@ def options(db: Database) -> dict[str, Any]:
         ],
         "statuses": [(status.value, status.label) for status in PubStatus],
         "total": db.one("SELECT count(*) FROM papers")[0],
-        "later": counts.get("later", 0),
-        "read": counts.get("read", 0),
     }

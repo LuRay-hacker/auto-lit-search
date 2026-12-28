@@ -33,12 +33,23 @@
   <pre>uv run autolit propose</pre>
 </section>
 {% endif %}
+{% if items %}<div class="cards">{% endif %}
 {% for item in items %}
 {% set b = item.body %}
 <article class="paper proposal" id="direction-{{ item.id }}" data-endpoint="/api/proposals/{{ item.id }}">
   <div class="body">
-    <h2>{{ item.title }}</h2>
-    <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
+    <details class="fold"{% if loop.first %} open{% endif %}><summary>
+    <h2 class="title" data-copy="title">{{ item.title }}</h2>
+    <p class="meta"><span class="status" data-copy="tag">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span data-copy="tag">{{ item.created_at | local_time }}</span>{% if b.recheck and b.recheck.result == "unsound" %}<span class="tag no">重新查核後不成立</span>{% endif %}{% if item.matches %}<span class="tag partial">可能相關的新研究 {{ item.matches | length }} 篇</span>{% endif %}<span class="tag mark" data-mark="{{ item.status }}">{{ {"adopted": "已採用", "kept": "已保留", "rejected": "已否決"}.get(item.status, "") }}</span></p>
+    </summary><div class="detail direction">
+    <div class="verdict" data-tool="left" role="group" aria-label="你的決定">
+      {{ p.choice("status", "adopted", "採用", item, "yes") }}
+      {{ p.choice("status", "kept", "保留", item) }}
+      {{ p.choice("status", "rejected", "否決", item, "no") }}
+    </div>
+    <label class="note">理由（可不填，離開欄位時自動儲存）
+      <textarea data-text="note" rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
+    </label>
     {% if b.recheck and b.recheck.result == "unsound" %}
     <div class="notice"><p><strong>重新查核後認為這個方向不成立（{{ b.recheck.date }}）</strong></p><p>{{ b.recheck.note }}</p><p>以下保留原本的內容，你的決定也沒有更動。</p></div>
     {% elif b.recheck %}
@@ -58,15 +69,9 @@
     {% for old in item.revisions %}
     <details class="old"><summary>舊版：{{ old.title }}（{{ old.replaced_at | local_time }} 前）</summary>{{ content(old.body) }}</details>
     {% endfor %}
-    <label class="note">理由（可不填，離開欄位時自動儲存）
-      <textarea data-text="note" rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
-    </label>
-    <div class="actions"><div class="verdict" role="group" aria-label="你的決定">
-      {{ p.choice("status", "adopted", "採用", item, "yes") }}
-      {{ p.choice("status", "kept", "保留", item) }}
-      {{ p.choice("status", "rejected", "否決", item, "no") }}
-    </div></div>
+    </div></details>
   </div>
 </article>
 {% endfor %}
+{% if items %}</div>{% endif %}
 {% endblock %}

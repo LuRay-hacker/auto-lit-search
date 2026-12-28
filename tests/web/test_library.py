@@ -398,7 +398,7 @@ def test_date_ranges(client, db, monkeypatch):
 def test_applied_conditions_stay_visible_when_the_form_is_collapsed(client, db):
     seed_demo(db)
     plain = client.get("/library?list=old").text
-    assert 'data-toggle="filters"' in plain and "已套用" not in plain
+    assert "<summary>日期與更多條件</summary>" in plain and "已套用" not in plain
     html = client.get("/library?list=new&range=3m&q=graph&recommended=no&sort=old").text
     applied = html.split("已套用：")[1].split("</p>")[0]
     for text in ("搜尋「graph」", "近三個月", "沒推薦過", "排序：", "清除條件"):

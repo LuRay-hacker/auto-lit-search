@@ -1,27 +1,62 @@
+{%- macro icon(name) %}<svg class="icon" aria-hidden="true"><use href="/static/icons/icons.svg?v={{ asset_version }}#{{ name }}"></use></svg>{% endmacro %}
+{%- macro item(key, url, label, image, short="") %}<a href="{{ url }}"{% if nav == key %} aria-current="page"{% endif %}{% if short %} aria-label="{{ label }}"{% endif %}>{{ icon(image) }}{% if short %}<span class="long">{{ label }}</span><span class="short">{{ short }}</span>{% else %}<span>{{ label }}</span>{% endif %}{% if key in ("later", "read") %}<span class="count" data-count="{{ key }}">{{ counts[key] or "" }}</span>{% endif %}</a>{% endmacro %}
+{%- macro tools() %}
+      {{ item("all", "/library", "全部論文", "files") }}
+      {{ item("quality", "/quality", "推薦成效", "chart-column") }}
+      {{ item("pdfs", "/pdfs", "匯入 PDF", "file-up") }}
+      {{ item("history", "/history", "判斷紀錄", "clipboard-check") }}
+{% endmacro -%}
+{% set counts = reading_counts() -%}
 <!doctype html>
 <html lang="zh-Hant-TW">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>{% block title %}論文推薦{% endblock %}</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}">
+  <script src="/static/boot.js?v={{ asset_version }}"></script>
   <script src="/static/app.js?v={{ asset_version }}" defer></script>
 </head>
 <body>
+  {# 電腦用左側導覽欄，較窄的畫面用頂端或底部的導覽列。同時只會顯示一種。 #}
+  <header class="side">
+    <a class="brand" href="/">論文推薦</a>
+    <nav aria-label="主要頁面">
+      {{ item("home", "/", "每日新論文", "newspaper") }}
+      {{ item("library", "/library?list=picks", "舊論文庫", "library") }}
+      {{ item("proposals", "/proposals", "研究方向", "lightbulb") }}
+      <hr>
+      {{ item("later", "/library?list=later", "稍後讀", "bookmark") }}
+      {{ item("read", "/library?list=read", "已讀", "circle-check") }}
+      <div class="tools">{{ tools() }}</div>
+    </nav>
+  </header>
   <header class="top">
     <a class="brand" href="/">論文推薦</a>
     <nav aria-label="主要頁面">
-      <a href="/" {% if nav == "home" %}aria-current="page"{% endif %}>每日新論文</a>
-      <a href="/library?list=picks" {% if nav == "library" %}aria-current="page"{% endif %}>舊論文庫</a>
-      <a href="/proposals" {% if nav == "proposals" %}aria-current="page"{% endif %}>研究方向</a>
-      <a href="/quality" {% if nav == "quality" %}aria-current="page"{% endif %}>推薦成效</a>
-      <a href="/pdfs" {% if nav == "pdfs" %}aria-current="page"{% endif %}>匯入 PDF</a>
-      <a href="/history" {% if nav == "history" %}aria-current="page"{% endif %}>判斷紀錄</a>
+      {{ item("home", "/", "每日新論文", "newspaper", "每日") }}
+      {{ item("library", "/library?list=picks", "舊論文庫", "library", "舊論文") }}
+      {{ item("later", "/library?list=later", "稍後讀", "bookmark") }}
+      {{ item("proposals", "/proposals", "研究方向", "lightbulb") }}
+      <details class="menu"><summary{% if nav in ("read", "all", "quality", "pdfs", "history") %} class="here"{% endif %}>{{ icon("ellipsis") }}<span>更多</span></summary>
+      <div>{{ item("read", "/library?list=read", "已讀", "circle-check") }}{{ tools() }}</div></details>
     </nav>
   </header>
-  <main>{% block main %}{% endblock %}</main>
+  <main{% if split %} class="split"{% endif %}>
+    <div class="content">{% block main %}{% endblock %}</div>
+    {% if split %}
+    <section class="reader" aria-label="閱讀區" hidden>
+      <div class="toolbar">
+        <div class="left"></div><div class="mid"></div>
+        <div class="step"><button type="button" data-step="-1" aria-label="上一{{ unit or "篇" }}" title="上一{{ unit or "篇" }}">{{ icon("chevron-up") }}</button><button type="button" data-step="1" aria-label="下一{{ unit or "篇" }}" title="下一{{ unit or "篇" }}">{{ icon("chevron-down") }}</button></div>
+      </div>
+      <div class="page"></div>
+    </section>
+    <p class="sr-only" id="picked" role="status"></p>
+    {% endif %}
+  </main>
   <div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

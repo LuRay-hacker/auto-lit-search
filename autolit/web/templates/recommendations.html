@@ -2,23 +2,23 @@
 {% import "_paper.html" as p %}
 {% macro card(c, kind) %}
 {% set worth = c.expert.worth_reading %}
-<article class="paper" data-paper="{{ c.paper.id }}" data-endpoint="/api/papers/{{ c.paper.id }}/feedback" data-context="weekly" data-run="{{ c.run.id }}">
+<article class="paper" data-paper="{{ c.paper.id }}" data-endpoint="/api/papers/{{ c.paper.id }}/feedback" data-context="weekly" data-run="{{ c.run.id }}" id="paper-{{ c.paper.id }}">
   <div class="number" aria-hidden="true">{{ c.number }}</div>
   <div class="body">
     {{ p.reading(c.state) }}
     <details class="fold"><summary>
       <p class="tags">
         {% if c.withdrawn %}<span class="tag no">論文已撤回</span>{% endif %}
-        {% if c.old %}<span class="tag">舊論文</span>{% endif %}
+        {% if c.old %}<span class="tag" data-copy="tag">舊論文</span>{% endif %}
         {% if c.rescued %}<span class="tag partial">AI 專家補選</span>{% endif %}
         <span class="tag {{ "" if worth is none else ("yes" if worth else "no") }}">{{ "AI 專家尚未判斷" if worth is none else ("AI 專家：值得讀" if worth else "AI 專家：不值得讀") }}</span>
-        <span class="tag {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
-        <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>
+        <span data-copy="tag" class="tag {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
+        <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>{{ p.mark(c.state) }}
       </p>
-      <h3 class="title" lang="en">{{ c.paper.title | plain_title }}</h3>
-      {% if kind != "rejected" %}<p>{{ c.brief }}</p>{% endif %}
+      <h3 class="title" lang="en" data-copy="title">{{ c.paper.title | plain_title }}</h3>
+      {% if kind != "rejected" %}<p class="brief" data-copy="text">{{ c.brief }}</p>{% endif %}
       {% set why = c.expert.reason or c.expert.note %}{% if kind != "rest" and why %}<p class="why">AI 專家{% if c.reading %}（評語只看摘要）{% endif %}：{{ why }}</p>{% endif %}
-    </summary>
+    </summary><div class="detail">
     {{ p.meta(c.paper, c.withdrawn) }}
     {{ p.expert(c.expert, c.reading) }}
     <section class="reason">
@@ -53,9 +53,24 @@
     </details>
     {% if c.pdf %}<p class="scope">{% if c.pdf == "received" %}已收到這篇的 PDF，接下來的每日流程會優先讀。{% else %}系統還沒有這篇的全文。{% if c.paper.landing_url %}可從<a href="{{ c.paper.landing_url }}" target="_blank" rel="noopener noreferrer">官方頁面</a>下載 PDF，再<a href="/pdfs">匯入</a>。{% else %}有 PDF 的話可以<a href="/pdfs">匯入</a>。{% endif %}{% endif %}</p>{% endif %}
     <div class="actions"><div class="links">{{ p.links(c.paper) }}</div></div>
-    </details>
+    </div></details>
   </div>
 </article>
+{% endmacro %}
+{% macro research(place="") %}
+<section class="directions{% if place %} {{ place }}{% endif %}" aria-label="研究方向">
+  <h2><a href="/proposals">研究方向</a></h2>
+  <ul>
+  {% for d in directions.alerts %}
+    {% if d.unsound %}<li class="weak">「<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a>」重新查核後認為不成立。</li>{% endif %}
+    {% if d.matches %}{% set solved = d.matches | selectattr("relation", "equalto", "solves") | list | length %}<li{% if solved %} class="weak"{% endif %}>「<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a>」找到 {{ d.matches | length }} 篇可能相關的新研究{% if solved %}，其中 {{ solved }} 篇可能已經解決這個問題{% endif %}。</li>{% endif %}
+  {% else %}
+    {% if directions.tracked %}<li>追蹤中的 {{ directions.tracked }} 個方向，近 7 天沒有新的提醒。</li>{% endif %}
+  {% endfor %}
+  {% for d in directions.pending[:3] %}<li>新提案：<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a></li>{% endfor %}
+  {% if directions.pending | length > 3 %}<li>另外還有 {{ directions.pending | length - 3 }} 個新提案。</li>{% endif %}
+  </ul>
+</section>
 {% endmacro %}
 {% block main %}
 {% if health and health.state %}{% include "_problems.html" %}{% endif %}
@@ -81,22 +96,8 @@ uv run autolit recommend</pre>
   {% if cards %}<p class="progress">{{ expert }}</p>{% endif %}
 </div>
 {% if health and health.state %}{% include "_status.html" %}{% endif %}
-{% if merged %}<nav class="tabs" aria-label="清單"><a href="/" aria-current="page">每日推薦</a><a href="/library?list=new">所有新論文（篩選與排序）</a><a href="/library?list=later">稍後讀</a></nav>{% endif %}
-{% if directions and (directions.tracked or directions.pending) %}
-<section class="directions" aria-label="研究方向">
-  <h2><a href="/proposals">研究方向</a></h2>
-  <ul>
-  {% for d in directions.alerts %}
-    {% if d.unsound %}<li class="weak">「<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a>」重新查核後認為不成立。</li>{% endif %}
-    {% if d.matches %}{% set solved = d.matches | selectattr("relation", "equalto", "solves") | list | length %}<li{% if solved %} class="weak"{% endif %}>「<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a>」找到 {{ d.matches | length }} 篇可能相關的新研究{% if solved %}，其中 {{ solved }} 篇可能已經解決這個問題{% endif %}。</li>{% endif %}
-  {% else %}
-    {% if directions.tracked %}<li>追蹤中的 {{ directions.tracked }} 個方向，近 7 天沒有新的提醒。</li>{% endif %}
-  {% endfor %}
-  {% for d in directions.pending[:3] %}<li>新提案：<a href="/proposals#direction-{{ d.id }}">{{ d.title }}</a></li>{% endfor %}
-  {% if directions.pending | length > 3 %}<li>另外還有 {{ directions.pending | length - 3 }} 個新提案。</li>{% endif %}
-  </ul>
-</section>
-{% endif %}
+{% if merged %}<nav class="tabs" aria-label="清單"><a href="/" aria-current="page">每日推薦</a><a href="/library?list=new">所有新論文（篩選與排序）</a><a href="/library?list=full">名額已滿</a></nav>{% endif %}
+{% if directions and directions.alerts %}{{ research() }}{% endif %}
 {% for section in sections %}
 {% set day_name = "今天" if section.date == today else "這一天" %}
 {% if merged %}
@@ -118,6 +119,8 @@ uv run autolit recommend</pre>
 {% if section.full %}<p class="day-note">另有 {{ section.full }} 篇也達到推薦門檻，但{{ "今天" if merged and section.date == today else "當天" }}名額已滿{% if section.full_unreviewed == section.full %}，還沒由第二個模型複查{% elif section.full_unreviewed %}，其中 {{ section.full_unreviewed }} 篇還沒由第二個模型複查{% endif %}。<a href="/library?list=full&amp;runs={{ section.runs }}">查看這 {{ section.full }} 篇</a></p>{% endif %}
 {% if merged and section.cards %}</details>{% endif %}
 {% endfor %}
+{# 沒有提醒時放在最後，讓論文先出現。 #}
+{% if directions and not directions.alerts and (directions.tracked or directions.pending) %}{{ research("last") }}{% endif %}
 <p class="scope">各組內依系統的排序。同分時，先比主題相關度，再比本地初篩分數。</p>
 {% set recent = others | rejectattr("daily") | first %}
 {% if merged and recent and (today - recent.date).days < 7 %}<p class="notice info">最近一份每週清單有 {{ recent.count }} 篇，<a href="/runs/{{ recent.id }}">在這裡查看</a>。</p>{% endif %}
