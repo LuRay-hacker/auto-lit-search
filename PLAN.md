@@ -168,6 +168,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 - 門檻是新穎加延伸空間滿 15 分（滿分 20），以複查後的平均計算。不為湊數降低門檻，所以有些天可能是 0 篇。
 - 全文名額以外的新論文只依摘要推薦，分數先換算成深讀的尺度，引句的 `source` 是 `abstract`。沒選上的之後有名額時補讀。
 - 評估過而沒選上的留作候補，不重複呼叫模型。增減主題詞不會讓既有評估失效，改主題描述或評分提示才會重新評估。
+- **AI 專家補選**：未滿門檻的論文中也有少數值得讀，2026-12-28 抽查時 13、14 分的 27 篇有 6 篇，12 分以下的沒有。所以每天請專家多看最多 5 篇差 1、2 分的新論文，分數高的先看，認為值得讀的補進當天的推薦，總數仍不超過 15 篇；看不完的隔天再看。滿 50 篇後，值得讀的低於 10% 就停止。補選不列入排序回測、版本比較與推薦成效，但可以用來學習偏好；成效用 `expert.rescue_stats` 另外統計。
 - **舊論文庫**獨立進行，不占每日推薦的名額，也不進每日推薦：
   - 每天評估 140 篇摘要（`backlog.daily`）。每日流程先做一批，之後約每小時再做一批，每批最多 50 篇，避免一次用掉 5 小時額度。
   - 每天的篇數依每週額度調整：先留下使用者的 20%、使用者平常的用量，以及重置前每天新論文的摘要與全文，剩下的才平均分給每一天。系統一週的總用量不超過 50%。不足時放慢舊論文，不減少新論文。
@@ -219,7 +220,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 **標記來源**：`feedback.rater` 區分使用者本人（`user`）與專家代評（`expert`，AI 專家的判斷）。使用者在 2026-12-28 指示：不做人工標記，直接參考 AI 專家。
 
 - 最初 50 篇（`context='calibration'`）由 Claude 在看不到系統評分的情況下標記。
-- 之後每次推薦（`context='weekly'`）由 `autolit/iterate/expert.py` 自動判斷：使用複查模型，只看標題與摘要，看不到系統評分、排名或哪些是推薦的（日後若改讀全文，會另加欄位標明，介面目前可以假設只看摘要）；每次另抽 5 篇沒推薦的當對照。也可以執行 `uv run autolit judge` 補做。
+- 之後每次推薦（`context='weekly'`）由 `autolit/iterate/expert.py` 自動判斷：使用複查模型，只看標題與摘要，看不到系統評分、排名或哪些是推薦的（日後若改讀全文，會另加欄位標明，介面目前可以假設只看摘要）；每次另從所有沒推薦的新論文隨機抽 2 篇當對照。也可以執行 `uv run autolit judge` 補做。
 - 用那 50 篇檢查這位專家：41 篇結論相同（82%，Cohen's kappa 0.64）。它的標準是參考那 50 篇寫成的，所以數字可能偏樂觀。
 - 限制：同一個模型也參與複查評分，所以線上比較只代表「哪一版更符合 AI 專家的判斷」，不是完全獨立的驗證。
 
@@ -284,7 +285,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `papers.backlog` | `upsert_paper` 在第一次收錄時決定 | 0 是每日新論文，1 是舊論文庫，之後不變。規則見下方「新舊分區」 |
 | `list_checks` | `sources` | 各會議名單何時查過還沒公開、何時第一次抓到內容 |
 | `evaluation_failures` | `ranking.backlog` | 舊論文評估失敗的天數 |
-| `feedback_models` | `iterate.expert` | 專家的每筆判斷使用的模型與用途（`daily`、`backlog`、`check`） |
+| `feedback_models` | `iterate.expert` | 專家的每筆判斷使用的模型與用途（`daily`、`rescue` 補選、`backlog` 舊論文精選、`check` 抽查） |
 | `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
 | `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence`。`reason_zh` 是三行：白話說明、論文做了什麼、系統推測的延伸方向（舊資料只有一行） |

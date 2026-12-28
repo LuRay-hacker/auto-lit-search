@@ -25,15 +25,22 @@ _SEED = 20261228
 _REPEATS = 10
 
 
-def load_labels(db: Database) -> dict[int, int]:
+# 可以用來學習偏好的判斷。舊論文精選全是高分，仍不列入。
+TASTE = ("daily", "rescue", "check")
+
+
+def load_labels(db: Database, purposes: tuple[str, ...] = ("daily",)) -> dict[int, int]:
     """明確標記過的論文，沒有標記不算負評。
 
     以 AI 專家的判斷為主，使用者自己標記過的以使用者為準。
-    刻意挑選的論文（舊論文精選全是高分、抽查多是低分）不列入，否則回測會失真。
+    回測只用每日推薦與隨機對照。刻意挑選的論文（補選、抽查、舊論文精選）會讓成效失真，
+    但補選和抽查仍可用來學習偏好，見 TASTE。
     """
     rows = db.all(
         "SELECT paper_id, worth_reading FROM latest_feedback WHERE worth_reading IS NOT NULL "
-        "AND id NOT IN (SELECT feedback_id FROM feedback_models WHERE purpose <> 'daily')"
+        "AND id NOT IN (SELECT feedback_id FROM feedback_models "
+        "WHERE purpose NOT IN (SELECT value FROM json_each(?)))",
+        (json.dumps(purposes),),
     )
     return {row["paper_id"]: row["worth_reading"] for row in rows}
 
@@ -98,7 +105,7 @@ def taste(db: Database, settings: Settings) -> Preference | None:
     """用目前所有判斷學出的偏好。判斷不足時回傳 None。"""
     from autolit import ranking
 
-    labels = load_labels(db)
+    labels = load_labels(db, TASTE)
     if not enough(labels):
         return None
     vectors = ranking.embed_papers(db, settings, sorted(labels))

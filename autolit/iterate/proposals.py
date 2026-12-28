@@ -329,7 +329,7 @@ def available_basis(db: Database) -> str:
     """目前最好的依據。BASES 越前面越能代表使用者。"""
     if sum(learning.user_labels(db).values()) >= MIN_SUPPORT:
         return "feedback"
-    if sum(learning.load_labels(db).values()) >= MIN_SUPPORT:
+    if sum(learning.load_labels(db, learning.TASTE).values()) >= MIN_SUPPORT:
         return "expert"
     return "recommendations"
 
@@ -337,7 +337,11 @@ def available_basis(db: Database) -> str:
 def _source_papers(db: Database) -> tuple[list[Paper], str]:
     """依序採用：使用者標記值得讀、專家代評值得讀、推薦過且沒有被否決的論文。"""
     basis = available_basis(db)
-    labels = learning.user_labels(db) if basis == "feedback" else learning.load_labels(db)
+    labels = (
+        learning.user_labels(db)
+        if basis == "feedback"
+        else learning.load_labels(db, learning.TASTE)
+    )
     liked = [pid for pid, label in labels.items() if label]
     if basis == "recommendations":
         rows = db.all(

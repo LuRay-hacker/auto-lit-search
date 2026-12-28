@@ -264,4 +264,15 @@ MIGRATIONS: list[str] = [
     );
     ALTER TABLE llm_calls ADD COLUMN effort TEXT;
     """,
+    # 7：feedback_models 的用途增加 rescue，是分數略低、由 AI 專家補選的新論文
+    """
+    ALTER TABLE feedback_models RENAME TO old_models;
+    CREATE TABLE feedback_models (
+        feedback_id INTEGER PRIMARY KEY REFERENCES feedback (id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        purpose TEXT NOT NULL CHECK (purpose IN ('daily', 'backlog', 'check', 'rescue'))
+    );
+    INSERT INTO feedback_models SELECT feedback_id, model, purpose FROM old_models;
+    DROP TABLE old_models;
+    """,
 ]

@@ -583,10 +583,13 @@ def test_expert_judges_new_recommendations_without_the_user(db, settings):
             "VALUES (?, ?, 'abstract', 0.9, 1)",
             (run, pid),
         )
+    settings.llm.primary = "codex"
+    for pid in ids[12:]:
+        add_evaluation(db, pid, 4, 4)
     model = FakeProvider(expert_reply)
     result = iterate.judge_new(db, settings, model, run)
-    # 推薦的全部判斷，另有五篇對照；提示中看不到系統的理由與分數。
-    assert result["judged"] == result["asked"] == 17 and len(model.prompts) == 2
+    # 推薦的全部判斷，另有兩篇對照；提示中看不到系統的理由與分數。
+    assert result["judged"] == result["asked"] == 14 and len(model.prompts) == 2
     assert all("系統理由" not in p and "0.9" not in p for p in model.prompts)
     rows = db.all("SELECT * FROM feedback WHERE rater = 'expert' AND context = 'weekly'")
     assert {r["paper_id"] for r in rows} >= set(ids[:12])
@@ -1171,3 +1174,83 @@ def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
     picks = library.search(db, library.Filters(list="picks"), settings)
     assert picks["total"] == sum(pid % 2 for pid in ids[3:35])
     assert library.search(db, library.Filters(list="pending"), settings)["total"] == 0
+
+
+def test_expert_adds_papers_just_below_the_threshold(db, settings, monkeypatch):
+    monkeypatch.setattr(expert, "_CONTRAST", 0)
+    settings.llm.primary = "codex"
+    ids = add_papers(db, 20)
+
+    def daily(count):
+        run = db.execute(
+            "INSERT INTO runs (kind, status, stats) VALUES ('recommend', 'done', ?)",
+            (json.dumps({"mode": "daily"}),),
+        ).lastrowid
+        for position, pid in enumerate(add_papers(db, count, start=100 * run), start=1):
+            db.execute(
+                "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+                "VALUES (?, ?, ?, 'ranked', 'x')",
+                (run, pid, position),
+            )
+            label(db, pid, 1, "expert")
+            db.execute(
+                "INSERT INTO feedback_models SELECT max(id), 'fake-1', 'daily' FROM feedback"
+            )
+        return run
+
+    for i, pid in enumerate(ids):
+        extension = 9 if i < 7 else 8 if i < 9 else 7 if i < 15 else 10
+        result = {"relevance": 8, "novelty": 5, "extension": extension, "grounded": True}
+        result |= {"reason_zh": "理由", "evidence": []}
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result)),
+        )
+
+    def verdict(prompt):
+        found = json.loads(prompt[prompt.rindex("\n[") :])
+        return {
+            "papers": [
+                {
+                    "id": p["id"],
+                    "on_topic": True,
+                    "novelty": 2 * (p["id"] % 2),
+                    "extension": 1,
+                    "reason_zh": "x",
+                }
+                for p in found
+            ]
+        }
+
+    model = FakeProvider(verdict)
+    first = daily(3)
+    result = iterate.judge_new(db, settings, model, first)
+    # 14 分的先看，每天最多五篇，值得讀的補進當天推薦。
+    seen = {r[0] for r in db.all("SELECT paper_id FROM feedback WHERE novelty IS NOT NULL")}
+    assert len(seen) == result["rescue_asked"] == 5 and seen <= set(ids[:7])
+    added = {
+        r["paper_id"]
+        for r in db.all(
+            "SELECT * FROM recommendations WHERE run_id = ? AND slot = 'explore'", (first,)
+        )
+    }
+    assert added == {pid for pid in seen if pid % 2} and result["rescued"] == len(added)
+    # 推薦將滿時只補剩下的名額，看不完的隔天再看，最後才輪到 13 分。
+    assert iterate.judge_new(db, settings, model, daily(14))["rescue_asked"] == 1
+    assert "rescue_asked" not in iterate.judge_new(db, settings, model, daily(15))
+    assert iterate.judge_new(db, settings, model, daily(0))["rescue_asked"] == 3
+    assert expert.rescued(db) == set(ids[:9])
+    assert "rescue_asked" not in iterate.judge_new(db, settings, model, daily(0))
+    # 可以學偏好，但不影響回測。
+    assert set(ids[:9]).isdisjoint(learning.load_labels(db))
+    assert set(ids[:9]) <= set(learning.load_labels(db, learning.TASTE))
+
+
+@pytest.mark.parametrize(("worth", "active"), [(4, False), (5, True)])
+def test_rescue_stops_when_it_rarely_helps(db, worth, active):
+    for i, pid in enumerate(add_papers(db, 50)):
+        assert expert.rescue_stats(db)["active"]
+        label(db, pid, int(i < worth), "expert")
+        db.execute("INSERT INTO feedback_models SELECT max(id), 'm', 'rescue' FROM feedback")
+    assert expert.rescue_stats(db) == {"judged": 50, "worth_reading": worth, "active": active}

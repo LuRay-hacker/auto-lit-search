@@ -44,6 +44,7 @@ from autolit.ranking.select import Candidate, Selection, select, shortlist
 _RECENT_DAYS = 56
 # qwen3-embedding:0.6b 實測 2,500 篇：不同論文的相似度最高 0.917，同一篇的兩筆紀錄是 0.996。
 # 只擋幾乎相同的論文。門檻太低時，近期推薦越多，誤擋的新論文也越多。
+TOO_SIMILAR = "與近 8 週推薦過度相似"
 _RECENT_SIMILARITY = 0.93
 _NEIGHBORS = 8
 # 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
@@ -761,7 +762,7 @@ def _too_similar(db: Database, settings: Settings, paper_ids: list[int]) -> dict
     vectors = paper_vectors(db, settings, paper_ids)
     closest = (np.stack(list(vectors.values())) @ np.stack(recent).T).max(axis=1)
     return {
-        pid: "與近 8 週推薦過度相似"
+        pid: TOO_SIMILAR
         for pid, value in zip(vectors, closest, strict=True)
         if value > _RECENT_SIMILARITY
     }
