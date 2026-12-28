@@ -122,6 +122,9 @@ class _State:
         except (FileNotFoundError, ValueError):
             return {}
 
+    def jobs(self) -> list[str]:
+        return list(self._read())
+
     def last_success(self, job: str) -> date | None:
         value = self._read().get(job)
         return datetime.fromisoformat(value).date() if value else None
@@ -271,3 +274,11 @@ __all__ = [
     "imported",
     "needs_manual_pdf",
 ]
+
+
+def rewind(settings: Settings, day: date) -> None:
+    """還原較舊的資料庫後，把接續日期退回那一天，之後才會補抓中間的論文。"""
+    state = _State(settings)
+    for job in state.jobs():
+        if state.last_success(job) > day:
+            state.mark(job, day)

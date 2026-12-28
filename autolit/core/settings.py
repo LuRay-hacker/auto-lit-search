@@ -57,6 +57,7 @@ class Daily(_Section):
 
     evaluate: int = Field(gt=0)
     backlog_evaluate: int = Field(ge=0)
+    backlog_minimum: int = Field(ge=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
     backlog: int = Field(ge=0)

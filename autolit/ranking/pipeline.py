@@ -88,6 +88,8 @@ class _Run:
     taste: Preference | None = None
     # 這次要評估的頂會存量，以及還沒評估過的總篇數。
     backlog: list[int] = field(default_factory=list)
+    # 每日模式今天評估幾篇新論文。
+    new_limit: int = 0
     # 每日模式的新論文，不佔較早論文的名額。每週模式不區分，保持空的。
     new: list[int] = field(default_factory=list)
     # 這次沒排到全文、只依摘要推薦的論文。沒選上時，之後仍可補讀。
@@ -737,9 +739,25 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
     return {row["paper_id"]: row["score"] for row in rows}
 
 
+def _new_limit(run: _Run, waiting: int) -> int:
+    """今天評估幾篇新論文。積壓時挪用頂會存量的名額，每天的總篇數不變。"""
+    daily, usual = run.settings.daily, run.settings.funnel.prefilter
+    extra = min(waiting - usual, daily.backlog_evaluate - daily.backlog_minimum)
+    if extra <= 0:
+        return usual
+    return usual + _within_quota(run, extra, _ABSTRACT_COST, _reserved(run, usual))
+
+
+def _reserved(run: _Run, new_count: int) -> dict[str, float]:
+    """新論文的摘要與當天的全文要用的額度。"""
+    deep = run.settings.funnel.abstract_keep
+    return {
+        name: new_count * _ABSTRACT_COST[name] + deep * _DEEP_COST[name] for name in _ABSTRACT_COST
+    }
+
+
 def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
-    """新論文優先評估，超過一天的上限才留到隔天；有剩的名額評估較早發表的。"""
-    limit = run.settings.funnel.prefilter
+    """新論文優先評估，超過一天的上限才留到隔天。頂會存量另有名額。"""
     if "active" not in run.pools:
         # 近幾天發布的由新到舊；更早、還在等待的依初篩分數，過期前先看最相關的。
         rank = {r.paper_id: index for index, r in enumerate(todo)}
@@ -750,11 +768,16 @@ def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
         run.new = latest + sorted(waiting, key=lambda pid: rank.get(pid, len(rank)))
     unread = {r.paper_id for r in todo}
     new = [pid for pid in run.new if pid in unread]
+    if "active" not in run.pools:
+        run.new_limit = _new_limit(run, len(new))
+    limit = run.new_limit
     run.stats["new_waiting"] = len(new[limit:])
     older = [r for r in todo if r.paper_id not in run.new]
     if "active" not in run.pools:
         # 新舊版本評估同一批存量，差別只在最後排序。
-        run.backlog = _todays_backlog(run, older, min(limit, len(new)))
+        borrowed = limit - run.settings.funnel.prefilter
+        wanted = run.settings.daily.backlog_evaluate - borrowed
+        run.backlog = _todays_backlog(run, older, min(limit, len(new)), wanted)
     keep = set(run.backlog)
     dropped = {r.paper_id: _WAITING for r in older if r.paper_id not in keep}
     return dropped | {pid: f"今天已評估 {limit} 篇新論文，留到隔天" for pid in new[limit:]}
@@ -763,6 +786,7 @@ def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
 def _resize_backlog(run: _Run) -> None:
     """續跑時依目前的額度重新決定存量名額。已評估的保留，只調整還沒評估的。"""
     db, picked = run.db, run.stats["backlog"]["picked"]
+    wanted = run.stats["backlog"].get("wanted", run.settings.daily.backlog_evaluate)
     known = _evaluated(run, "abstract", picked)
     done = [pid for pid in picked if pid in known]
     waiting = db.all(
@@ -782,7 +806,7 @@ def _resize_backlog(run: _Run) -> None:
     )
     new = {row["paper_id"] for row in kept} & set(run.new)
     left = len(new) - len(_evaluated(run, "abstract", sorted(new)))
-    chosen = set(_todays_backlog(run, ranked, left, done))
+    chosen = set(_todays_backlog(run, ranked, left, wanted, done))
     with db.tx():
         for pid in undone:
             reason = None if pid in chosen else _WAITING
@@ -795,34 +819,38 @@ def _resize_backlog(run: _Run) -> None:
 
 
 def _todays_backlog(
-    run: _Run, older: list[Ranked], new_count: int, done: Sequence[int] = ()
+    run: _Run, older: list[Ranked], new_count: int, wanted: int, done: Sequence[int] = ()
 ) -> list[int]:
-    """頂會存量有自己的名額，不受新論文多寡影響，只在額度不足時縮減。
+    """頂會存量有自己的名額，只在新論文大量積壓或額度不足時縮減。
 
-    done 是這次執行中斷前已評估的存量，算在名額內，不會重做。
+    wanted 是額度充足時的名額。done 是這次執行中斷前已評估的存量，算在名額內，不會重做。
     """
     settings = run.settings
-    wanted = max(0, settings.daily.backlog_evaluate - len(done))
+    left = max(0, wanted - len(done))
     # 新論文與全文優先，剩下的額度才給存量。
-    reserved = {
-        name: new_count * _ABSTRACT_COST[name] + settings.funnel.abstract_keep * _DEEP_COST[name]
-        for name in _ABSTRACT_COST
-    }
-    limit = _within_quota(run, wanted, _ABSTRACT_COST, reserved)
+    limit = _within_quota(run, left, _ABSTRACT_COST, _reserved(run, new_count))
     picked: list[int] = []
     if limit and older:
         active = run.versions["active"].params
-        ids = [r.paper_id for r in older]
         liked = active.model_copy(update={"preference": run.taste}) if run.taste else active
-        ranked = rank_pool(run.db, settings, liked, ids)
-        picked = pick_backlog(ranked, older, limit, settings.topics.core_terms)
+        papers = get_papers(run.db, [r.paper_id for r in older])
+        year = {p.id: p.year or (p.published_at.year if p.published_at else 0) for p in papers}
+        # 新的年份先評估，全部評估完才輪到前一年。
+        for latest in sorted(set(year.values()), reverse=True):
+            plain = [r for r in older if year[r.paper_id] == latest]
+            ranked = rank_pool(run.db, settings, liked, [r.paper_id for r in plain])
+            room = limit - len(picked)
+            picked += pick_backlog(ranked, plain, room, settings.topics.core_terms)
+            if len(picked) >= limit:
+                break
     picked = [*done, *picked]
     run.stats["backlog"] = {
         "total": len(older) + len(done),
         "picked": picked,
         "evaluated": len(done),
+        "wanted": wanted,
         "limit": limit + len(done),
-        "code": "quota" if limit < wanted else None,
+        "code": "quota" if limit < left else None,
     }
     return picked
 

@@ -62,6 +62,10 @@ foreach ($path in "AppUserModelId\$env:AUTOLIT_APP", $env:AUTOLIT_LINK) {
 """
 
 
+class NotificationsOff(RuntimeError):
+    code = "notifications_off"
+
+
 def after_run(db: Database, settings: Settings, mode: str, *, now: datetime | None = None) -> bool:
     """排程執行結束後呼叫。今天已通知過，或還會自動重試時不通知。回傳這次有沒有送出。"""
     now = now or datetime.now(UTC)
@@ -96,7 +100,8 @@ def _notified(db: Database, today: str) -> bool:
 def compose(db: Database, row: Any, now: datetime) -> tuple[str, str] | None:
     """通知的標題與內容。還會自動重試、不必打擾使用者時回傳 None。"""
     stats = json.loads(row["stats"])
-    steps = stats.get("steps", {})
+    # 上一次通知本身的失敗，不是流程沒完成的原因。
+    steps = {k: v for k, v in stats.get("steps", {}).items() if k != "notify"}
     if row["status"] == "done":
         return _finished(db, steps)
     # 避免循環匯入。
@@ -128,7 +133,7 @@ def _finished(db: Database, steps: dict[str, Any]) -> tuple[str, str]:
 
 
 def show(title: str, body: str) -> None:
-    """送出一則通知，取代前一則。使用者關閉通知時丟出 RuntimeError。"""
+    """送出一則通知，取代前一則。使用者關閉通知時丟出 NotificationsOff。"""
     python = Path(sys.executable).with_name("pythonw.exe")
     toast = (
         f'<toast activationType="protocol" launch="{LINK}:today"><visual>'
@@ -143,7 +148,7 @@ def show(title: str, body: str) -> None:
         AUTOLIT_TOAST=toast,
     ).strip()
     if setting and setting != "Enabled":
-        raise RuntimeError(f"Windows 的通知已關閉（{setting}），可在「設定 > 系統 > 通知」開啟")
+        raise NotificationsOff(f"Windows 的通知已關閉（{setting}），可在「設定 > 系統 > 通知」開啟")
 
 
 def unregister() -> None:

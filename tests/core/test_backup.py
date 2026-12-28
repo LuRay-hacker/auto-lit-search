@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
@@ -136,4 +137,15 @@ def test_recover_command(settings, monkeypatch):
     assert count(settings) == 6
     done = run(cli.app, ["recover", "latest"])
     assert done.exit_code == 0 and "還原前的內容" in done.output and count(settings) == 2
+    state = settings.data_dir / "cache" / "fetch_state.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_text('{"arxiv": "2026-12-28", "eccv": "2026-12-01"}', encoding="utf-8")
+    with open_db(settings) as db:
+        db.execute("INSERT INTO runs (kind, started_at) VALUES ('daily', '2026-12-20T00:00:00Z')")
+    assert run(cli.app, ["backup"]).exit_code == 0
+    assert run(cli.app, ["recover", "latest"]).exit_code == 0
+    assert json.loads(state.read_text(encoding="utf-8")) == {
+        "arxiv": "2026-12-20",
+        "eccv": "2026-12-01",
+    }
     assert run(cli.app, ["recover", "nothing.sqlite"]).exit_code != 0

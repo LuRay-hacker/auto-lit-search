@@ -821,3 +821,23 @@ def test_recommendations_do_not_depend_on_the_learned_preference(settings, flow,
         stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
     assert stats["taste_error"] == "無法學習"
     assert saved_status(settings)["steps"]["recommend"]["state"] == "ok"
+
+
+def test_next_notification_gives_the_real_reason(settings, flow, toasts, monkeypatch):
+    def no_quota(*args, **kwargs):
+        raise QuotaExhausted("額度用完")
+
+    def closed(*message):
+        raise notify.NotificationsOff("Windows 的通知已關閉")
+
+    monkeypatch.setattr(ranking, "recommend", no_quota)
+    with pytest.raises(QuotaExhausted):
+        iterate.run_weekly(settings, "daily")
+    later = datetime.now(UTC) + timedelta(hours=4)
+    with open_db(settings) as db:
+        with monkeypatch.context() as patch:
+            patch.setattr(notify, "show", closed)
+            assert not notify.after_run(db, settings, "daily", now=later)
+        assert saved_status(settings)["steps"]["notify"]["code"] == "notifications_off"
+        assert notify.after_run(db, settings, "daily", now=later)
+        assert "額度" in toasts[0][1]

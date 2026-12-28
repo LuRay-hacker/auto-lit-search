@@ -153,8 +153,8 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 
 | 項目 | 每日上限 | 說明 |
 |---|---|---|
-| 新評估摘要 | 30 篇 | 最近 4 天發布的由新到舊，更早的依初篩分數。處理不完的留到隔天，收錄滿一週仍沒輪到的不再等待 |
-| 頂會存量評估摘要 | 40 篇 | 獨立名額，不受新論文多寡影響。剩餘額度不足時自動縮減，先保留新論文與全文要用的，再至少留 20% 給使用者 |
+| 新評估摘要 | 30 篇 | 最近 4 天發布的由新到舊，更早的依初篩分數。處理不完的留到隔天；積壓時最多挪用存量的 30 篇名額，總數仍是 70 篇。收錄滿 14 天仍沒輪到的不再等待 |
+| 頂會存量評估摘要 | 40 篇 | 獨立名額，只在新論文積壓超過 30 篇時減少，最少 10 篇。新的年份先評估。中斷後續跑會依當下額度重算，已評估的保留。剩餘額度不足時自動縮減，先保留新論文與全文要用的，再至少留 20% 給使用者 |
 | 新讀全文 | 5 篇 | 先給新論文。依剩餘額度自動減少，至少留 20% 給使用者 |
 | 推薦 | 15 篇 | 達到門檻的新論文全部推薦，不限主題與團隊；另補最多 3 篇較早發表的，沒有新論文達標時補 5 篇 |
 
@@ -301,11 +301,11 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 }
 ```
 
-- `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
+- `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，或該年沒有舉辦，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
 - `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
 - `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`ollama`（本機向量服務沒有啟動或缺少模型）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
-- `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
+- `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`；新論文積壓時以平常的名額估計）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
 
 **通知**：排程執行後送出一則 Windows 內建通知，每天最多一則。成功時寫推薦篇數與 AI 專家認為值得讀的篇數；失敗時先等自動重試，當天不再重試或超過 3 小時仍未完成才通知原因。點開會執行 `serve --open`：網頁沒開就先啟動，再開啟瀏覽器。第一次通知時在目前使用者的登錄檔登記顯示名稱與 `autolit:` 連結，`autolit schedule off` 會移除。
 

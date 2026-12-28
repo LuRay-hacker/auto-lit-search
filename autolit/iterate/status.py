@@ -55,7 +55,7 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
         "sources": _sources(settings, steps.get("fetch")),
         "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
-        "backlog": _backlog(listed),
+        "backlog": _backlog(settings, listed),
     }
     db.execute(
         "UPDATE runs SET stats = json_set(stats, '$.status', json(?)) WHERE id = ?",
@@ -181,7 +181,7 @@ def _sources(settings: Settings, step: dict[str, Any] | None) -> dict[str, Any]:
         elif (message := attempts[job]) is None:
             entry = _entry("ok")
         elif _unpublished(job, message, last):
-            entry = _entry("not_published", "not_published", "名單尚未公開")
+            entry = _entry("not_published", "not_published", "名單尚未公開，或該年沒有舉辦")
         else:
             entry = _entry("failed", "network", message)
         out[job] = {**entry, "last_success": last.isoformat() if last else None}
@@ -221,16 +221,18 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
     return out
 
 
-def _backlog(listed: dict[str, Any]) -> dict[str, Any] | None:
+def _backlog(settings: Settings, listed: dict[str, Any]) -> dict[str, Any] | None:
     backlog = listed.get("backlog")
     if not backlog:
         return None
     remaining = backlog["total"] - backlog["evaluated"]
     limit = backlog["limit"]
+    usual = limit if backlog["code"] else max(limit, settings.daily.backlog_evaluate)
     return {
         "remaining": remaining,
         "evaluated": backlog["evaluated"],
         "limit": limit,
         "code": backlog["code"],
-        "days_left": math.ceil(remaining / limit) if limit else None,
+        # 新論文積壓時名額只是暫時挪用，仍以平常的名額估計。
+        "days_left": math.ceil(remaining / usual) if usual else None,
     }

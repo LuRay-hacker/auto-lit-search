@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -246,7 +246,7 @@ def recover(
     file: Annotated[str | None, typer.Argument(help="檔名、完整路徑或 latest。不填就列出")] = None,
 ) -> None:
     """用備份還原資料庫。還原前會先保存目前的內容。"""
-    from autolit import iterate
+    from autolit import iterate, sources
     from autolit.core import backup as backups
 
     settings = load_settings()
@@ -269,7 +269,11 @@ def recover(
     with iterate.exclusive(settings):
         old = backups.restore(settings.db_path, source)
         with open_db(settings) as db:
-            count = db.one("SELECT count(*) FROM papers")[0]
+            count, latest = db.one(
+                "SELECT count(*), (SELECT max(date(started_at)) FROM runs) FROM papers"
+            )
+        if latest:
+            sources.rewind(settings, date.fromisoformat(latest))
     typer.echo(f"已還原 {source.name}，共 {count} 篇論文。")
     if old:
         typer.echo(f"還原前的內容保存在：{old}")

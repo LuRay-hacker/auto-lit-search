@@ -15,8 +15,10 @@ _MAX_SHARE = 6
 # 頂會存量每天的名額中，單一主題的上限，以及保留給其他主題的比例。
 _BACKLOG_SHARE = 0.25
 _BACKLOG_EXPLORE = 0.2
-# 晚到的預印本最多往前看幾天。
-_LATE = timedelta(days=30)
+# 晚到的預印本，發布日最多比收錄日早幾天；以及收錄後最多等幾天。
+# 擴充主題後一次補抓數百篇時，要十天左右才評估得完。
+_LATE_DAYS = 30
+_WAIT = timedelta(days=14)
 
 
 @dataclass
@@ -41,7 +43,7 @@ def candidate_pool(
     base = min(today, date.fromisoformat(last[:10])) if last else today
     cutoff = (base - timedelta(days=settings.sources.since_days)).isoformat()
     # 來源中斷後補抓回來的預印本，發布日較早，但仍是第一次看到。
-    late = (today - _LATE).isoformat()
+    waiting = (base - _WAIT).isoformat()
     rows = db.all(
         """
         SELECT id FROM papers p
@@ -49,7 +51,8 @@ def candidate_pool(
           AND (
               pub_status = 'published'
               OR substr(coalesce(published_at, created_at), 1, 10) >= :cutoff
-              OR (created_at >= :cutoff AND published_at >= :late)
+              OR (created_at >= :waiting
+                  AND published_at >= date(created_at, :late))
           )
           AND NOT EXISTS (
               SELECT 1 FROM latest_feedback f WHERE f.paper_id = p.id AND (
@@ -60,7 +63,12 @@ def candidate_pool(
           AND (:all OR NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id))
         ORDER BY id
         """,
-        {"cutoff": cutoff, "late": late, "all": int(include_recommended)},
+        {
+            "cutoff": cutoff,
+            "waiting": waiting,
+            "late": f"-{_LATE_DAYS} days",
+            "all": int(include_recommended),
+        },
     )
     withdrawn = withdrawn_papers(db)
     return [row["id"] for row in rows if row["id"] not in withdrawn]
