@@ -6,6 +6,7 @@
   <div class="body">
     <h2 lang="en">{{ c.paper.title }}</h2>
     {{ p.meta(c.paper) }}
+    {{ p.expert(c.expert) }}
     <section class="reason">
       <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span>{% if c.run.depth == "deep" %}<span class="basis {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>{% endif %}</h3>
       {% if c.reason %}
@@ -30,10 +31,12 @@
       {% for r in c.reading.closest %}<p>{% if r.paper.landing_url %}<a href="{{ r.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.paper.title }}</a>{% else %}<span lang="en">{{ r.paper.title }}</span>{% endif %}<br>{{ r.difference }}</p>{% else %}<p>在本機資料庫中沒有找到相近的論文。</p>{% endfor %}
     </details>
     {% endif %}
-    {{ p.expert(c.state, c.expert) }}
     {% if c.paper.abstract %}<details><summary>英文摘要</summary><p lang="en">{{ c.paper.abstract }}</p></details>{% endif %}
-    {{ p.more(c.state) }}
-    <div class="actions">{{ p.verdict(c.state) }}<div class="links">{{ p.links(c.paper) }}</div></div>
+    <details class="opinion"><summary>我的意見（選填）</summary>
+      {{ p.verdict(c.state) }}
+      {{ p.fields(c.state) }}
+    </details>
+    <div class="actions"><div class="links">{{ p.links(c.paper) }}</div></div>
   </div>
 </article>
 {% endmacro %}
@@ -59,7 +62,7 @@ uv run autolit recommend</pre>
     <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>
     {% endif %}
   </div>
-  {% if cards %}<p class="progress"><strong data-marked>{{ marked }}</strong> / {{ cards | length }} 已標記</p>{% endif %}
+  {% if cards %}<p class="progress">{{ expert }}</p>{% endif %}
 </div>
 <p class="scope">排序同分時，先比主題相關度，再比本地初篩分數。</p>
 {% set recent = others | rejectattr("daily") | first %}
@@ -67,9 +70,9 @@ uv run autolit recommend</pre>
 {% for section in sections %}
 {% set day_name = "今天" if section.date == today else "這一天" %}
 {% if merged %}
-{% if section.cards %}<details class="day" data-day{% if section.date == open_date %} open{% endif %}><summary>{% endif %}
+{% if section.cards %}<details class="day"{% if section.date == open_date %} open{% endif %}><summary>{% endif %}
 <h2{% if not section.cards %} class="day"{% endif %}>{{ section.date.month }} 月 {{ section.date.day }} 日{% if section.date == today %}（今天）{% endif %}</h2>
-{% if section.cards %}<span>{{ section.cards | length }} 篇，已標記 <span data-marked>{{ section.marked }}</span> 篇</span></summary>{% endif %}
+{% if section.cards %}<span>{{ section.cards | length }} 篇 · {{ section.expert }}</span></summary>{% endif %}
 {% if section.no_new %}<p class="day-note">{{ day_name }}沒有新的 arXiv 論文，以下是先前收錄的論文。</p>{% endif %}
 {% if section.date == run.date and run.new_waiting %}<p class="day-note">還有 {{ run.new_waiting }} 篇新論文排在之後幾天評估。</p>{% endif %}
 {% endif %}

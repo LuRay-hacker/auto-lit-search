@@ -18,7 +18,7 @@ def mark(client, paper_id, **change):
 def test_empty_pages(client):
     assert "還沒有推薦清單" in client.get("/").text
     assert "產生標記清單" in client.get("/calibration").text
-    assert "還沒有標記" in client.get("/history").text
+    assert "還沒有判斷紀錄" in client.get("/history").text
 
 
 def test_shows_ten_with_reason_and_status(client, db):
@@ -120,7 +120,7 @@ def test_history_groups(client, db):
     mark(client, 1, worth_reading=True, note="重點")
     mark(client, 2, worth_reading=False)
     html = client.get("/history").text
-    assert "你標記為不值得讀（1）" in html and "重點" in html
+    assert "你認為不值得讀（1）" in html and "重點" in html
 
 
 def test_calibration_explains_when_there_are_too_few_papers(client):
@@ -145,33 +145,38 @@ def test_expert_and_user_labels_are_kept_apart(client, db):
     client.post(url, json={**body, "rater": "expert", "note": "專家理由"})
 
     expert_page = client.get("/calibration?rater=expert").text
-    assert "專家代評" in expert_page and "Budgeted Agentic Search" in expert_page
+    assert "AI 專家判斷" in expert_page and "Budgeted Agentic Search" in expert_page
     assert 'data-rater="expert"' in expert_page and "rater=expert&amp;n=3" in expert_page
 
-    # 一般網址仍從第 1 篇開始，並說明已有代評。
+    # 一般網址仍從第 1 篇開始，並說明 AI 專家已判斷。
     page = client.get("/calibration").text
-    assert "Verifying Retrieval" in page and "專家已代評 1 篇" in page
+    assert "Verifying Retrieval" in page and "AI 專家已判斷 1 篇" in page
     assert 'data-rater="user"' in page and "rater=expert" not in page
     assert client.get("/").text.count('aria-pressed="true"') == 0
-    assert "專家代評為值得讀（1）" in client.get("/history").text
+    assert "AI 專家認為值得讀（1）" in client.get("/history").text
     assert "TY  - " not in client.get("/worth-reading.ris").text
     assert "TY  - " in client.get("/worth-reading.ris?rater=expert").text
 
     # 一般頁面以文字說明專家的判斷，按鈕不預先選取。
-    assert "專家代評：值得讀" in client.get("/").text and "專家理由" in page
+    home = client.get("/").text
+    assert 'AI 專家：<span class="yes">值得讀' in home and "專家理由" in home
+    assert "專家理由" in page and home.count("AI 專家尚未判斷") == 9
     assert client.get("/calibration?rater=robot").status_code == 422
 
     # 使用者的結論和專家相同，也要留下自己的紀錄。
     assert client.post(url, json=body).json()["note"] is None
     rows = db.all("SELECT rater, worth_reading FROM feedback ORDER BY id")
     assert [tuple(r) for r in rows] == [("expert", 1), ("user", 1)]
-    assert "你標記為值得讀（1）" in client.get("/history").text
+    assert "你認為值得讀（1）" in client.get("/history").text
     # 專家之後改變看法，不影響使用者的判斷。
     client.post(url, json={**body, "rater": "expert", "worth_reading": False, "reason": "短理由"})
     latest = db.one("SELECT rater, worth_reading FROM latest_feedback WHERE paper_id = 1")
     assert tuple(latest) == ("user", 1)
     assert "短理由" in client.get("/calibration?rater=expert&n=1").text
-    assert "短理由" not in client.get("/").text
+    # 首頁同時保留使用者的意見和 AI 專家最新的判斷。
+    home = client.get("/").text
+    assert 'AI 專家：<span class="no">不值得讀' in home and "短理由" in home
+    assert home.count('aria-pressed="true"') == 1
     assert client.post(url, json={**body, "rater": "robot"}).status_code == 422
 
 
@@ -182,7 +187,7 @@ def test_expert_only_preference_is_not_called_yours(client, db):
         """UPDATE ranker_versions SET params = '{"preference": {"raters": {"expert": 50}}}'"""
     )
     html = client.get("/").text
-    assert html.count("符合專家標記") == 8 and "符合偏好" not in html
+    assert html.count("符合 AI 專家判斷") == 8 and "符合偏好" not in html
 
 
 def test_deep_list_says_which_papers_were_read_in_full(client, db):
@@ -209,3 +214,14 @@ def test_deep_list_says_which_papers_were_read_in_full(client, db):
     assert "1 篇讀過全文，9 篇找不到免費全文" in html
     assert html.count("只依據摘要") == 9 and html.count("只測英文") == 1
     assert "差在評估方式" in html and "加入中文資料" in html
+
+
+def test_pages_do_not_ask_the_user_to_mark(client, db):
+    pages = [client.get(url).text for url in ("/", "/proposals", "/history", "/quality")]
+    seed_demo(db)
+    pages += [client.get(url).text for url in ("/", "/history")]
+    for html in pages:
+        assert "校準標記" not in html and "先標記" not in html and "已標記" not in html
+    # 自己的意見預設收合；校準頁仍可從網址開啟。
+    assert pages[4].count('<details class="opinion"><summary>我的意見（選填）') == 10
+    assert client.get("/calibration").status_code == 200

@@ -11,7 +11,7 @@
 {% if not items %}
 <section class="empty">
   <h2>還沒有研究提案</h2>
-  <p>先標記幾篇「值得讀」的論文，再執行下面的指令。每個提案都會附上論文依據，並另外尋找反證。</p>
+  <p>執行下面的指令就會產生。每個提案都會附上論文依據，並另外尋找反證。</p>
   <pre>uv run autolit propose</pre>
 </section>
 {% endif %}
@@ -21,8 +21,8 @@
   <div class="body">
     <h2>{{ item.title }}</h2>
     <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
-    {% if b.basis == "recommendations" %}<p class="weak">「值得讀」的標記還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
-    {% if b.basis == "expert" %}<p class="weak">依專家代評值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {% if b.basis == "recommendations" %}<p class="weak">判斷為「值得讀」的論文還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {% if b.basis == "expert" %}<p class="weak">依 AI 專家判斷值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
     {% if "範圍較小" in b.search.scope %}<p class="weak">這次有部分檢索沒有成功，範圍較小，可能漏掉已經解決這個問題的研究。採用前請自行再查一次。</p>{% endif %}
     <h3>共同缺口</h3><p>{{ b.gap }}</p>
     <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>

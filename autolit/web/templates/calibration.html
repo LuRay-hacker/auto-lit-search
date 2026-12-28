@@ -10,10 +10,10 @@
 </section>
 {% else %}
 <div class="heading">
-  <div><h1>校準標記{% if rater == "expert" %}：專家代評{% endif %}</h1><p>{% if rater == "expert" %}這裡的標記會記為專家代評，不算使用者本人的判斷。{% endif %}點選後自動跳到下一篇未標記的論文。鍵盤：1 值得讀，2 不值得讀，← → 換篇。</p></div>
+  <div><h1>校準標記{% if rater == "expert" %}：AI 專家判斷{% endif %}</h1><p>{% if rater == "expert" %}這裡的標記會記為 AI 專家判斷，不算使用者本人的判斷。{% endif %}點選後自動跳到下一篇未標記的論文。鍵盤：1 值得讀，2 不值得讀，← → 換篇。</p></div>
   <p class="progress"><strong>{{ done }}</strong> / {{ marks | length }} 已標記</p>
 </div>
-{% if expert_done %}<p class="notice info">專家已代評 {{ expert_done }} 篇，你不必重新標記。想自己判斷時直接點選，結果以你的為準；和專家結論相同也會記成你的確認。</p>{% endif %}
+{% if expert_done %}<p class="notice info">AI 專家已判斷 {{ expert_done }} 篇，你不必再標記。想自己判斷時直接點選，結果以你的為準；和 AI 專家結論相同也會記成你的確認。</p>{% endif %}
 <nav class="dots" aria-label="選擇論文">
 {% for mark in marks %}<a href="{{ url }}&amp;n={{ loop.index }}" class="{{ '' if mark is none else ('yes' if mark else 'no') }}" {% if loop.index == n %}aria-current="true"{% endif %} aria-label="第 {{ loop.index }} 篇，{{ '未標記' if mark is none else ('值得讀' if mark else '不值得讀') }}">{{ loop.index }}</a>{% endfor %}
 </nav>
@@ -24,7 +24,7 @@
     <h2 lang="en">{{ paper.title }}</h2>
     {{ p.meta(paper) }}
     <p class="abstract" lang="en">{{ paper.abstract or "（沒有摘要）" }}</p>
-    {% if expert %}{{ p.expert(state, expert) }}{% endif %}
+    {% if expert %}{{ p.expert(expert) }}{% endif %}
     {{ p.more(state, rater) }}
     <div class="actions">{{ p.verdict(state) }}<div class="links">{{ p.links(paper) }}</div></div>
   </div>

@@ -57,7 +57,7 @@ def test_empty_day_is_not_an_error(client, db):
     daily_run(db, [])
     html = client.get("/").text
     assert "今天沒有達到門檻的論文" in html
-    assert "沒有完成" not in html and "還沒有推薦清單" not in html and "已標記" not in html
+    assert "沒有完成" not in html and "還沒有推薦清單" not in html and "AI 專家" not in html
 
 
 def test_today_not_run_yet(client, db):
@@ -100,14 +100,18 @@ def test_only_latest_day_with_papers_is_open(client, db):
     seed_demo(db)
     daily_run(db, [4, 5], days_ago=2)
     daily_run(db, [2, 3], days_ago=1)
-    db.execute("INSERT INTO feedback (paper_id, context, worth_reading) VALUES (2, 'weekly', 1)")
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
+        "VALUES (2, 'weekly', 'expert', 1), (4, 'weekly', 'expert', 0), (5, 'weekly', 'expert', 1)"
+    )
     html = client.get("/").text
     # 今天還沒有結果時，展開前一天，不讓整頁都是收合的。
     assert html.count('<details class="day"') == 2
-    assert html.count('<details class="day" data-day open>') == 1
+    assert html.count('<details class="day" open>') == 1
     opened, closed = html.split('<details class="day"')[1:]
-    assert label(1) in opened and "2 篇，已標記 <span data-marked>1</span> 篇" in opened
-    assert label(2) in closed and "2 篇，已標記 <span data-marked>0</span> 篇" in closed
+    assert label(1) in opened and "2 篇 · AI 專家認為值得讀 1 篇，1 篇尚未判斷" in opened
+    assert label(2) in closed and "2 篇 · AI 專家認為值得讀 1 篇<" in closed
+    assert "AI 專家認為值得讀 2 篇，1 篇尚未判斷</p>" in html
 
 
 @pytest.mark.parametrize(

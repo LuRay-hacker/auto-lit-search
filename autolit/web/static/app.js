@@ -48,11 +48,6 @@ function show(card, state) {
     if (typeof value === "boolean") value = Number(value);
     button.setAttribute("aria-pressed", String(current !== null && current === value));
   }
-  // 頁首計算整頁，每一天的標題只計算當天。
-  for (const counter of document.querySelectorAll("[data-marked]")) {
-    const scope = counter.closest("[data-day]") || document;
-    counter.textContent = scope.querySelectorAll('.verdict [aria-pressed="true"]').length;
-  }
 }
 
 document.addEventListener("click", async (event) => {

@@ -79,14 +79,14 @@ def _reading(db: Database, run: Any, rec: Any) -> dict[str, Any] | None:
 
 
 def _ranked_label(params: str | None) -> str:
-    """說明排序依據。只從專家代評學到的結果，不能說成使用者的偏好。"""
+    """說明排序依據。只從 AI 專家的判斷學到的結果，不能說成使用者的偏好。"""
     preference = json.loads(params or "{}").get("preference")
     if not preference:
         return "依評分推薦"
     raters = preference.get("raters") or {}
     if "expert" not in raters:
         return "符合偏好"
-    return "符合你和專家的標記" if "user" in raters else "符合專家標記"
+    return "符合你和 AI 專家的判斷" if "user" in raters else "符合 AI 專家判斷"
 
 
 def _finished_runs(db: Database) -> list[dict[str, Any]]:
@@ -141,6 +141,14 @@ def _cards(db: Database, run: dict[str, Any]) -> list[dict[str, Any]]:
     return cards
 
 
+def _expert_summary(cards: list[dict[str, Any]]) -> str:
+    """還沒判斷的要另外說明，避免看起來像是 AI 專家認為不值得讀。"""
+    marks = [card["expert"]["worth_reading"] for card in cards]
+    waiting = marks.count(None)
+    text = f"AI 專家認為值得讀 {marks.count(1)} 篇"
+    return f"{text}，{waiting} 篇尚未判斷" if waiting else text
+
+
 def _section(db: Database, day: date, runs: list[dict[str, Any]]) -> dict[str, Any]:
     """同一天的推薦。一天可能執行不只一次。"""
     cards = [card for run in runs for card in _cards(db, run)]
@@ -148,7 +156,7 @@ def _section(db: Database, day: date, runs: list[dict[str, Any]]) -> dict[str, A
         "date": day,
         "ran": bool(runs),
         "cards": cards,
-        "marked": sum(c["state"]["worth_reading"] is not None for c in cards),
+        "expert": _expert_summary(cards),
         # 有任何一次沒有紀錄，就不能說這一天沒有新論文。
         "no_new": bool(cards) and all(run["new_arxiv"] == 0 for run in runs),
     }
@@ -240,7 +248,7 @@ def create_app(settings: Settings) -> FastAPI:
             cards=cards,
             others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
-            marked=sum(c["state"]["worth_reading"] is not None for c in cards),
+            expert=_expert_summary(cards),
             # 新的一次還沒完成時要說明，避免把舊清單當成最新結果。
             unfinished=latest if latest and latest["status"] != "done" else None,
         )
@@ -266,7 +274,7 @@ def create_app(settings: Settings) -> FastAPI:
             state=feedback.state(db, paper.id, rater) if paper else None,
             rater=rater,
             url="/calibration?rater=expert" if rater == "expert" else "/calibration?rater=user",
-            # 專家作業時不需要看到這些；使用者則要知道已有代評，不必重標。
+            # 專家作業時不需要看到這些；使用者則要知道 AI 專家已判斷，不必再標。
             expert=feedback.state(db, paper.id, "expert") if paper and rater == "user" else None,
             expert_done=sum(
                 feedback.state(db, row["paper_id"], "expert")["worth_reading"] is not None
@@ -340,11 +348,11 @@ def create_app(settings: Settings) -> FastAPI:
             groups=[
                 (name, rater, worth, group)
                 for name, rater, worth in (
-                    ("你標記為值得讀", "user", 1),
-                    ("你標記為不值得讀", "user", 0),
+                    ("你認為值得讀", "user", 1),
+                    ("你認為不值得讀", "user", 0),
                     ("只有補充意見", "user", None),
-                    ("專家代評為值得讀", "expert", 1),
-                    ("專家代評為不值得讀", "expert", 0),
+                    ("AI 專家認為值得讀", "expert", 1),
+                    ("AI 專家認為不值得讀", "expert", 0),
                 )
                 if (
                     group := [

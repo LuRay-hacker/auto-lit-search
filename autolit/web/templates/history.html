@@ -1,9 +1,9 @@
 {% extends "base.html" %}
-{% block title %}標記紀錄{% endblock %}
+{% block title %}判斷紀錄{% endblock %}
 {% block main %}
-<div class="heading"><div><h1>標記紀錄</h1><p>共 {{ total }} 篇，最近標記的在前面。</p></div>
+<div class="heading"><div><h1>判斷紀錄</h1><p>共 {{ total }} 篇，最近判斷的在前面。同一篇有你的意見時，以你的為準。</p></div>
 </div>
-{% if not total %}<section class="empty"><p>還沒有標記。到<a href="/">本期推薦</a>點「值得讀」或「不值得讀」，紀錄會出現在這裡。</p></section>{% endif %}
+{% if not total %}<section class="empty"><p>還沒有判斷紀錄。AI 專家判斷過的論文會自動出現在這裡。</p></section>{% endif %}
 {% for name, rater, worth, entries in groups %}
 <section class="past"><h2>{{ name }}（{{ entries | length }}）</h2>{% if worth == 1 %}<a href="/worth-reading.ris?rater={{ rater }}" download>匯出這 {{ entries | length }} 篇（RIS）</a>{% endif %}<ul>
 {% for e in entries %}<li>

@@ -29,15 +29,22 @@
 </div>
 {% endmacro %}
 
-{% macro expert(own, state) %}
-{% if own.worth_reading is none and state.worth_reading is not none %}
-<p class="expert"><strong>專家代評：{{ "值得讀" if state.worth_reading else "不值得讀" }}</strong>{% for text in [state.reason, state.note] if text %}<br>{{ text }}{% endfor %}</p>
+{% macro expert(state) %}
+{% if state.worth_reading is none %}
+<p class="expert">AI 專家尚未判斷</p>
+{% else %}
+<p class="expert"><strong>AI 專家：<span class="{{ "yes" if state.worth_reading else "no" }}">{{ "值得讀" if state.worth_reading else "不值得讀" }}</span></strong>{% for text in [state.reason, state.note] if text %}<br>{{ text }}{% endfor %}</p>
 {% endif %}
 {% endmacro %}
 
 {% macro more(state, rater="user") %}
 <details class="more" {% if rater == "expert" %}open{% endif %}>
   <summary>補充意見（可不填）</summary>
+  {{ fields(state, rater) }}
+</details>
+{% endmacro %}
+
+{% macro fields(state, rater="user") %}
   {% for field, label in [("novelty", "方法新穎"), ("extension", "延伸空間")] %}
   <div class="row" role="group" aria-label="{{ label }}"><span>{{ label }}</span>
     {{ choice(field, 0, "低", state) }}{{ choice(field, 1, "中", state) }}{{ choice(field, 2, "高", state) }}
@@ -58,5 +65,4 @@
   <label class="note">備註（離開欄位時自動儲存）
     <textarea data-text="note" rows="2" maxlength="5000">{{ state.note or "" }}</textarea>
   </label>
-</details>
 {% endmacro %}

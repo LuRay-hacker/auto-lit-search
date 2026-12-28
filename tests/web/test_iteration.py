@@ -12,13 +12,13 @@ def test_proposal_shows_basis_and_scope(client, db):
     html = client.get("/proposals").text
     for text in (
         "在本次檢索範圍內未找到直接解法",
-        "標記還太少",
+        "論文還太少",
         "論文依據（3 篇）",
         "conflicting evidence RAG",
     ):
         assert text in html
     seed_proposal(db, basis="expert")
-    assert "依專家代評值得讀的論文整理" in client.get("/proposals").text
+    assert "依 AI 專家判斷值得讀的論文整理" in client.get("/proposals").text
     seed_proposal(db, prior=[{"title": "x", "url": "javascript:alert(1)", "difference": "y"}])
     assert "javascript:" not in client.get("/proposals").text
 
@@ -88,7 +88,7 @@ def test_evaluation_table_and_errors(client, monkeypatch):
     }
     monkeypatch.setattr(iterate, "evaluate", lambda db, settings: report)
     html = client.get("/quality/evaluation").text
-    assert "專家代評 20 篇" in html and "不能只解讀為你的偏好" in html
+    assert "AI 專家判斷 20 篇" in html and "不能只解讀為你的偏好" in html
     assert html.index("目前版本") < html.index("只比對關鍵字") and "資料不足" in html
 
     def fail(db, settings):

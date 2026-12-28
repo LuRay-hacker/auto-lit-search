@@ -14,10 +14,9 @@
     <a class="brand" href="/">論文推薦</a>
     <nav aria-label="主要頁面">
       <a href="/" {% if nav == "home" %}aria-current="page"{% endif %}>本期推薦</a>
-      <a href="/calibration" {% if nav == "calibration" %}aria-current="page"{% endif %}>校準標記</a>
       <a href="/proposals" {% if nav == "proposals" %}aria-current="page"{% endif %}>研究方向</a>
       <a href="/quality" {% if nav == "quality" %}aria-current="page"{% endif %}>推薦成效</a>
-      <a href="/history" {% if nav == "history" %}aria-current="page"{% endif %}>標記紀錄</a>
+      <a href="/history" {% if nav == "history" %}aria-current="page"{% endif %}>判斷紀錄</a>
     </nav>
   </header>
   <main>{% block main %}{% endblock %}</main>
