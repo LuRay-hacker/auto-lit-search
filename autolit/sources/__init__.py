@@ -75,7 +75,7 @@ def fetch(
                 _store(db, name.partition(":")[0], batch, report, announced=announced)
             except Exception as exc:  # 單一來源的任何問題都不能中斷其他來源。
                 if isinstance(exc, NotFound):
-                    db.execute("INSERT OR IGNORE INTO list_checks (job) VALUES (?)", (name,))
+                    _note_missing(db, name)
                 report.errors[name] = str(exc) or type(exc).__name__
                 continue
             report.by_source[name] = len(batch.records)
@@ -98,11 +98,18 @@ def _select(ctx: Context, wanted: list[str] | None, report: FetchReport) -> dict
     return chosen
 
 
+def _note_missing(db: Database, job: str) -> None:
+    """記下這份名單查過了，但還沒公開錄取結果。"""
+    db.execute("INSERT OR IGNORE INTO list_checks (job) VALUES (?)", (job,))
+
+
 def _announced(db: Database, job: str, batch: Batch, *, first: bool) -> bool:
     """這份名單是不是剛公布。
 
-    之前查過、當時還沒公開，才能確定是剛公布。新增來源或會議時第一次抓到的不算。
+    之前查過、當時還沒公開或只有投稿，才能確定是剛公布。新增來源或會議時第一次抓到的不算。
     """
+    if batch.undecided:
+        _note_missing(db, job)
     if not batch.records:
         return False
     db.execute(

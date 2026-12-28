@@ -73,15 +73,18 @@ def parse_list(body: bytes, edition: str, on_topic: TopicFilter) -> Batch:
     except ValueError as exc:
         raise SourceError(f"{edition} 不是有效的 JSON") from exc
     code, year = edition[:-4], int(edition[-4:])
-    batch = Batch()
+    batch = Batch(undecided=bool(rows))
     for row in rows:
         track, status = row.get("track") or "", row.get("status") or ""
         title, abstract = row.get("title"), row.get("abstract") or None
         if _NOT_MAIN.search(track):
             batch.skip("非主會議")
-        elif not _ACCEPTED.search(status) or "reject" in status.lower():
+            continue
+        if not _ACCEPTED.search(status) or "reject" in status.lower():
             batch.skip("未錄取或狀態不明")
-        elif not title or not on_topic(title, abstract, row.get("keywords")):
+            continue
+        batch.undecided = False
+        if not title or not on_topic(title, abstract, row.get("keywords")):
             batch.skip("不符合主題詞")
         else:
             batch.records.append(_record(row, code, year, track, status, title, abstract))

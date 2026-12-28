@@ -22,10 +22,14 @@ class Record:
 
 @dataclass
 class Batch:
-    """一項工作的結果。skipped 記錄略過的原因與篇數。"""
+    """一項工作的結果。skipped 記錄略過的原因與篇數。
+
+    undecided 代表名單上只有投稿，還沒有任何錄取結果。
+    """
 
     records: list[Record] = field(default_factory=list)
     skipped: dict[str, int] = field(default_factory=dict)
+    undecided: bool = False
 
     def skip(self, reason: str) -> None:
         self.skipped[reason] = self.skipped.get(reason, 0) + 1

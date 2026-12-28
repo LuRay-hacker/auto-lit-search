@@ -471,3 +471,29 @@ def test_journals_keep_adding_new_papers(db, settings, lists):
     lists["acl:tacl-2026"] += [listing(2, "TACL 2026")]
     sources.fetch(db, settings)
     assert zones(db) == [1, 0]
+
+
+def test_acceptance_after_a_submission_list_counts_as_announced(db, settings, lists, monkeypatch):
+    def rows(status):
+        return [
+            {
+                "title": f"Retrieval-Augmented Generation {i}",
+                "abstract": "RAG",
+                "author": f"A{i}",
+                "status": status,
+                "id": str(i),
+            }
+            for i in range(3)
+        ]
+
+    def fetch(status):
+        body = json.dumps(rows(status)).encode()
+        batch = paperlists.parse_list(body, "iclr2027", TopicFilter(settings))
+        monkeypatch.setattr(
+            sources, "SOURCES", {"paperlists": lambda ctx: {"paperlists:iclr2027": lambda: batch}}
+        )
+        sources.fetch(db, settings)
+        return batch.undecided
+
+    assert fetch("Active") and zones(db) == []
+    assert not fetch("Poster") and zones(db) == [0, 0, 0]
