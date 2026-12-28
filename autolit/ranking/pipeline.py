@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -45,6 +46,9 @@ _RECENT_DAYS = 56
 # qwen3-embedding:0.6b 實測 2,500 篇：不同論文的相似度最高 0.917，同一篇的兩筆紀錄是 0.996。
 # 只擋幾乎相同的論文。門檻太低時，近期推薦越多，誤擋的新論文也越多。
 TOO_SIMILAR = "與近 8 週推薦過度相似"
+# 達到門檻，只是當天的名額已滿。用 over_limit 查詢某次執行有哪些。
+SLOTS_FULL = "達到推薦門檻，但當天名額已滿"
+_NOT_REVIEWED = "深讀排名未進複查名單"
 _RECENT_SIMILARITY = 0.93
 _NEIGHBORS = 8
 # 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
@@ -134,6 +138,9 @@ def run_recommend(
             ranking, results, rows = _Ranking({}, {}, {}), {}, exc.rows
         weak = _drop_weak(ranking, results, settings.daily.min_quality) if daily else {}
         selection = _select(run, ranking, limit)
+        if daily:
+            # 未達門檻的已移除，剩下沒選上的都只是名額不足。
+            selection.rejected = dict.fromkeys(selection.rejected, SLOTS_FULL)
         selection.rejected |= weak
         run.stats |= {"recommended": len(selection.picked), "relaxed": selection.relaxed}
         with db.tx():
@@ -204,11 +211,15 @@ def _drop_weak(ranking: _Ranking, results: Results, minimum: int) -> dict[int, s
     for pid in list(ranking.candidates):
         quality = _quality(results[pid])
         if quality < minimum:
-            weak[pid] = f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum}"
+            weak[pid] = _too_low(quality, minimum)
             del ranking.candidates[pid]
     for name, order in ranking.orders.items():
         ranking.orders[name] = [pid for pid in order if pid not in weak]
     return weak
+
+
+def _too_low(quality: float, minimum: int) -> str:
+    return f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum}"
 
 
 def _quality(result: dict[str, Any]) -> float:
@@ -318,19 +329,20 @@ def _deep_stage(
     if reviewer:
         version = review_version(run.settings)
         opinions = evaluations.load(run.db, "review", reviewer, version, [p.id for p in passed])
-    ranking = _rank(run, passed, _averaged(results, opinions))
+    before = _averaged(results, opinions)
+    ranking = _rank(run, passed, before)
 
     order = ranking.merged(run.id)
     if run.daily:
-        finalists = order[: run.settings.daily.recommend]
+        finalists, results = _daily_finalists(run, reviewer, passed, order, before, results)
+        failed |= _daily_leftovers(run, order, finalists, before, results)
     else:
         finalists = shortlist(ranking.candidates, order, funnel, funnel.deep_keep)
-    for pid in ranking.candidates:
-        if pid not in finalists:
-            failed[pid] = "深讀排名未進複查名單"
+        failed |= {pid: _NOT_REVIEWED for pid in order if pid not in finalists}
     passed = [p for p in passed if p.id in finalists]
     if reviewer:
-        results = _apply_review(run, reviewer, passed, results)
+        if not run.daily:
+            results = _apply_review(run, reviewer, passed, results)
         for pid, reason in _failures(run.settings, finalists, results).items():
             failed[pid] = f"複查後{reason}"
         passed = [p for p in passed if p.id not in failed]
@@ -343,6 +355,80 @@ def _deep_stage(
             rows[index] = (stage, pid, score, reason or failed.get(pid))
     deep_rows = [row for row in _rows("deep", ranking, failed) if row[1] not in run.skimmed]
     return ranking, results, deep_rows
+
+
+def _daily_finalists(
+    run: _Run,
+    reviewer: LLMProvider | None,
+    papers: list[Paper],
+    order: list[int],
+    before: Results,
+    results: Results,
+) -> tuple[list[int], Results]:
+    """選出複查的論文並複查。複查後達標的不滿名額時，再補幾篇達標的進來複查。
+
+    before 是套用以前複查結果的分數，results 是還沒平均的。回傳入選者與平均後的結果。
+    """
+    limit, minimum = run.settings.daily.recommend, run.settings.daily.min_quality
+    # 達到門檻的先複查，否則偏好分數高但未達標的會佔掉名額。
+    order = sorted(order, key=lambda pid: _quality(before[pid]) < minimum)
+    finalists = order[:limit]
+    if reviewer is None:
+        return finalists, results
+    reviewed = _apply_review(run, reviewer, [p for p in papers if p.id in finalists], results)
+    while run.stats["reviewed"]:
+        room = limit - _qualified(run, finalists, reviewed)
+        more = [pid for pid in order[len(finalists) :][:room] if _quality(before[pid]) >= minimum]
+        if room <= 0 or not more:
+            break
+        stats = dict(run.stats)
+        wider = {*finalists, *more}
+        again = _apply_review(run, reviewer, [p for p in papers if p.id in wider], results)
+        if not run.stats["reviewed"]:
+            # 補充的複查失敗時，保留已經完成的結果。
+            run.stats = stats
+            break
+        finalists, reviewed = finalists + more, again
+    return finalists, reviewed
+
+
+def _qualified(run: _Run, paper_ids: list[int], results: Results) -> int:
+    failed = _failures(run.settings, paper_ids, results)
+    minimum = run.settings.daily.min_quality
+    return sum(pid not in failed and _quality(results[pid]) >= minimum for pid in paper_ids)
+
+
+def _daily_leftovers(
+    run: _Run, order: list[int], finalists: list[int], before: Results, results: Results
+) -> dict[int, str]:
+    """沒有入選的原因：分數不足、名額已滿，或還沒複查。"""
+    minimum = run.settings.daily.min_quality
+    full = _qualified(run, finalists, results) >= run.settings.daily.recommend
+    reasons = {}
+    for pid in order:
+        if pid in finalists:
+            continue
+        if (quality := _quality(before[pid])) < minimum:
+            reasons[pid] = _too_low(quality, minimum)
+        else:
+            reasons[pid] = SLOTS_FULL if full else _NOT_REVIEWED
+    return reasons
+
+
+def over_limit(db: Database, run_ids: Iterable[int]) -> list[dict[str, int]]:
+    """這些執行中達到門檻、只因名額已滿而沒有推薦的論文，每次執行內依排名由前到後。
+
+    每次執行每篇一筆，欄位是 run_id 與 paper_id。之後已經推薦（含專家補選）的不列入。
+    """
+    rows = db.all(
+        "SELECT c.run_id, c.paper_id FROM run_candidates c LEFT JOIN run_candidates a "
+        "ON a.run_id = c.run_id AND a.paper_id = c.paper_id AND a.stage = 'abstract' "
+        "WHERE c.run_id IN (SELECT value FROM json_each(?)) AND c.reason = ? "
+        "AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = c.paper_id) "
+        "GROUP BY c.run_id, c.paper_id ORDER BY c.run_id DESC, max(a.score) DESC, c.paper_id",
+        (json.dumps(list(run_ids)), SLOTS_FULL),
+    )
+    return [dict(row) for row in rows]
 
 
 def _dropped(stage: str, failed: dict[int, str]) -> list[Row]:
