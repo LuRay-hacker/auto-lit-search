@@ -200,6 +200,7 @@ def test_fulltext_skips_blocked_sites_and_finds_open_copy(db, settings, web):
 def test_fulltext_none_or_error(db, settings, web):
     routes, _ = web
     routes["api.openalex.org"] = reply()
+    routes["export.arxiv.org/api"] = EMPTY_FEED
     paid = add(db, pdf_url="https://paid.example/a.pdf")
     routes["paid.example"] = lambda _: httpx.Response(403)
     assert sources.get_fulltext(db, settings, paid) is None
@@ -210,6 +211,75 @@ def test_fulltext_none_or_error(db, settings, web):
     routes["export.arxiv.org"] = lambda _: httpx.Response(503)
     with pytest.raises(SourceError):
         sources.get_fulltext(db, settings, busy)
+
+
+EMPTY_FEED = (
+    b'<feed xmlns="http://www.w3.org/2005/Atom" '
+    b'xmlns:o="http://a9.com/-/spec/opensearch/1.1/"><o:totalResults>0</o:totalResults></feed>'
+)
+
+
+def feed(title: str, author: str) -> bytes:
+    entry = (
+        "<entry><id>http://arxiv.org/abs/2601.00007v1</id><published>2026-01-02T00:00:00Z"
+        f"</published><title>{title}</title><summary>We study it.</summary>"
+        f"<author><name>{author}</name></author></entry></feed>"
+    )
+    return EMPTY_FEED.replace(b">0<", b">1<").replace(b"</feed>", entry.encode())
+
+
+def test_fulltext_from_official_proceedings(db, settings, web):
+    routes, calls = web
+    routes["api.openalex.org"] = reply()
+    routes["mlr.press/v306/"] = (
+        b'<p class="title">Other</p>[<a href="https://x.example/o.pdf">PDF</a>]'
+        b'<p class="title">Q&amp;A RAG</p>[<a href="https://raw.example/icml.pdf">PDF</a>]'
+    )
+    routes["mlr.press"] = (
+        b'<li><a href="v292"><b>Volume 292</b></a> TerraBytes at ICML 2026</li>'
+        b'<li><a href="v306"><b>Volume 306</b></a> Proceedings of ICML 2026</li>'
+    )
+    link = '<a title="paper title" href="/paper_files/paper/{}/hash/ab-Abstract-{}.html">{}</a>'
+    routes["2025/vol38-main"] = link.format(2025, "Conference", "Neural RAG").encode()
+    routes["neurips.cc/paper_files/paper/2025/file/ab-Paper-Conference.pdf"] = pdf(LONG)
+    routes["neurips.cc/paper_files/paper/2025"] = (
+        b'<a href="/paper_files/paper/2025/vol38-main">Main</a>'
+        + link.format(2025, "Creative", "Art").encode()
+    )
+    routes["raw.example/icml.pdf"] = pdf(LONG)
+    blocked = "https://openreview.net/pdf?id="
+    icml = add(db, title="Q&A RAG", venue="ICML 2026", pdf_url=blocked + "a")
+    nips = add(db, title="Neural RAG", venue="NeurIPS 2025", pdf_url=blocked + "b")
+    assert sources.get_fulltext(db, settings, icml)
+    assert sources.get_fulltext(db, settings, nips)
+    assert not any("openreview" in str(c.url) for c in calls)
+
+
+def test_fulltext_falls_back_to_same_title_on_arxiv(db, settings, web):
+    routes, calls = web
+    # 論文集尚未出版（404）；ACM 禁止程式下載，不能連線。
+    paper_id = add(db, venue="NeurIPS 2026", pdf_url="https://dl.acm.org/doi/pdf/10.1/1")
+    routes["api.openalex.org"] = reply()
+    routes["export.arxiv.org/pdf/2601.00007"] = pdf(LONG)
+    routes["export.arxiv.org/api"] = feed("A RAG Paper", "Bo Chen")
+    assert sources.get_fulltext(db, settings, paper_id) is None
+    mine = add(db, title="My RAG Paper", venue="NeurIPS 2026")
+    routes["export.arxiv.org/api"] = feed("My RAG Paper", "Ann Lee")
+    assert sources.get_fulltext(db, settings, mine)
+    assert not any("dl.acm.org" in str(c.url) for c in calls)
+
+
+def test_fulltext_tries_other_ways_before_reporting_failure(db, settings, web):
+    routes, _ = web
+    paper_id = add(db)
+    routes["api.openalex.org"] = lambda _: httpx.Response(503)
+    routes["export.arxiv.org/api"] = EMPTY_FEED
+    with pytest.raises(SourceError):
+        sources.get_fulltext(db, settings, paper_id)
+    other = add(db, title="My RAG Paper")
+    routes["export.arxiv.org/api"] = feed("My RAG Paper", "Ann Lee")
+    routes["export.arxiv.org/pdf"] = pdf(LONG)
+    assert sources.get_fulltext(db, settings, other)
 
 
 def test_clean_joins_hyphenated_words():

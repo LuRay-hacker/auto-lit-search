@@ -1,4 +1,4 @@
-"""取得合法免費的全文。只用 arXiv、會議網站與 OpenAlex 標示的公開版本。"""
+"""取得合法免費的全文。只用 arXiv、會議官方論文集與 OpenAlex 標示的公開版本。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from autolit.core import Paper, Settings
 from autolit.sources.http import Denied, Http, NotFound, SourceError
 
 _MAX_PAGES = 150
-# 需要人工驗證的網站。不嘗試下載，也不繞過。
-_BLOCKED_HOSTS = {"openreview.net"}
+# 不嘗試下載的網站：OpenReview 需要人工驗證；ACM 開放免費閱讀，但政策禁止用程式下載。
+_BLOCKED_HOSTS = {"openreview.net", "dl.acm.org"}
 
 
 def candidates(paper: Paper) -> list[str]:

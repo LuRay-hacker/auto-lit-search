@@ -121,7 +121,7 @@ def fill_from_arxiv(ctx: Context, batch: Batch) -> None:
         group = missing[start : start + _TITLES_PER_QUERY]
         found = {
             title_key(record.paper.title): record.paper
-            for record in arxiv.search(ctx.http, " OR ".join(_title_query(p.title) for p in group))
+            for record in arxiv.search(ctx.http, " OR ".join(title_query(p.title) for p in group))
         }
         for paper in group:
             if match := found.get(title_key(paper.title)):
@@ -130,6 +130,6 @@ def fill_from_arxiv(ctx: Context, batch: Batch) -> None:
                 paper.arxiv_id = paper.arxiv_id or match.arxiv_id
 
 
-def _title_query(title: str) -> str:
+def title_query(title: str) -> str:
     words = re.sub(r"[^\w\s]", " ", title).split()
     return f'ti:"{" ".join(words)}"'

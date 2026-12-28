@@ -14,7 +14,8 @@ from autolit.core import (
     get_papers,
     upsert_paper,
 )
-from autolit.sources import acl, arxiv, eccv, fulltext, jmlr, openalex, paperlists
+from autolit.core.text import author_key, title_key
+from autolit.sources import acl, arxiv, eccv, fulltext, jmlr, openalex, paperlists, proceedings
 from autolit.sources.base import Batch, Context, Source
 from autolit.sources.http import Http, SourceError, prune_cache
 
@@ -161,23 +162,67 @@ def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) 
 
 
 def get_fulltext(db: Database, settings: Settings, paper_id: int) -> str | None:
-    """回傳合法免費全文的純文字。沒有免費版時回傳 None；暫時失敗則丟出例外。"""
+    """回傳合法免費全文的純文字。沒有免費版時回傳 None；暫時失敗則丟出例外。
+
+    依序試：已知的網址、OpenAlex 的公開版本、會議官方論文集、arXiv 同名論文。
+    先問 OpenAlex，因為它會順便補資料，並合併重複的論文。
+    """
     paper = get_paper(db, paper_id)
     if paper is None:
         raise ValueError(f"沒有編號 {paper_id} 的論文")
+    tried: set[str] = set()
+    problem: SourceError | None = None
     with Http(settings.data_dir / "cache" / "http") as http:
-        tried = fulltext.candidates(paper)
-        text = fulltext.read(http, settings, tried)
-        if text or paper.arxiv_id:
-            return text
-        # 會議名單常常只有 OpenReview 連結。先補資料，再試新找到的公開版本。
-        _enrich(db, settings, http, [paper_id])
-        paper = get_paper(db, paper_id) or paper
-        work = openalex.find_works(http, settings, [paper]).get(paper_id)
-        urls = fulltext.candidates(paper)
-        if work and (url := openalex.pdf_url(work)):
-            urls += fulltext.candidates(paper.model_copy(update={"pdf_url": url}))
-        return fulltext.read(http, settings, [u for u in dict.fromkeys(urls) if u not in tried])
+        for find in (_known, _open_copy, _official, _same_title):
+            # 任一管道暫時失敗時先試其他管道，都沒有才回報失敗，避免誤判為沒有全文。
+            try:
+                paper = get_paper(db, paper_id) or paper
+                urls = [u for u in find(db, settings, http, paper) if u not in tried]
+                tried.update(urls)
+                if text := fulltext.read(http, settings, urls):
+                    return text
+            except SourceError as exc:
+                problem = problem or exc
+            if find is _known and paper.arxiv_id:
+                break
+    if problem:
+        raise problem
+    return None
+
+
+def _known(db: Database, settings: Settings, http: Http, paper: Paper) -> list[str]:
+    return fulltext.candidates(paper)
+
+
+def _official(db: Database, settings: Settings, http: Http, paper: Paper) -> list[str]:
+    url = proceedings.pdf_url(http, paper)
+    return [url] if url else []
+
+
+def _open_copy(db: Database, settings: Settings, http: Http, paper: Paper) -> list[str]:
+    """會議名單常常只有 OpenReview 連結。先補資料，再試新找到的公開版本。"""
+    _enrich(db, settings, http, [paper.id])
+    paper = get_paper(db, paper.id) or paper
+    work = openalex.find_works(http, settings, [paper]).get(paper.id)
+    urls = fulltext.candidates(paper)
+    if work and (url := openalex.pdf_url(work)):
+        urls += fulltext.candidates(paper.model_copy(update={"pdf_url": url}))
+    return list(dict.fromkeys(urls))
+
+
+def _same_title(db: Database, settings: Settings, http: Http, paper: Paper) -> list[str]:
+    """OpenAlex 常漏掉預印本與正式版的關聯，直接問 arXiv。標題與第一作者都要相同。"""
+    if not paper.authors:
+        return []
+    for record in arxiv.search(http, paperlists.title_query(paper.title)):
+        found = record.paper
+        if (
+            title_key(found.title) == title_key(paper.title)
+            and found.authors
+            and author_key(found.authors[0]) == author_key(paper.authors[0])
+        ):
+            return fulltext.candidates(found)
+    return []
 
 
 __all__ = ["SOURCES", "SourceError", "enrich", "fetch", "get_fulltext"]
