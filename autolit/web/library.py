@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict
 
@@ -43,11 +44,28 @@ def _fts(text: str) -> str:
     return " ".join('"' + word.replace('"', '""') + '"*' for word in words)
 
 
+def _identifiers(text: str) -> dict[str, str]:
+    """從編號或網址取出 arXiv 編號與 DOI，找不到時是空字串。版本號（v2）不影響結果。"""
+    text = unquote(text.strip())
+    if "://" in text:
+        text = re.split(r"[?#]", text)[0]
+    doi = re.search(r"10\.\d{4,9}/\S+", text)
+    arxiv = re.search(
+        r"(?i)(?:^|arxiv[:.]|arxiv\.org/\w+/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]+)?/\d{7})"
+        r"(?:v\d+)?(?:\.pdf)?/?$",
+        text,
+    )
+    return {
+        "doi": doi.group().rstrip("/.,") if doi else "",
+        "arxiv": arxiv.group(1) if arxiv else "",
+    }
+
+
 def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
     clauses, values = ["1"], filters.model_dump()
     if query := filters.q.strip():
-        values |= {"fts": _fts(query), "exact": re.sub(r"(?i)^arxiv:", "", query)}
-        matches = ["p.arxiv_id = :exact", "p.doi = :exact COLLATE NOCASE"]
+        values |= {"fts": _fts(query), **_identifiers(query)}
+        matches = ["p.arxiv_id = :arxiv COLLATE NOCASE", "p.doi = :doi COLLATE NOCASE"]
         if values["fts"]:
             matches.append("p.id IN (SELECT rowid FROM papers_fts WHERE papers_fts MATCH :fts)")
         clauses.append(f"({' OR '.join(matches)})")

@@ -56,6 +56,15 @@ def _local_time(value: str | None) -> str:
     return f"{moment.year} 年 {moment.month} 月 {moment.day} 日 {moment:%H:%M}"
 
 
+def _task_time(value: str) -> str:
+    """Windows 排程回傳的本機時間，例如 12/28/2026 10:00:00。看不懂的格式就照原樣顯示。"""
+    try:
+        moment = datetime.strptime(value, "%m/%d/%Y %H:%M:%S")
+    except ValueError:
+        return value
+    return _local_time(moment.isoformat())
+
+
 def _evidence(raw: str, paper: Paper) -> list[dict[str, Any]]:
     """摘要引句當場再核對一次；全文不在資料庫，只標示來源。"""
     items = []
@@ -361,6 +370,8 @@ def create_app(settings: Settings) -> FastAPI:
 
         try:
             task, error = schedule.status(), None
+            if task:
+                task = {**task, "next": _task_time(task["next"])}
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             task, error = None, str(exc)
         return page(request, "_next.html", task=task, error=error)

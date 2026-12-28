@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -11,7 +12,7 @@ from .conftest import seed_demo
 
 
 def daily_run(
-    db, positions: list[int], days_ago: int = 0, status: str = "done", **stats: int
+    db, positions: list[int], days_ago: int = 0, status: str = "done", **stats: Any
 ) -> int:
     """建立一次每日推薦，論文取自示範清單。"""
     when = f"{datetime.now(UTC) - timedelta(days=days_ago):%Y-%m-%dT%H:%M:%SZ}"

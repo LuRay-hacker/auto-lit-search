@@ -155,6 +155,10 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "state": latest["status"] if latest else None,
         "last_success": success,
         "problems": problems,
+        # 上方已說明複查失敗的那一天，清單裡不必再說一次。
+        "review_day": day_of(datetime.fromisoformat(row["started_at"]))
+        if any(p.get("step") == "review" for p in problems)
+        else None,
         "gave_up": failed
         and failures.get("day") == str(day_of(now))
         and failures.get("count", 0) >= _MAX_FAILURES,

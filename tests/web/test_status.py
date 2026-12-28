@@ -123,7 +123,9 @@ def test_next_check(client, monkeypatch):
 
     task = {"next": "12/29/2026 09:45:00", "mode": "daily"}
     monkeypatch.setattr(schedule, "status", lambda: task)
-    assert "12/29/2026 09:45:00" in client.get("/status/next").text
+    assert "2026 年 12 月 29 日 09:45" in client.get("/status/next").text
+    task["next"] = "其他格式"
+    assert "其他格式" in client.get("/status/next").text
     monkeypatch.setattr(schedule, "status", lambda: None)
     assert "沒有開啟自動執行" in client.get("/status/next").text
 
@@ -159,3 +161,18 @@ def test_reads_what_the_daily_flow_really_writes(client, db, settings, whole_ste
     assert "沒有抓取成功" in html and "AI 專家判斷沒有成功" in html
     assert html.split("系統狀態：")[0].count("連線逾時") == 1
     assert ("個來源 沒有抓取成功" in html) is whole_step
+
+
+def test_failed_review_is_explained_once(client, db):
+    from .test_daily import daily_run
+
+    seed_demo(db)
+    note = "有推薦沒有經過第二個模型複查"
+    daily_run(db, [2], days_ago=2, review_error="agy")
+    daily_run(db, [1], review_error="agy")
+    assert client.get("/").text.count(note) == 2
+    # 上方通知已說明今天的失敗，清單只留下前天的說明。
+    flow(db, steps={"review": step("failed", "model", "agy")})
+    html = client.get("/").text
+    assert "第二個模型複查沒有成功" in html and html.count(note) == 1
+    assert note not in html.split('<details class="day"')[1]

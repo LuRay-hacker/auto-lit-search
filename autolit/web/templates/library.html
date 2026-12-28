@@ -8,7 +8,7 @@
 </nav>
 <form class="filters" action="/library" role="search">
   {% if f.list %}<input type="hidden" name="list" value="{{ f.list }}">{% endif %}
-  <label class="wide">搜尋標題、摘要、arXiv 編號或 DOI（請用英文）<input type="search" name="q" value="{{ f.q }}"></label>
+  <label class="wide">搜尋標題或摘要（請用英文），也可以貼 arXiv 或 DOI 的編號、網址<input type="search" name="q" value="{{ f.q }}"></label>
   <label>會議或期刊<select name="venue"><option value="">不限</option>{% for v in options.venues %}<option{% if v == f.venue %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
   <label>發表狀態<select name="status"><option value="">不限</option>{% for value, label in options.statuses %}<option value="{{ value }}"{% if value == f.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
   <label>是否推薦過<select name="recommended"><option value="">不限</option><option value="yes"{% if f.recommended == "yes" %} selected{% endif %}>推薦過</option><option value="no"{% if f.recommended == "no" %} selected{% endif %}>沒推薦過</option></select></label>
