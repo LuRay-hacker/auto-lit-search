@@ -184,3 +184,42 @@ def test_call_is_matched_to_the_result_it_produced():
     assert activity._call_at([call], "deep", at) is call
     assert activity._call_at([call], "deep", at + timedelta(hours=1)) is None
     assert activity._call_at([call], "abstract", at) is None
+
+
+def test_paper_without_fulltext_is_not_described_as_read(client, db):
+    run_id = seed_demo(db)
+    for stage in ("prefilter", "abstract", "deep", "select"):
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept) "
+            "VALUES (?, 1, ?, 0.5, 1)",
+            (run_id, stage),
+        )
+    page = client.get("/activity/papers/1").text
+    assert "這篇沒有讀全文，依摘要的分數排名。入選" in page and "全文分析" not in page
+
+
+def test_new_papers_pass_without_a_rank(client, db):
+    run_id = seed_demo(db)
+    db.execute("""UPDATE runs SET stats = '{"mode": "daily"}' WHERE id = ?""", (run_id,))
+    db.execute(
+        "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept) "
+        "VALUES (?, 1, 'prefilter', 0.5, 1)",
+        (run_id,),
+    )
+    assert "這篇是新論文，輪到就會評估，不看名次" in client.get("/activity/papers/1").text
+    db.execute(
+        "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept, reason) "
+        "VALUES (?, 2, 'prefilter', 0.4, 0, '初篩排名未進前 1')",
+        (run_id,),
+    )
+    assert "2 篇候選論文中排第 1" in client.get("/activity/papers/1").text
+    assert "只挑名次最前面的 1 篇" in client.get("/activity/papers/2").text
+
+
+def test_reasons_never_look_like_they_reached_the_bar():
+    plain = activity.library.plain
+    assert plain("新穎加延伸空間 14.96875 分，未達每日推薦門檻 15") == (
+        "新穎加延伸空間共 14.9 分，未達推薦標準 15 分"
+    )
+    assert plain("複查後主題相關度 3，低於門檻").startswith("第二個 AI 也評分後，和主題")
+    assert plain("以後新增的原因") == "以後新增的原因"

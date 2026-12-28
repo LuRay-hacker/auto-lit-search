@@ -32,7 +32,7 @@ LOCAL = "本地模型"
 PURPOSES = {
     "abstract": "評估摘要",
     "deep": "閱讀全文",
-    "review": "第二個模型複查",
+    "review": "第二個 AI 再評分",
     "expert": "AI 專家判斷值不值得讀",
     "follow_up": "比對研究方向",
     "propose": "提出研究方向",
@@ -188,7 +188,7 @@ def steps(found: list[dict[str, Any]], active: bool) -> list[dict[str, Any]]:
 
 
 def step_label(name: str) -> str:
-    return STEPS.get(name, (name,))[0]
+    return PURPOSES["review"] if name == "review" else STEPS.get(name, (name,))[0]
 
 
 def _progress(step: dict[str, Any]) -> dict[str, Any] | None:
@@ -266,7 +266,11 @@ def _outcome(db: Database, name: str, entry: dict[str, Any], picked: Any) -> str
         ]
         return "，".join(text.format(n) for n, text in parts if n is not None)
     if name == "versions" and isinstance(result, str):
-        return result
+        return re.sub(
+            r"回測沒有找到更好的設定（目前 AUC ([\d.]+)）",
+            r"沒有找到更準的排序方式，維持原本的設定。排序準度 \1（1 是全對，0.5 等於隨機）",
+            result,
+        ).replace("回測 AUC", "排序準度")
     if name == "proposals" and isinstance(result, list):
         return f"提出 {len(result)} 個研究方向"
     if name == "backup" and result:
@@ -362,7 +366,8 @@ def run_detail(db: Database, settings: Settings, run_id: int) -> dict[str, Any] 
         step["why"], step["todo"] = _why(step["code"]) if step["code"] else ("", "")
         step["raw"] = entry.get("error") if latest and step["code"] else None
         step["ais"] = sorted({(c["ai"], c["model"]) for c in step["calls"]})
-        step["calls"].reverse()
+        # 每日流程結束後，電腦空檔時接著做的舊論文評估也記在同一次執行。
+        step["later"] = bool(row["finished_at"] and step["started"] >= _moment(row["finished_at"]))
     known = {step["name"] for step in recorded}
     for name, entry in names.items():
         if name in known:
@@ -417,14 +422,14 @@ def _papers(db: Database, picked: Any) -> dict[str, Any]:
     entered = set(latest)
     for pid, row in _prefiltered(rows).items():
         if pid not in entered and not row["kept"]:
-            waiting[row["reason"]] += 1
+            waiting[library.plain(row["reason"])] += 1
     recommended = {
         row["paper_id"]
         for row in db.all("SELECT paper_id FROM recommendations WHERE run_id = ?", (picked["id"],))
     }
     papers = {p.id: p for p in get_papers(db, entered | recommended)}
     left = [
-        {"paper": papers[pid], "why": row["reason"] or "沒有入選"}
+        {"paper": papers[pid], "why": library.plain(row["reason"])}
         for pid, row in latest.items()
         if pid in papers and pid not in recommended
     ]
@@ -496,15 +501,36 @@ def _answers(db: Database, reply: dict[str, Any]) -> list[dict[str, Any]]:
     """把回覆整理成每篇一段。格式不同的回傳整份一段。"""
     items = reply.get("papers")
     if not isinstance(items, list):
-        return [{"paper": None, "lines": _lines(reply)}]
+        return [{"paper": None, "scores": _scores(reply), "lines": _lines(reply)}]
     papers = {
         p.id: p for p in get_papers(db, [i["id"] for i in items if isinstance(i.get("id"), int)])
     }
-    return [{"paper": papers.get(item.get("id")), "lines": _lines(item)} for item in items]
+    return [
+        {"paper": papers.get(item.get("id")), "scores": _scores(item), "lines": _lines(item)}
+        for item in items
+    ]
+
+
+_SCORES = ("relevance", "novelty", "extension")
+
+
+def _scores(item: dict[str, Any]) -> list[tuple[str, str]]:
+    """分數與滿分。AI 專家的新穎與延伸最高 2 分，其他評分最高 10 分。"""
+    most = 2 if "on_topic" in item else 10
+    found = [
+        (FIELDS[key], f"{item[key]:g} / {most}")
+        for key in _SCORES
+        if isinstance(item.get(key), int | float)
+    ]
+    return [("切題", _text(item["on_topic"])), *found] if "on_topic" in item else found
 
 
 def _lines(item: dict[str, Any]) -> list[tuple[str, str]]:
-    return [(FIELDS.get(key, key), _text(value)) for key, value in item.items() if key != "id"]
+    return [
+        (FIELDS.get(key, key), _text(value))
+        for key, value in item.items()
+        if key not in ("id", "on_topic", *_SCORES)
+    ]
 
 
 def _text(value: Any) -> str:
@@ -691,7 +717,8 @@ def _collected(db: Database, paper_id: int) -> dict[str, Any]:
 def _selections(db: Database, paper_id: int) -> list[dict[str, Any]]:
     """每次推薦時的去留。連續幾次都在同一關停下時合成一筆。"""
     rows = db.all(
-        "SELECT c.*, runs.started_at, coalesce(runs.finished_at, runs.started_at) AS ended "
+        "SELECT c.*, runs.started_at, runs.stats, "
+        "coalesce(runs.finished_at, runs.started_at) AS ended "
         "FROM run_candidates c JOIN runs ON runs.id = c.run_id "
         "WHERE c.paper_id = ? ORDER BY c.run_id",
         (paper_id,),
@@ -700,16 +727,14 @@ def _selections(db: Database, paper_id: int) -> list[dict[str, Any]]:
     for row in rows:
         by_run.setdefault(row["run_id"], []).append(row)
     out: list[dict[str, Any]] = []
-    for run_id, group in by_run.items():
+    for group in by_run.values():
         first = _prefiltered(group).get(paper_id)
         if first:
-            place = _place(db, run_id, paper_id)
             entry = {
                 "at": _moment(first["started_at"]),
                 "who": f"{LOCAL}與一般程式",
                 "title": "初步篩選",
-                "state": "" if first["kept"] else "no",
-                "text": ("通過，進入候選。" if first["kept"] else f"{first['reason']}。") + place,
+                "text": _passed(db, first) if first["kept"] else _stopped(db, first),
                 "stop": None if first["kept"] else re.sub(r"\d+", "", first["reason"] or ""),
                 "times": 1,
             }
@@ -718,26 +743,75 @@ def _selections(db: Database, paper_id: int) -> list[dict[str, Any]]:
                 out[-1] = entry
             else:
                 out.append(entry)
-        later = [r for r in group if _stage(r["stage"]) != "prefilter"]
         order = list(library.STAGES)
-        later.sort(key=lambda r: order.index(_stage(r["stage"])))
+        later = sorted(
+            (r for r in group if _stage(r["stage"]) != "prefilter"),
+            key=lambda r: order.index(_stage(r["stage"])),
+        )
         if later:
-            last = later[-1]
-            passed = [library.STAGES[_stage(r["stage"])] for r in later if r["kept"]]
-            text = f"通過{'、'.join(passed)}。" if passed else ""
-            if not last["kept"]:
-                stage = library.STAGES[_stage(last["stage"])]
-                text += f"在{stage}停下：{last['reason'] or '沒有入選'}。"
             out.append(
                 {
-                    "at": _moment(last["ended"]),
+                    "at": _moment(later[-1]["ended"]),
                     "who": "一般程式",
                     "title": "依分數挑選",
-                    "state": "" if last["kept"] else "no",
-                    "text": text,
+                    "text": _chosen(db, later),
                 }
             )
     return out
+
+
+def _has_result(db: Database, paper_id: int, stage: str, before: str) -> bool:
+    return bool(
+        db.one(
+            "SELECT EXISTS (SELECT 1 FROM evaluations WHERE paper_id = ? AND stage = ? "
+            "AND created_at <= ?)",
+            (paper_id, stage, before),
+        )[0]
+    )
+
+
+def _by_place(db: Database, run_id: int) -> bool:
+    """這次是否依名次決定評估哪些論文。每日的新論文不看名次，由新到舊輪流評估。"""
+    return bool(
+        db.one(
+            "SELECT EXISTS (SELECT 1 FROM run_candidates WHERE run_id = ? "
+            "AND reason LIKE '初篩排名未進前%')",
+            (run_id,),
+        )[0]
+    )
+
+
+_HOW = "名次綜合了主題相近程度和關鍵字等條件。"
+
+
+def _passed(db: Database, row: Any) -> str:
+    if _has_result(db, row["paper_id"], "abstract", row["started_at"]):
+        return "通過。以前已經評估過，直接沿用分數，不佔名額。"
+    if json.loads(row["stats"]).get("mode") == "daily" and not _by_place(db, row["run_id"]):
+        return "通過。這篇是新論文，輪到就會評估，不看名次。"
+    place = _place(db, row["run_id"], row["paper_id"])
+    return f"通過，排進這次要評估的名單。{place}{_HOW if place else ''}"
+
+
+def _stopped(db: Database, row: Any) -> str:
+    text = f"{library.plain(row['reason'])}。"
+    if not (row["reason"] or "").startswith("初篩排名"):
+        return text
+    place = _place(db, row["run_id"], row["paper_id"])
+    return f"{text}{place}{_HOW if place else ''}"
+
+
+def _chosen(db: Database, rows: list[Any]) -> str:
+    """最後挑選的結果。沒讀全文的論文也會進到後面的排名，不能寫成讀過全文。"""
+    last = rows[-1]
+    stages = {_stage(row["stage"]) for row in rows}
+    read = _has_result(db, last["paper_id"], "deep", last["ended"])
+    text = ""
+    if "deep" in stages or "select" in stages:
+        text = "依全文的分數排名。" if read else "這篇沒有讀全文，依摘要的分數排名。"
+    if not last["kept"]:
+        return f"{text}{library.plain(last['reason'])}。"
+    return f"{text}入選。" if _stage(last["stage"]) == "select" else f"{text}通過這一關。"
 
 
 def _place(db: Database, run_id: int, paper_id: int) -> str:
@@ -753,10 +827,12 @@ def _place(db: Database, run_id: int, paper_id: int) -> str:
         "FROM run_candidates WHERE run_id = :run AND stage = 'prefilter'",
         {"run": run_id, "id": paper_id},
     )
-    return f"在 {row['total']} 篇中排第 {row['place']}。" if row["place"] else ""
+    if not row["place"]:
+        return ""
+    return f"這篇在 {row['total']:,} 篇候選論文中排第 {row['place']:,}。"
 
 
-_STAGE_TITLES = {"abstract": "看摘要評分", "deep": "讀全文評分", "review": "第二個模型複查"}
+_STAGE_TITLES = {"abstract": "看摘要評分", "deep": "讀全文評分", "review": "第二個 AI 再評分"}
 
 
 def _evaluations(db: Database, paper_id: int, asked: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -771,10 +847,7 @@ def _evaluations(db: Database, paper_id: int, asked: list[dict[str, Any]]) -> li
                 "who": AIS.get(row["provider"], row["provider"]),
                 "model": row["model"],
                 "title": _STAGE_TITLES[row["stage"]],
-                "scores": [
-                    (FIELDS[key], f"{result[key]:g}")
-                    for key in ("relevance", "novelty", "extension")
-                ],
+                "scores": [(FIELDS[key], f"{result[key]:g} / 10") for key in _SCORES],
                 "text": lines[0],
                 "more": lines[1:],
                 "note": None

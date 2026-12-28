@@ -3,16 +3,16 @@
 {% block title %}執行紀錄{% endblock %}
 {% block main %}
 <p class="back"><a href="/activity">執行紀錄</a></p>
-<div class="heading"><div><h1>{{ run.title }}</h1><p>{{ run.started | local_time }} 開始{% if run.finished %}，{{ run.finished | clock }} 結束{% endif %} {{ a.state(run.state) }}</p></div></div>
+<div class="heading"><div><h1>{{ run.title }}</h1><p class="line"><span>{{ run.started | local_time }} 開始{% if run.finished %}，{{ run.finished | clock }} 結束{% endif %}</span>{{ a.state(run.state) }}</p></div></div>
 <div class="columns activity"><section class="panel"><h2>步驟</h2>
 {% if not run.detailed %}<p class="scope">這次執行時，系統還沒有開始記錄時間和交給 AI 的內容，所以只有結果。</p>{% endif %}
 {% if run.steps %}<ol class="timeline">{% for s in run.steps %}
-<li><h3>{{ s.label }}{% if s.state != "ok" %} {{ a.state(s.state) }}{% endif %}</h3>
-{% if s.started %}<p class="scope">{{ s.started | clock }}{% if s.seconds is not none %} · {{ s.seconds | duration }}{% endif %}</p>{% endif %}
+<li><h3 class="line"><span>{{ s.label }}</span>{% if s.state != "ok" %}{{ a.state(s.state) }}{% endif %}</h3>
+{% if s.started %}<p class="scope">{{ s.started | clock }}{% if s.seconds is not none %} · {{ s.seconds | duration }}{% endif %}{% if s.later %} · 流程結束後，趁電腦有空時接著做{% endif %}</p>{% endif %}
 {% if s.text %}<p>{{ s.text }}</p>{% endif %}
 {% if s.state == "interrupted" %}<p>沒有做完就停了，可能是電腦關機或程式被關閉。之後會接著做。</p>{% endif %}
 {% if s.why %}<p>{{ s.why }}{{ s.todo }}</p>{% if s.raw %}<details><summary>原始訊息</summary><p>{{ s.raw }}</p></details>{% endif %}{% endif %}
-{% if s.local or s.ais %}<p class="who">{% if s.local %}{{ a.ai("本地模型") }} {% endif %}{% for name, model in s.ais %}{{ a.ai(name, model) }} {% endfor %}</p>{% endif %}
+{% if s.local or s.ais %}<p class="who">{% if s.local %}{{ a.ai("本地模型") }}{% endif %}{% for name, model in s.ais %}{{ a.ai(name, model) }}{% endfor %}</p>{% endif %}
 {% if s.calls %}<details><summary>交給 AI 的內容與回覆（{{ s.calls | length }} 次）</summary>{{ a.calls(s.calls) }}</details>{% endif %}
 </li>{% endfor %}</ol>{% else %}<p class="scope">還沒有完成任何步驟。</p>{% endif %}
 {% if run.counted %}<h3 class="group">期間使用的 AI</h3><ul class="list">{% for c in run.counted %}<li>{{ c.label }} <small>{{ c.ai }}（{{ c.model }}）· {{ c.n }} 次{% if c.failed %}，其中 {{ c.failed }} 次失敗{% endif %}</small></li>{% endfor %}</ul>{% endif %}
