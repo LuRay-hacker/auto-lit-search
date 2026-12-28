@@ -37,6 +37,8 @@ def step(state: str, code: str | None = None, message: str | None = None) -> dic
         ("review", "第二個模型複查沒有成功", "沒有經過複查"),
         ("expert", "AI 專家判斷沒有成功", "還沒有 AI 專家的判斷"),
         ("proposals", "研究提案沒有成功", "沒有新的研究方向"),
+        ("backup", "備份沒有成功", "沒有完成備份"),
+        ("notify", "Windows 通知沒有成功", "沒有跳出通知"),
     ],
 )
 def test_each_failed_step_is_explained(client, db, name, title, effect):
@@ -53,7 +55,7 @@ def test_each_failed_step_is_explained(client, db, name, title, effect):
 @pytest.mark.parametrize(
     ("code", "message", "expected"),
     [
-        ("internal", "無法計算向量，請確認 Ollama 已啟動", "請開啟 Ollama"),
+        ("ollama", "無法計算向量，請確認 Ollama 已啟動", "請開啟 Ollama"),
         ("quota", "剩 9%", "額度恢復後會照常執行"),
         ("quota_unknown", "讀不到", "避免產生費用"),
         ("storage", "disk full", "磁碟還有空間"),
@@ -176,3 +178,10 @@ def test_failed_review_is_explained_once(client, db):
     html = client.get("/").text
     assert "第二個模型複查沒有成功" in html and html.count(note) == 1
     assert note not in html.split('<details class="day"')[1]
+
+
+def test_every_step_has_a_chinese_name():
+    from autolit.iterate.status import STEPS
+    from autolit.web import status
+
+    assert set(STEPS) <= status.STEPS.keys()

@@ -20,6 +20,7 @@ STEPS = {
     "follow_up": ("研究方向追蹤", "研究方向的後續研究這次沒有更新。"),
     "proposals": ("研究提案", "這次沒有新的研究方向。"),
     "backup": ("備份", "這次沒有完成備份。"),
+    "notify": ("Windows 通知", "這次的結果沒有跳出通知。"),
 }
 STEP_STATES = {
     "ok": "完成",
@@ -36,7 +37,10 @@ SOURCE_STATES = {
 }
 # 每種問題的白話說明，以及使用者該做什麼。
 CODES = {
-    "ollama": ("Ollama 沒有開啟，無法比對論文內容。", "請開啟 Ollama，之後的檢查會接著做。"),
+    "ollama": (
+        "Ollama 沒有開啟或缺少模型，無法比對論文內容。",
+        "請開啟 Ollama，之後的檢查會接著做。",
+    ),
     "quota": (
         "AI 額度快用完，系統先停下來，保留給你自己使用。",
         "不用處理，額度恢復後會照常執行。",
@@ -57,9 +61,6 @@ _FLOWS = "kind IN ('daily', 'weekly')"
 
 
 def _explain(code: str | None, message: str | None) -> dict[str, Any]:
-    # Ollama 的問題有專屬的處理方式，不能只叫使用者檢查網路。
-    if message and "ollama" in message.lower():
-        code = "ollama"
     why, todo = CODES.get(code or "", CODES["internal"])
     return {"why": why, "todo": todo, "raw": message}
 
