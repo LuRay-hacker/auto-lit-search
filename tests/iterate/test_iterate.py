@@ -1345,3 +1345,13 @@ def test_old_exploration_is_not_mistaken_for_a_rescue(db, settings):
         (daily_run(db), pid),
     )
     assert expert.rescued(db) == set()
+
+
+def test_status_tells_when_extra_reviews_failed(settings):
+    steps = {"recommend": {"result": 1}}
+    stats = {"reviewed": 15, "review_waiting": 10}
+    assert status._review(settings, steps, stats)["state"] == "ok"
+    stats |= {"review_more_error": "額度剩 9%", "review_more_code": "quota"}
+    entry = status._review(settings, steps, stats)
+    assert (entry["state"], entry["code"]) == ("partial", "quota")
+    assert "10 篇" in entry["message"] and "額度剩 9%" in entry["message"]

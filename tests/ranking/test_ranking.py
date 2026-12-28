@@ -810,16 +810,17 @@ def test_daily_records_which_papers_only_lacked_a_slot(
     assert pipeline.over_limit(db, [run, again]) == []
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("problem", [None, "error", "missing"])
 def test_daily_reviews_more_when_the_review_rejects_some(
-    db, settings, monkeypatch, no_fulltext, fails
+    db, settings, monkeypatch, no_fulltext, problem
 ):
     """複查刷掉幾篇時，由其他達標的遞補，不會空著名額卻說名額已滿。"""
     new = [preprint(db, i) for i in range(25)]
     seen = []
 
     def strict(prompt):
-        if fails and len(seen) >= 15:
+        extra = len(seen) >= 15
+        if problem == "error" and extra:
             raise LLMError("沒有回應")
         reply = second_opinion(prompt)
         for item in reply["papers"]:
@@ -828,6 +829,8 @@ def test_daily_reviews_more_when_the_review_rejects_some(
             points = 0 if low else 2
             item["novelty"] = 5 * points
             item["extension"] = dict.fromkeys(abstract_eval.EXTENSION_ITEMS, points)
+        if problem == "missing" and extra and len(reply["papers"]) > 1:
+            reply["papers"] = reply["papers"][1:]
         return reply
 
     reviewer = FakeProvider(strict)
@@ -838,12 +841,52 @@ def test_daily_reviews_more_when_the_review_rejects_some(
     )
     picked = {r["paper_id"] for r in recs(db, run)}
     left = [r["paper_id"] for r in pipeline.over_limit(db, [run])]
-    if fails:
-        assert len(picked) < 15 and left == []
-        assert run_stats(db, run)["reviewed"] and "review_error" not in run_stats(db, run)
+    stats = run_stats(db, run)
+    assert "review_error" not in stats
+    if problem == "error":
+        # 已完成的結果保留，並記下原因與還沒複查的篇數。
+        assert len(picked) == 11 and left == []
+        assert stats["reviewed"] == 15 and stats["review_waiting"] == 10
+        assert "沒有回應" in stats["review_more_error"] and stats["review_more_code"] == "model"
+        assert picked == set(seen[4:15])
     else:
-        assert len(picked) == 15 and len(seen) == len(set(seen)) == 19
-        assert len(left) == 6 and set(left) == set(new) - set(seen)
+        # 漏回的那一篇由下一篇遞補。
+        extra = 5 if problem else 4
+        assert len(picked) == 15 and len(seen) == len(set(seen)) == 15 + extra
+        assert len(left) == 25 - 19 and "review_waiting" not in stats
+        assert set(left) == set(new) - set(seen) or problem
+
+
+def test_daily_reviews_have_a_limit(db, settings, monkeypatch, no_fulltext):
+    """複查全部不通過時，一天最多送 30 篇，隔天從還沒複查的繼續。"""
+    new = [preprint(db, i) for i in range(45)]
+    monkeypatch.setattr(settings.daily, "evaluate", 60)
+    seen = []
+
+    def reject(prompt):
+        reply = second_opinion(prompt)
+        for item in reply["papers"]:
+            seen.append(item["id"])
+            item |= {"novelty": 0, "extension": dict.fromkeys(abstract_eval.EXTENSION_ITEMS, 0)}
+        return reply
+
+    reviewer = FakeProvider(reject)
+    reviewer.name = "reviewer"
+    monkeypatch.setattr(ranking, "get_llm", lambda settings, role: reviewer)
+
+    def recommend():
+        return ranking.recommend(
+            db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True
+        )
+
+    run = recommend()
+    assert recs(db, run) == [] and len(seen) == len(set(seen)) == 30
+    assert run_stats(db, run)["review_waiting"] == 15
+    assert pipeline.over_limit(db, [run]) == []
+    assert reason_counts(db, run)["深讀排名未進複查名單"] == 15
+    db.execute("UPDATE evaluations SET created_at = datetime(created_at, '-1 day')")
+    recommend()
+    assert len(seen) == 45 and set(seen) == set(new)
 
 
 def test_daily_leaves_what_it_cannot_finish_for_tomorrow(db, settings, monkeypatch, no_fulltext):
