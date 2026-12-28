@@ -21,7 +21,7 @@
 <article class="paper" data-paper="{{ paper.id }}" data-endpoint="/api/papers/{{ paper.id }}/feedback" data-context="calibration" data-rater="{{ rater }}" data-after="{{ url }}">
   <div class="number" aria-hidden="true">{{ n }}</div>
   <div class="body">
-    <h2 lang="en">{{ paper.title }}</h2>
+    <h2 lang="en">{{ paper.title | plain_title }}</h2>
     {{ p.meta(paper) }}
     <p class="abstract" lang="en">{{ paper.abstract or "（沒有摘要）" }}</p>
     {% if expert %}{{ p.expert(expert) }}{% endif %}

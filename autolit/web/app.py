@@ -35,6 +35,7 @@ from autolit.iterate import expert
 from autolit.sources import manual
 from autolit.web import feedback, iteration, library, status, zotero
 from autolit.web.ris import to_ris
+from autolit.web.tex import plain_title
 
 HERE = Path(__file__).parent
 # 首頁合併顯示幾天的每日推薦，包含今天。
@@ -306,6 +307,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["local_time"] = _local_time
+    templates.env.filters["plain_title"] = plain_title
     # 內建的 groupby 會重新排序，這裡保留原本的順序。
     templates.env.filters["groupby_order"] = lambda items, key: [
         (value, list(group)) for value, group in groupby(items, key=itemgetter(key))

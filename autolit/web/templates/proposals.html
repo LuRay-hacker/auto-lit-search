@@ -12,10 +12,10 @@
     <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>
     <h3>最強的反對理由</h3><p>{{ b.counter_evidence }}</p>
     <details><summary>論文依據（{{ b.support | length }} 篇）</summary>
-      {% for s in b.support %}<div class="source"><strong lang="en">{{ s.title }}</strong>{{ basis(s) }}<blockquote><span lang="en">{{ s.quote }}</span></blockquote><p>{{ s.why }}</p></div>{% endfor %}
+      {% for s in b.support %}<div class="source"><strong lang="en">{{ s.title | plain_title }}</strong>{{ basis(s) }}<blockquote><span lang="en">{{ s.quote }}</span></blockquote><p>{{ s.why }}</p></div>{% endfor %}
     </details>
     <details><summary>最接近的既有研究（{{ b.prior | length }} 篇）</summary>
-      {% for r in b.prior %}<div class="source">{% if r.url and r.url.startswith(("https://", "http://")) %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.title }}</a>{% else %}<strong lang="en">{{ r.title }}</strong>{% endif %}{{ basis(r) }}<p>{{ r.difference }}</p></div>{% else %}<p>這次檢索沒有找到相近的論文。</p>{% endfor %}
+      {% for r in b.prior %}<div class="source">{% if r.url and r.url.startswith(("https://", "http://")) %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.title | plain_title }}</a>{% else %}<strong lang="en">{{ r.title | plain_title }}</strong>{% endif %}{{ basis(r) }}<p>{{ r.difference }}</p></div>{% else %}<p>這次檢索沒有找到相近的論文。</p>{% endfor %}
     </details>
     <details><summary>最小可行實驗、資源與風險</summary>
       <h3>實驗</h3><p>{{ b.experiment }}</p>
@@ -48,7 +48,7 @@
     <section class="matches"><h3>可能相關的新研究（{{ item.matches | length }} 篇）</h3>
       <p class="scope">追蹤這個方向時找到的論文。以下判斷只看摘要，不一定正確。</p>
       {% for m in item.matches %}<div class="source"><p class="meta"><span class="status {{ "claimed" if m.relation == "solves" }}">{{ "可能已經解決這個問題" if m.relation == "solves" else "可能有部分重疊" }}</span>{% if m.withdrawn %}<span>這篇論文已撤回</span>{% endif %}<span>{{ m.created_at | local_time }} 找到</span></p>
-      {% if m.paper.landing_url %}<a href="{{ m.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ m.paper.title }}</a>{% else %}<strong lang="en">{{ m.paper.title }}</strong>{% endif %}
+      {% if m.paper.landing_url %}<a href="{{ m.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ m.paper.title | plain_title }}</a>{% else %}<strong lang="en">{{ m.paper.title | plain_title }}</strong>{% endif %}
       <p>{{ m.why_zh }}</p><blockquote><span lang="en">{{ m.quote }}</span><cite>摘要原文</cite></blockquote></div>{% endfor %}
     </section>
     {% endif %}

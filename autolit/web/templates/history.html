@@ -7,7 +7,7 @@
 {% for name, rater, worth, entries in groups %}
 <section class="panel"><div class="bar"><h2>{{ name }}（{{ entries | length }}）</h2>{% if worth == 1 %}<a class="pill" href="/worth-reading.ris?rater={{ rater }}" download>匯出這 {{ entries | length }} 篇（RIS）</a>{% endif %}</div><ul class="list">
 {% for e in entries %}<li>
-  {% if e.paper.landing_url %}<a href="{{ e.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ e.paper.title }}</a>{% else %}<span lang="en">{{ e.paper.title }}</span>{% endif %}
+  {% if e.paper.landing_url %}<a href="{{ e.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ e.paper.title | plain_title }}</a>{% else %}<span lang="en">{{ e.paper.title | plain_title }}</span>{% endif %}
   <small>{{ e.paper.pub_status.label }} · {{ e.state.created_at | local_time }}{% if e.state.reason %} · {{ e.state.reason }}{% endif %}{% if e.state.note %} · {{ e.state.note }}{% endif %}</small>
 </li>{% endfor %}
 </ul></section>

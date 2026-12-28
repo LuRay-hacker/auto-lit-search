@@ -15,7 +15,7 @@
         <span class="tag {{ "full" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
         <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>
       </p>
-      <h3 class="title" lang="en">{{ c.paper.title }}</h3>
+      <h3 class="title" lang="en">{{ c.paper.title | plain_title }}</h3>
       {% if kind != "rejected" %}<p>{{ c.brief }}</p>{% endif %}
       {% set why = c.expert.reason or c.expert.note %}{% if kind != "rest" and why %}<p class="why">AI 專家{% if c.reading %}（評語只看摘要）{% endif %}：{{ why }}</p>{% endif %}
     </summary>
@@ -43,7 +43,7 @@
     <details><summary>下一步與最接近的研究</summary>
       {% if c.reading.next_step %}<h4>可驗證的下一步</h4><p>{{ c.reading.next_step }}</p>{% endif %}
       <h4>最接近的研究</h4>
-      {% for r in c.reading.closest %}<p>{% if r.paper.landing_url %}<a href="{{ r.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.paper.title }}</a>{% else %}<span lang="en">{{ r.paper.title }}</span>{% endif %}<br>{{ r.difference }}</p>{% else %}<p>在本機資料庫中沒有找到相近的論文。</p>{% endfor %}
+      {% for r in c.reading.closest %}<p>{% if r.paper.landing_url %}<a href="{{ r.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ r.paper.title | plain_title }}</a>{% else %}<span lang="en">{{ r.paper.title | plain_title }}</span>{% endif %}<br>{{ r.difference }}</p>{% else %}<p>在本機資料庫中沒有找到相近的論文。</p>{% endfor %}
     </details>
     {% endif %}
     {% if c.paper.abstract %}<details><summary>英文摘要</summary><p lang="en">{{ c.paper.abstract }}</p></details>{% endif %}

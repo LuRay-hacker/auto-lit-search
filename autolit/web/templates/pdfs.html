@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% macro title(paper) %}{% if paper.landing_url %}<a href="{{ paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ paper.title }}</a>{% else %}<span lang="en">{{ paper.title }}</span>{% endif %}{% endmacro %}
+{% macro title(paper) %}{% if paper.landing_url %}<a href="{{ paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ paper.title | plain_title }}</a>{% else %}<span lang="en">{{ paper.title | plain_title }}</span>{% endif %}{% endmacro %}
 {% block title %}匯入 PDF{% endblock %}
 {% block main %}
 <div class="heading"><div>
