@@ -306,6 +306,8 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
 - `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
 
+**自動備份**：每日或每週流程完成後，用 SQLite 線上備份到 `data/backup/auto/`，確認能開啟且內容完整後才換成正式檔名。保留每日 7 份、每週 4 份、升級資料表前 3 份、還原前 3 份，只清理這個資料夾裡符合命名規則的檔案；`data/backup/` 的手動備份不動。升級前備份失敗就不升級。備份只含資料庫，不含 PDF 與個人設定，而且在同一顆硬碟上，無法防止硬碟損壞。
+
 **研究提案**：`proposals.body` 是 JSON：
 
 - `basis`：`feedback`（使用者標記為值得讀的論文）、`expert`（AI 專家認為值得讀的論文）或 `recommendations`（判斷太少，改用推薦過的論文，介面要說明）。

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -15,6 +16,7 @@ from autolit.core import (
     Paper,
     QuotaExhausted,
     QuotaUnknown,
+    backup,
     open_db,
     ranker_version,
     upsert_paper,
@@ -688,3 +690,26 @@ def test_unpublished_lists_do_not_cause_daily_refetching(settings, flow, monkeyp
     for expected in (2, 3):
         iterate.run_weekly(settings, "daily")
         assert len(calls) == expected
+
+
+def test_backup_runs_after_the_day_is_done_and_failure_is_only_noted(settings, flow, monkeypatch):
+    flow["fail"] = False
+    iterate.run_weekly(settings, "daily")
+    saved = backup.available(settings.db_path)
+    assert {b.kind for b in saved} == {"daily", "weekly"}
+    with sqlite3.connect(saved[0].path) as copy:
+        assert copy.execute("SELECT status FROM runs WHERE kind = 'daily'").fetchone()[0] == "done"
+    copy.close()
+    assert saved_status(settings)["steps"]["backup"]["state"] == "ok"
+
+    def full(*args, **kwargs):
+        raise backup.BackupError("備份失敗：磁碟空間不足")
+
+    monkeypatch.setattr(backup, "daily", full)
+    iterate.run_weekly(settings, "daily")
+    status = saved_status(settings)
+    assert status["steps"]["backup"] == {
+        "state": "failed", "code": "storage", "message": "備份失敗：磁碟空間不足",
+    }  # fmt: skip
+    with open_db(settings) as db:
+        assert not iterate.due(db, settings, "daily")

@@ -67,6 +67,8 @@
 | `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週 |
 | `uv run autolit schedule status` | 查看自動執行的模式與下次檢查時間 |
 | `uv run autolit schedule off` | 關閉自動執行 |
+| `uv run autolit backup` | 立刻備份資料庫 |
+| `uv run autolit recover` | 列出備份；加上檔名或 `latest` 就還原，還原前會保存目前內容 |
 | `uv run autolit evaluate` | 用 AI 專家的判斷（和你的標記，若有）回測推薦準度 |
 | `uv run autolit judge` | 讓 AI 專家補判斷近期推薦的論文，每日流程會自動執行 |
 | `uv run autolit propose` | 產生研究方向提案 |
@@ -102,7 +104,7 @@ ChatGPT Plus 實測（2026-12-28）：
 
 ## 備份與還原
 
-標記、偏好和推薦紀錄都只在 `data/`，沒有其他備份。
+標記、偏好和推薦紀錄都只在 `data/`。資料庫每天自動備份到 `data/backup/auto/`，但在同一顆硬碟上；想防止硬碟損壞，請自行把 `data/` 複製到其他地方。
 
 1. 執行 `uv run autolit schedule off`，並關閉網頁視窗。
 2. 複製整個 `data/` 資料夾到其他地方。不要只複製資料庫檔。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
@@ -200,6 +201,51 @@ def restore(version: Annotated[int, typer.Argument(help="排序版本編號")]) 
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"目前使用第 {version} 版")
+
+
+@app.command()
+def backup() -> None:
+    """立刻備份資料庫。每日流程完成後會自動備份。"""
+    from autolit.core import backup as backups
+
+    settings = load_settings()
+    with open_db(settings):
+        saved = backups.daily(settings.db_path)
+    typer.echo(f"已備份 {saved.papers} 篇論文的資料：{saved.path}")
+
+
+@app.command()
+def recover(
+    file: Annotated[str | None, typer.Argument(help="檔名、完整路徑或 latest。不填就列出")] = None,
+) -> None:
+    """用備份還原資料庫。還原前會先保存目前的內容。"""
+    from autolit import iterate
+    from autolit.core import backup as backups
+
+    settings = load_settings()
+    found = backups.available(settings.db_path)
+    if file is None:
+        for item in found:
+            when = f"{item.created_at.astimezone():%Y-%m-%d %H:%M}"
+            typer.echo(f"{item.path.name}　{when}　{item.papers} 篇論文")
+        typer.echo("還原：uv run autolit recover <檔名>" if found else "還沒有自動備份。")
+        return
+    if file == "latest":
+        # 還原前自動留下的那份是要被取代的內容，不算最新備份。
+        usable = [item.path for item in found if item.kind != "before-restore"]
+        source = usable[0] if usable else None
+    else:
+        known = {item.path.name: item.path for item in found}
+        source = known.get(file) or Path(file)
+    if source is None or not source.is_file():
+        raise typer.BadParameter("找不到這份備份，不填檔名可列出全部")
+    with iterate.exclusive(settings):
+        old = backups.restore(settings.db_path, source)
+        with open_db(settings) as db:
+            count = db.one("SELECT count(*) FROM papers")[0]
+    typer.echo(f"已還原 {source.name}，共 {count} 篇論文。")
+    if old:
+        typer.echo(f"還原前的內容保存在：{old}")
 
 
 @app.command()

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from autolit.core import Database, QuotaExhausted, Settings, open_db
+from autolit.core import Database, QuotaExhausted, Settings, backup, open_db
 from autolit.core.day import day_of, day_start
 from autolit.iterate import expert, learning, proposals, status, versions
 
@@ -109,6 +109,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
             (run_id,),
         )
+        # 完成後才備份，備份裡的紀錄才會是已完成。
+        step("backup", lambda: backup.daily(settings.db_path).path.name)
         _note_status(db, settings, run_id, final=True)
         return recommended
 
