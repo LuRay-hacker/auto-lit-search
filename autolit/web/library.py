@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import unquote
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
-from autolit.core import Database, PubStatus, get_paper, withdrawn_papers
+from autolit.core import Database, PubStatus, Settings, get_paper, withdrawn_papers
 from autolit.core.day import day_of
 from autolit.web import feedback
 
 PAGE_SIZE = 50
+# 發表日期的快速選項。
+RANGES = {
+    "1m": ("近一個月", 1),
+    "3m": ("近三個月", 3),
+    "6m": ("近半年", 6),
+    "1y": ("近一年", 12),
+    "3y": ("近三年", 36),
+}
+SORTS = {
+    "new": "發表時間（新到舊）",
+    "old": "發表時間（舊到新）",
+    "rank": "推薦順序",
+    "match": "相關性",
+}
 STAGES = {"prefilter": "初篩", "abstract": "摘要評估", "deep": "全文分析", "select": "最後挑選"}
 # 使用者自己的最新閱讀狀態。
 _READING = (
@@ -35,8 +50,40 @@ class Filters(BaseModel):
     since: str = ""
     until: str = ""
     recommended: Literal["", "yes", "no"] = ""
-    list: Literal["", "later", "read"] = ""
+    range: Literal["", "all", "1m", "3m", "6m", "1y", "3y"] = ""
+    # 只知道年份、無法確定是否在日期範圍內的論文也列出。
+    loose: Literal["", "1"] = ""
+    sort: Literal["", "new", "old", "rank", "match"] = ""
+    list: Literal["", "picks", "old", "new", "later", "read"] = ""
     page: int = 1
+
+    @field_validator("since", "until")
+    @classmethod
+    def _real_date(cls, value: str) -> str:
+        return date.fromisoformat(value).isoformat() if value else ""
+
+    def resolved(self, today: date) -> Filters:
+        """快速選項換算成日期。沒有指定排序時，依清單與搜尋詞決定。"""
+        change: dict[str, str] = {}
+        if self.range:
+            months = RANGES[self.range][1] if self.range != "all" else None
+            change = {"since": _months_before(today, months) if months else "", "until": ""}
+        elif self.since and not self.until:
+            # 日期和快速選項相同時，畫面標示那個選項。
+            same = [k for k, (_, n) in RANGES.items() if _months_before(today, n) == self.since]
+            change = {"range": same[0]} if same else {}
+        if not self.sort:
+            change["sort"] = (
+                "match" if self.q.strip() else ("rank" if self.list == "picks" else "new")
+            )
+        return self.model_copy(update=change)
+
+
+def _months_before(day: date, months: int) -> str:
+    """幾個月前的同一天。那個月沒有這一天時，用那個月的最後一天。"""
+    year, month = divmod(day.year * 12 + day.month - 1 - months, 12)
+    last = calendar.monthrange(year, month + 1)[1]
+    return date(year, month + 1, min(day.day, last)).isoformat()
 
 
 def _fts(text: str) -> str:
@@ -74,46 +121,150 @@ def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
         clauses.append("p.venue = :venue")
     if filters.status:
         clauses.append("p.pub_status = :status")
-    # 只有年份的論文，那一年和篩選範圍有重疊就列出。
+    dates = []
     if filters.since:
-        clauses.append("coalesce(p.published_at, p.year || '-12-31') >= :since")
+        dates.append("coalesce(p.published_at, p.year || :first) >= :since")
     if filters.until:
-        clauses.append("coalesce(p.published_at, p.year || '-01-01') <= :until")
+        dates.append(
+            "coalesce(p.published_at, min(p.year || :last, substr(p.created_at, 1, 10))) <= :until"
+        )
+    if dates:
+        clauses.append(f"({' AND '.join(dates)})")
+        # 只知道年份時，整年都在範圍內才列出。loose 則是只要有重疊就列出。
+        # 收錄時就已發表，所以那一年最晚只到收錄日。
+        whole = ("-01-01", "-12-31")
+        values["first"], values["last"] = reversed(whole) if filters.loose else whole
     if filters.recommended:
         exists = "EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id)"
         clauses.append(exists if filters.recommended == "yes" else f"NOT {exists}")
-    if filters.list:
+    if filters.list in ("picks", "old"):
+        clauses.append("p.backlog = 1")
+    elif filters.list == "new":
+        clauses.append("p.backlog = 0")
+    elif filters.list:
         clauses.append(f"p.id IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = :list)")
     return " AND ".join(clauses), values
 
 
-def search(db: Database, filters: Filters, primary: str) -> dict[str, Any]:
-    """primary 是主分析模型的提供者，例如 codex。"""
-    where, values = _where(filters)
-    total = db.one(f"SELECT count(*) FROM papers p WHERE {where}", values)[0]
+# 每篇論文採用的摘要評估：主分析模型的最新結果，沒有才用其他模型。
+_EVALUATED = """
+    papers p LEFT JOIN evaluations e ON e.id = (
+        SELECT id FROM evaluations WHERE paper_id = p.id AND stage = 'abstract'
+        ORDER BY provider = :primary DESC, id DESC LIMIT 1
+    )
+"""
+_SCORE = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
+_RELEVANCE = "json_extract(e.result, '$.relevance')"
+# 舊論文精選：評分達到推薦門檻。已撤回、已讀和判斷為不值得讀的不列入。
+_PICKS = f"""
+    json_extract(e.result, '$.grounded') AND {_SCORE} >= :min_quality
+    AND {_RELEVANCE} >= :min_relevance
+    AND p.id NOT IN (SELECT value FROM json_each(:withdrawn))
+    AND p.id NOT IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = 'read')
+    AND p.id NOT IN (SELECT paper_id FROM latest_feedback WHERE worth_reading = 0)
+"""
+# 只知道年份的，排在那一年的最後。
+_NEWEST = "coalesce(p.published_at, p.year || '-00') DESC, p.id DESC"
+
+
+def _order(filters: Filters, has_words: bool) -> str:
+    """還沒評估的論文沒有分數，一律排在後面。"""
+    if filters.sort == "old":
+        return "coalesce(p.published_at, p.year || '-99'), p.id"
+    if filters.sort == "rank":
+        return f"{_SCORE} DESC NULLS LAST, {_RELEVANCE} DESC, {_NEWEST}"
+    if filters.sort == "match" and has_words:
+        # 標題比摘要重要。用編號查到的論文排最前面。
+        return (
+            "(SELECT bm25(papers_fts, 5.0, 1.0) FROM papers_fts "
+            f"WHERE papers_fts MATCH :fts AND rowid = p.id) ASC NULLS FIRST, {_NEWEST}"
+        )
+    if filters.sort == "match":
+        return f"{_RELEVANCE} DESC NULLS LAST, {_SCORE} DESC, {_NEWEST}"
+    return _NEWEST
+
+
+def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]:
+    """filters 必須先經過 resolved()。"""
+    withdrawn = withdrawn_papers(db)
+
+    def where(change: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
+        clause, values = _where(filters.model_copy(update=change or {}))
+        if filters.list == "picks":
+            clause += f" AND {_PICKS}"
+        return clause, {
+            **values,
+            "primary": settings.llm.primary,
+            "min_quality": settings.daily.min_quality,
+            "min_relevance": settings.funnel.min_relevance,
+            "withdrawn": json.dumps(sorted(withdrawn)),
+        }
+
+    def count(change: dict[str, str] | None = None) -> int:
+        clause, values = where(change)
+        return db.one(f"SELECT count(*) FROM {_EVALUATED} WHERE {clause}", values)[0]
+
+    clause, values = where()
+    total = count()
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(max(filters.page, 1), pages)
-    order = "coalesce(p.published_at, p.year || '-00-00') DESC, p.id DESC"
-    if values.get("fts"):
-        # 相關度高的在前，標題比摘要重要。用編號查到的論文排最前面。
-        order = (
-            "(SELECT bm25(papers_fts, 5.0, 1.0) FROM papers_fts "
-            f"WHERE papers_fts MATCH :fts AND rowid = p.id) ASC NULLS FIRST, {order}"
-        )
+    by_words = filters.sort == "match" and bool(values.get("fts"))
     rows = db.all(
-        f"SELECT p.id FROM papers p WHERE {where} ORDER BY {order} LIMIT :limit OFFSET :offset",
+        f"SELECT p.id, {_SCORE} AS score, {_RELEVANCE} AS relevance, e.result "
+        f"FROM {_EVALUATED} WHERE {clause} ORDER BY {_order(filters, by_words)} "
+        "LIMIT :limit OFFSET :offset",
         {**values, "limit": PAGE_SIZE, "offset": (page - 1) * PAGE_SIZE},
     )
-    withdrawn = withdrawn_papers(db)
+    dated = bool(filters.since or filters.until)
+    earliest = None
+    if filters.since:
+        # 同一區目前收錄的最早日期。選得更早時，不能讓人以為那段時間沒有論文。
+        area, _ = _where(Filters(list=filters.list))
+        earliest = db.one(f"SELECT min(p.published_at) AS day FROM papers p WHERE {area}", values)[
+            "day"
+        ]
     return {
         "total": total,
         "page": page,
         "pages": pages,
-        "items": [_item(db, row["id"], row["id"] in withdrawn, primary) for row in rows],
+        "by_words": by_words,
+        # 只知道年份、因為無法確定而沒有列出的篇數。
+        "unsure": count({"loose": "1"}) - total if dated and not filters.loose else 0,
+        "earliest": earliest if earliest and filters.since < earliest else None,
+        "items": [_item(db, row, row["id"] in withdrawn) for row in rows],
     }
 
 
-def _item(db: Database, paper_id: int, withdrawn: bool, primary: str) -> dict[str, Any]:
+def old_papers(db: Database, paper_ids: list[int]) -> set[int]:
+    rows = db.all(
+        "SELECT p.id FROM papers p WHERE p.backlog = 1 AND p.id IN (SELECT value FROM json_each(?))",
+        (json.dumps(paper_ids),),
+    )
+    return {row["id"] for row in rows}
+
+
+def progress(db: Database, backlog: dict[str, Any] | None, last_run: date | None) -> dict[str, Any]:
+    """舊論文評估到哪裡。預計完成日期依最近一次執行的速度估算，沒有紀錄時是 None。"""
+    rows = db.all(
+        "SELECT p.id, EXISTS (SELECT 1 FROM evaluations e "
+        "WHERE e.paper_id = p.id AND e.stage = 'abstract') AS done, "
+        "coalesce(p.abstract, '') = '' AS empty FROM papers p WHERE p.backlog = 1"
+    )
+    withdrawn = withdrawn_papers(db)
+    ready = [row for row in rows if row["done"] or not (row["empty"] or row["id"] in withdrawn)]
+    done = sum(row["done"] for row in ready)
+    days = (backlog or {}).get("days_left")
+    return {
+        "total": len(ready),
+        "done": done,
+        "left": len(ready) - done,
+        "skipped": len(rows) - len(ready),
+        "finish": last_run + timedelta(days=days) if last_run and days is not None else None,
+    }
+
+
+def _item(db: Database, row: Any, withdrawn: bool) -> dict[str, Any]:
+    paper_id = row["id"]
     paper = get_paper(db, paper_id)
     own, expert = feedback.state(db, paper_id), feedback.state(db, paper_id, "expert")
     picks = db.all(
@@ -121,16 +272,12 @@ def _item(db: Database, paper_id: int, withdrawn: bool, primary: str) -> dict[st
         "WHERE r.paper_id = ? AND runs.status = 'done' ORDER BY r.id DESC",
         (paper_id,),
     )
-    # 複查模型也可能評過同一篇，以主分析模型的最新結果為準，沒有才用其他模型。
-    row = db.one(
-        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
-        "ORDER BY provider = ? DESC, id DESC LIMIT 1",
-        (paper_id, primary),
-    )
     return {
         "paper": paper,
         # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
-        "analysis": json.loads(row["result"])["reason_zh"].split("\n") if row else None,
+        "analysis": json.loads(row["result"])["reason_zh"].split("\n") if row["result"] else None,
+        "score": row["score"],
+        "relevance": row["relevance"],
         "withdrawn": withdrawn,
         "state": own,
         "expert": expert,

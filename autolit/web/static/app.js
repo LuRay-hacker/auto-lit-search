@@ -190,3 +190,7 @@ document.addEventListener("keydown", (event) => {
   const element = target && document.querySelector(target);
   if (element && element.getAttribute("aria-pressed") !== "true") element.click();
 });
+
+document.addEventListener("change", (event) => {
+  if (event.target.matches("select[data-submit]")) event.target.form.requestSubmit();
+});

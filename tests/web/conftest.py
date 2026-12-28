@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,6 +46,8 @@ def seed_demo(db: Database, *, depth: str = "abstract") -> int:
                 venue="示範會議" if status is PubStatus.PUBLISHED else None,
                 year=2026,
                 pub_status=status,
+                # 剛發表的才算新論文，會出現在首頁。
+                published_at=date.today() if status is PubStatus.PUBLISHED else None,
                 landing_url=f"https://example.org/{i}",
                 pdf_url=f"https://example.org/{i}.pdf",
                 citations=i,
@@ -69,6 +72,14 @@ def seed_demo(db: Database, *, depth: str = "abstract") -> int:
             (paper_id, i),
         )
     return run_id
+
+
+def make_old(db: Database, paper_id: int, day: str = "2026-07-01") -> None:
+    """改成收錄前就已發表的舊論文。"""
+    db.execute(
+        "UPDATE papers SET pub_status = 'published', published_at = ?, backlog = 1 WHERE id = ?",
+        (day, paper_id),
+    )
 
 
 def seed_proposal(db: Database, **changes) -> int:

@@ -8,7 +8,9 @@ import pytest
 
 from autolit.core.day import day_of
 
-from .conftest import seed_demo
+from .conftest import TOPICS, make_old, seed_demo, seed_proposal
+
+TITLE = TOPICS[0]
 
 
 def daily_run(
@@ -53,10 +55,10 @@ def test_merges_seven_days_with_dates(client, db):
     daily_run(db, [], days_ago=2)
     today = daily_run(db, [1])
     html = client.get("/").text
-    assert html.count('<article class="paper"') == 3 and "近 7 天推薦 3 篇" in html
+    assert html.count('<article class="paper"') == 3 and "近 7 天有 3 篇新論文" in html
     assert f"{label(0)}（今天）" in html and label(6) in html
     assert html.index("Verifying Retrieval") < html.index("Reranking with")
-    assert "這一天沒有達到門檻的論文" in html and "今天沒有達到門檻" not in html
+    assert "這一天沒有達到門檻的新論文" in html and "今天沒有達到門檻" not in html
     # 標記要記在論文所屬的那一次推薦。
     assert html.count(f'data-run="{today}"') == 1
     # 每週清單和更早的每日清單仍找得到。
@@ -68,7 +70,7 @@ def test_merges_seven_days_with_dates(client, db):
 def test_empty_day_is_not_an_error(client, db):
     daily_run(db, [])
     html = client.get("/").text
-    assert "今天沒有達到門檻的論文" in html
+    assert "今天沒有達到門檻的新論文" in html
     assert "沒有完成" not in html and "還沒有推薦清單" not in html and "AI 專家" not in html
 
 
@@ -78,11 +80,55 @@ def test_today_not_run_yet(client, db):
     assert "今天的推薦還沒產生" in client.get("/").text
 
 
-def test_newer_weekly_list_is_shown_as_before(client, db):
+def test_newer_weekly_list_does_not_replace_the_daily_page(client, db):
     daily_run(db, [], days_ago=1)
-    seed_demo(db)
+    run_id = seed_demo(db)
     html = client.get("/").text
-    assert "10 篇推薦論文" in html and "近 7 天" not in html
+    assert "每日新論文</h1>" in html and TITLE not in html and f'href="/runs/{run_id}"' in html
+    assert "10 篇推薦論文" in client.get(f"/runs/{run_id}").text
+
+
+def test_old_papers_move_to_their_own_area(client, db):
+    seed_demo(db)
+    make_old(db, 1)
+    run_id = daily_run(db, [1, 2])
+    html = client.get("/").text
+    assert html.count("<article") == 1 and 'data-paper="2"' in html
+    assert "有 1 篇新論文達到" in html and "另有 1 篇較早發表的" in html
+    # 推薦紀錄保留，在原本的清單仍看得到，並標明是舊論文。
+    record = client.get(f"/runs/{run_id}").text
+    assert record.count("<article") == 2 and record.count(">舊論文</span>") == 1
+    # 只有舊論文的日子，不能說成有新論文。
+    make_old(db, 2)
+    html = client.get("/").text
+    assert "<article" not in html and "今天沒有達到門檻的新論文" in html
+
+
+def test_home_points_to_research_directions(client, db):
+    seed_demo(db)
+    daily_run(db, [2])
+    assert 'class="directions"' not in client.get("/").text
+    proposal_id = seed_proposal(db)
+    assert "新提案：" in client.get("/").text
+    db.execute("UPDATE proposals SET status = 'kept'")
+    html = client.get("/").text
+    assert "近 7 天沒有新的提醒" in html and "新提案：" not in html
+    for paper_id, relation, day in [
+        (5, "solves", "now"),
+        (6, "partial", "now"),
+        (7, "related", "now"),
+        (8, "partial", "-9 days"),
+    ]:
+        db.execute(
+            "INSERT INTO proposal_matches (proposal_id, paper_id, relation, why_zh, quote, "
+            "similarity, model, created_at) VALUES (?, ?, ?, 'x', 'x', 0.5, 'x', "
+            "strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?))",
+            (proposal_id, paper_id, relation, day if day != "now" else "0 days"),
+        )
+    html = client.get("/").text
+    assert "找到 2 篇可能相關的新研究，其中 1 篇可能已經解決" in html
+    assert f'href="/proposals#direction-{proposal_id}"' in html
+    assert f'id="direction-{proposal_id}"' in client.get("/proposals").text
 
 
 def test_daily_list_does_not_reveal_ranker_version(client, db):
@@ -136,7 +182,7 @@ def test_says_when_no_new_arxiv_papers(client, db, counts, shown):
     for number, count in enumerate(counts, 1):
         daily_run(db, [number], **({} if count is None else {"new_arxiv": count}))
     html = client.get("/").text
-    assert ("今天沒有新的 arXiv 論文，以下是先前收錄的論文。" in html) is shown
+    assert ("今天沒有新的 arXiv 論文，以下是先前收錄、現在才評估的新論文。" in html) is shown
 
 
 @pytest.mark.parametrize("states", [["failed"], ["not_due"], [], ["ok", "failed"]])
@@ -166,7 +212,7 @@ def test_past_day_wording_and_waiting_papers(client, db):
 def test_empty_day_does_not_mention_earlier_papers(client, db):
     daily_run(db, [], new_arxiv=0, new_waiting=0)
     html = client.get("/").text
-    assert "今天沒有達到門檻的論文" in html and "以下是先前收錄" not in html
+    assert "今天沒有達到門檻的新論文" in html and "以下是先前收錄" not in html
 
 
 def test_day_starts_at_five_like_the_schedule(client, db):

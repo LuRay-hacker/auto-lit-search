@@ -34,6 +34,23 @@ def proposals(db: Database) -> list[dict[str, Any]]:
     return [_proposal(db, row, withdrawn) for row in rows]
 
 
+def highlights(db: Database, since: str) -> dict[str, Any]:
+    """首頁要提醒的研究方向：追蹤中而有相近新研究或已不成立的，以及還沒決定的新提案。"""
+    items = proposals(db)
+    tracked = [item for item in items if item["status"] in ("adopted", "kept")]
+    alerts = []
+    for item in tracked:
+        recent = [match for match in item["matches"] if match["created_at"] >= since]
+        unsound = (item["body"].get("recheck") or {}).get("result") == "unsound"
+        if recent or unsound:
+            alerts.append({**item, "matches": recent, "unsound": unsound})
+    return {
+        "tracked": len(tracked),
+        "alerts": alerts,
+        "pending": [item for item in items if item["status"] == "pending"],
+    }
+
+
 def _proposal(db: Database, row: Any, withdrawn: set[int]) -> dict[str, Any]:
     body = json.loads(row["body"])
     # 最新的舊版在前。目前的題目與內容已經是修訂後的版本。

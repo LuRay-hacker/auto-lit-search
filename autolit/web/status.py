@@ -179,5 +179,6 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "sources": sources,
         "quota": status.get("quota") or [],
         "backlog": status.get("backlog"),
+        "day": day_of(datetime.fromisoformat(row["started_at"])) if row else None,
         "backlog_why": CODES.get((status.get("backlog") or {}).get("code") or "", (None,))[0],
     }

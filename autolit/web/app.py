@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Iterator
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlencode, urlsplit
@@ -176,9 +176,9 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
 
 def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[str, Any]]:
     cards, withdrawn = [], withdrawn_papers(db)
-    for row in db.all(
-        "SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],)
-    ):
+    rows = db.all("SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],))
+    old = library.old_papers(db, [row["paper_id"] for row in rows])
+    for row in rows:
         paper = get_paper(db, row["paper_id"])
         reading = _reading(db, run, row)
         late = None if reading else _late_reading(db, row)
@@ -187,6 +187,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
             {
                 "paper": paper,
                 "withdrawn": paper.id in withdrawn,
+                "old": paper.id in old,
                 "run": run,
                 "rec": row,
                 # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。
@@ -250,11 +251,16 @@ def _section(
     runs: list[dict[str, Any]],
     imported: set[int],
     arxiv: set[str],
+    split: bool,
 ) -> dict[str, Any]:
     """同一天的推薦。一天可能執行不只一次。"""
     cards = [card for run in runs for card in _cards(db, run, imported)]
+    # 較早的每日清單混有舊論文。推薦紀錄不變，只是改到舊論文庫顯示。
+    old = [card for card in cards if card["old"]] if split else []
+    cards = [card for card in cards if card not in old]
     return {
         "date": day,
+        "moved": len(old),
         "ran": bool(runs),
         "cards": cards,
         "expert": _expert_summary(cards),
@@ -325,7 +331,11 @@ def create_app(settings: Settings) -> FastAPI:
 
     def show_run(request: Request, db: Database, run_id: int | None):
         runs = _finished_runs(db)
-        run = next((r for r in runs if run_id in (None, r["id"])), None)
+        if run_id is None:
+            # 首頁以每日清單為主，手動產生的每週清單另外列出。
+            run = next((r for r in runs if r["daily"]), runs[0] if runs else None)
+        else:
+            run = next((r for r in runs if r["id"] == run_id), None)
         if run_id is not None and run is None:
             raise HTTPException(404, "找不到這份推薦清單")
         today = day_of(datetime.now().astimezone())
@@ -342,7 +352,12 @@ def create_app(settings: Settings) -> FastAPI:
         arxiv = status.arxiv_states(db)
         sections = [
             _section(
-                db, day, [r for r in shown if r["date"] == day], imported, arxiv.get(day, set())
+                db,
+                day,
+                [r for r in shown if r["date"] == day],
+                imported,
+                arxiv.get(day, set()),
+                merged,
             )
             for day in days
         ]
@@ -360,7 +375,13 @@ def create_app(settings: Settings) -> FastAPI:
             others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
             expert=_expert_summary(cards),
+            moved=sum(section["moved"] for section in sections),
             health=status.overview(db) if run_id is None else None,
+            directions=iteration.highlights(
+                db, f"{datetime.now(UTC) - timedelta(days=DAILY_WINDOW):%Y-%m-%dT%H:%M:%SZ}"
+            )
+            if run_id is None
+            else None,
         )
 
     @app.get("/status/next", response_class=HTMLResponse)
@@ -382,16 +403,30 @@ def create_app(settings: Settings) -> FastAPI:
             filters = library.Filters.model_validate(dict(request.query_params))
         except ValidationError as exc:
             raise HTTPException(404, "篩選條件不正確") from exc
+        in_old = filters.list in ("picks", "old")
+        health = status.overview(db) if in_old else {}
         chosen = {k: v for k, v in filters.model_dump().items() if v and k != "page"}
+        if filters.range:
+            # 快速選項優先於先前填的日期。
+            chosen = {k: v for k, v in chosen.items() if k not in ("since", "until")}
+        if filters.range == "all":
+            del chosen["range"]
+        shown = filters.resolved(day_of(datetime.now().astimezone()))
         return page(
             request,
             "library.html",
-            nav="library",
-            f=filters,
+            nav="home" if filters.list == "new" else "library" if in_old else None,
+            f=shown,
+            auto_sort=not filters.sort,
+            ranges=library.RANGES,
+            sorts=library.SORTS,
             options=library.options(db),
-            result=library.search(db, filters, settings.llm.primary),
-            filtered=bool(chosen.keys() - {"list"}),
-            link=lambda **change: "/library?" + urlencode({**chosen, **change}),
+            result=library.search(db, shown, settings),
+            progress=library.progress(db, health["backlog"], health["day"]) if in_old else None,
+            filtered=bool(chosen.keys() - {"list", "sort"}),
+            link=lambda **change: (
+                "/library?" + urlencode({k: v for k, v in {**chosen, **change}.items() if v})
+            ),
         )
 
     @app.get("/calibration", response_class=HTMLResponse)

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import date
 
 import pytest
 
 from autolit.core import Paper, PubStatus, upsert_paper
 
-from .conftest import TOPICS, seed_demo
+from .conftest import TOPICS, make_old, seed_demo
 
 
 @pytest.fixture
@@ -60,7 +62,11 @@ def titles(client, query: str) -> int:
         ("recommended=no", 1),
         ("status=preprint", 5),
         ("venue=%E7%A4%BA%E7%AF%84%E6%9C%83%E8%AD%B0", 3),
-        ("until=2025-06-01", 1),
+        # 只知道年份的論文，整年都在範圍內才列出。
+        ("until=2025-06-01", 0),
+        ("until=2025-06-01&loose=1", 1),
+        ("until=2025-12-31", 1),
+        ("since=2025-01-01&until=2025-12-31", 1),
         ("since=2026-01-01", 10),
         ("page=99", 11),
     ],
@@ -162,7 +168,7 @@ def test_shows_chinese_analysis_of_the_abstract(client, db, extra):
         html = page()
         assert "還沒有中文分析" not in html and "只看摘要" in html
         assert ("舊的一行" in html) is (version == "1")
-    summary, details = html.split("</summary>", 1)
+    summary, details = html.split("<article")[1].split("</summary>", 1)
     assert "白話" in summary and "做法" in details and "延伸" in details.split("系統推測")[1]
 
 
@@ -181,3 +187,110 @@ def test_analysis_prefers_the_primary_model(client, db, settings, extra):
     html = add("other", "2", "複查模型二")
     assert "主模型一" in html and "複查模型" not in html
     assert "主模型二" in add(primary, "2", "主模型二")
+
+
+def evaluate(db, settings, paper_id: int, relevance: int, novelty: int, **changes) -> None:
+    result = {
+        "relevance": relevance,
+        "novelty": novelty,
+        "extension": 8,
+        "reason_zh": "白話\n做法\n延伸",
+        "grounded": True,
+        **changes,
+    }
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (?, 'abstract', ?, 'x', 'x', ?)",
+        (paper_id, settings.llm.primary, json.dumps(result)),
+    )
+
+
+def shown(client, query: str) -> list[int]:
+    html = client.get(f"/library?{query}").text
+    return [int(i) for i in re.findall(r'<article class="paper" data-paper="(\d+)"', html)]
+
+
+def test_old_and_new_papers_are_separate(client, db, settings):
+    seed_demo(db)
+    for paper_id in range(1, 8):
+        make_old(db, paper_id)
+    evaluate(db, settings, 1, relevance=7, novelty=8)
+    evaluate(db, settings, 2, relevance=9, novelty=8)
+    evaluate(db, settings, 3, relevance=6, novelty=9)
+    evaluate(db, settings, 4, relevance=9, novelty=6)  # 14 分，未達門檻
+    evaluate(db, settings, 5, relevance=9, novelty=9)
+    evaluate(db, settings, 6, relevance=9, novelty=9, grounded=False)
+    evaluate(db, settings, 8, relevance=9, novelty=9)  # 新論文
+    client.post("/api/papers/5/feedback", json={"context": "weekly", "reading_state": "read"})
+    assert shown(client, "list=picks") == [3, 2, 1]
+    assert sorted(shown(client, "list=old")) == list(range(1, 8))
+    assert sorted(shown(client, "list=new")) == [8, 9, 10]
+    html = client.get("/library?list=picks").text
+    assert "已評估 6 / 7 篇" in html and "還剩 1 篇" in html and "評分 17" in html
+    assert "下次自動執行後才能估算" in html
+    db.execute(
+        "INSERT INTO runs (kind, status, started_at, stats) VALUES ('daily', 'done', "
+        """'2026-12-29T01:00:00Z', '{"status": {"backlog": {"remaining": 1, "days_left": 3}}}')"""
+    )
+    assert "預計 2027 年 1 月 1 日左右完成" in client.get("/library?list=old").text
+    # AI 專家認為不值得讀的不列入精選。
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
+        "VALUES (3, 'weekly', 'expert', 0)"
+    )
+    assert shown(client, "list=picks") == [2, 1]
+
+
+def test_sorting(client, db, settings):
+    seed_demo(db)
+    days = {1: "2026-03-01", 2: "2026-05-01", 3: "2025-06-01"}
+    for paper_id, day in days.items():
+        make_old(db, paper_id, day)
+    db.execute("UPDATE papers SET published_at = NULL, year = 2025 WHERE id = 4")
+    db.execute("DELETE FROM recommendations")
+    db.execute("DELETE FROM calibration_items")
+    db.execute("DELETE FROM papers WHERE id > 4")
+    evaluate(db, settings, 1, relevance=9, novelty=7)
+    evaluate(db, settings, 3, relevance=6, novelty=9)
+    assert shown(client, "sort=new") == [2, 1, 3, 4] == shown(client, "")
+    assert shown(client, "sort=old") == [3, 4, 1, 2]
+    # 還沒評估的一律在後面，並且標明。
+    assert shown(client, "sort=rank") == [3, 1, 2, 4]
+    assert shown(client, "sort=match") == [1, 3, 2, 4]
+    html = client.get("/library?sort=match").text
+    assert "和研究主題的相關程度" in html and html.count("尚未評估") == 2
+    # 有搜尋詞時改依搜尋詞。
+    db.execute("UPDATE papers SET abstract = 'fabricated ' || title WHERE id = 1")
+    found = client.get("/library?q=retrieval").text
+    assert "和搜尋詞的相符程度" in found and "自動：相關性" in found
+    assert "依發表日期排列" in client.get("/library?q=retrieval&sort=new").text
+
+
+def test_date_ranges(client, db, monkeypatch):
+    from autolit.web import library
+
+    assert library._months_before(date(2026, 12, 28), 12) == "2025-12-28"
+    assert library._months_before(date(2027, 3, 31), 1) == "2027-02-28"
+    assert library._months_before(date(2027, 1, 5), 3) == "2026-10-05"
+
+    seed_demo(db)
+    day = library._months_before(date.today(), 2)
+    make_old(db, 1, day)
+    db.execute("UPDATE papers SET published_at = NULL, year = 2020 WHERE id = 2")
+    assert 1 not in shown(client, "range=1m") and 1 in shown(client, "range=3m")
+    # 快速選項優先於先前填的日期；全部日期會清掉日期。
+    assert 1 in shown(client, "range=3m&since=2030-01-01")
+    assert len(shown(client, "range=all&since=2030-01-01")) == 10
+    html = client.get("/library?range=3m").text
+    assert f'value="{library._months_before(date.today(), 3)}"' in html
+    assert 'value="3m" aria-pressed="true"' in html and "清除條件" in html
+    # 早於收錄範圍時要說明。
+    assert f"最早發表於 {day}" in html and "不代表那段時間沒有論文" in html
+    assert "最早發表於" not in client.get(f"/library?since={day}").text
+    # 只知道年份的不列出，但要說明，並能一起顯示。
+    query = "since=2020-03-01&until=2020-06-01"
+    html = client.get(f"/library?{query}").text
+    assert "另有 1 篇只知道發表年份" in html and "loose=1" in html
+    assert shown(client, f"{query}&loose=1") == [2] == shown(client, "until=2020-12-31")
+    assert "2020（只知道年份）" in client.get(f"/library?{query}&loose=1").text
+    assert client.get("/library?since=2026-13-01").status_code == 404

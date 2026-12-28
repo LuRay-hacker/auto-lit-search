@@ -12,6 +12,7 @@
 }
 * { box-sizing: border-box; }
 body {
+  overflow-wrap: anywhere;
   margin: 0; background: var(--bg); color: var(--ink);
   font: 16px/1.7 "Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif;
 }
@@ -167,11 +168,20 @@ pre { padding: 14px 16px; background: var(--card); border: 1px solid var(--line)
 .filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin-bottom: 20px; }
 .filters label { color: var(--muted); font-size: .88rem; }
 .filters select { max-width: 260px; }
-.filters .wide { flex: 1 1 100%; }
+.filters .wide { flex: 1 1 60%; }
+.filters .filters { margin: 6px 0; }
+.more { flex: 1 1 100%; }
 input, select { display: block; width: 100%; padding: 7px 10px; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
 .filters .primary { margin: 0; padding: 7px 20px; }
+.ranges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.filters button { padding: 7px 14px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 18px; }
 .tabs a[aria-current] { color: var(--ink); font-weight: 700; text-decoration: none; }
+.stock, .directions { margin-bottom: 18px; padding: 10px 16px; background: var(--tint); border-radius: 8px; }
+.stock progress { width: 100%; height: 10px; margin-top: 8px; accent-color: var(--accent); }
+.directions h2 { font-size: 1rem; }
+.directions ul { margin: 2px 0 0; padding: 0; list-style: none; font-size: .94rem; }
+.directions .weak { margin: 0; font-size: inherit; }
 
 @media (max-width: 600px) {
   .tags { padding-right: 0; }
@@ -179,6 +189,8 @@ input, select { display: block; width: 100%; padding: 7px 10px; font: inherit; c
   .quick button { padding: 4px 14px; font-size: .88rem; }
   .cards .paper { padding: 12px; }
   .filters label { flex: 1 1 40%; min-width: 0; }
+  .filters .wide { flex-basis: 100%; }
+  .ranges button { padding: 5px 10px; font-size: .92rem; }
   .paper { grid-template-columns: minmax(0, 1fr); padding: 18px 16px; }
   .number { text-align: left; }
   .heading { align-items: start; flex-direction: column; gap: 8px; }

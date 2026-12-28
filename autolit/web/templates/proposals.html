@@ -35,7 +35,7 @@
 {% endif %}
 {% for item in items %}
 {% set b = item.body %}
-<article class="paper proposal" data-endpoint="/api/proposals/{{ item.id }}">
+<article class="paper proposal" id="direction-{{ item.id }}" data-endpoint="/api/proposals/{{ item.id }}">
   <div class="body">
     <h2>{{ item.title }}</h2>
     <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
