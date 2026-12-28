@@ -987,14 +987,81 @@ def test_piled_up_papers_use_no_more_than_the_quota_allows(db, settings, monkeyp
     assert backlog["limit"] == 0 and backlog["code"] == "quota"
 
 
-@pytest.mark.parametrize(("collected", "waiting"), [(13, True), (15, False)])
-def test_collected_papers_wait_two_weeks(db, settings, collected, waiting):
+@pytest.mark.parametrize(
+    ("collected", "evaluated", "waiting"),
+    [(40, False, True), (6, True, True), (8, True, False), (61, False, False)],
+)
+def test_papers_wait_until_they_are_evaluated(db, settings, collected, evaluated, waiting):
     pid = preprint(db, 1, days=collected + 25)
     db.execute(
         "UPDATE papers SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) WHERE id = ?",
         (f"-{collected} days", pid),
     )
+    if evaluated:
+        paper = get_paper(db, pid)
+        abstract_eval.evaluate_abstracts(db, settings, FakeProvider(same_score), [paper])
     assert (pid in prefilter.candidate_pool(db, settings)) is waiting
+
+
+def test_nothing_expires_when_quota_is_out_for_days(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    monkeypatch.setattr(settings.daily, "min_quality", 20)
+    for i in range(30):
+        add(db, i)
+    new = {preprint(db, i, days=20) for i in range(100, 250)}
+
+    def next_day():
+        for column in ("created_at", "published_at"):
+            db.execute(
+                f"UPDATE papers SET {column} = CASE WHEN length({column}) > 10 THEN "
+                f"strftime('%Y-%m-%dT%H:%M:%SZ', {column}, '-1 day') "
+                f"ELSE date({column}, '-1 day') END WHERE {column} IS NOT NULL"
+            )
+        for table, column in (("runs", "started_at"), ("runs", "finished_at")):
+            db.execute(
+                f"UPDATE {table} SET {column} = strftime('%Y-%m-%dT%H:%M:%SZ', {column}, '-1 day')"
+            )
+
+    asked = []
+    for day in range(16):
+        out = 3 <= day < 8
+        llm = FakeProvider(QuotaExhausted("額度用完") if out else same_score)
+        if out:
+            with pytest.raises(QuotaExhausted):
+                ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+        else:
+            ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+            asked += abstracts_asked(llm)
+        next_day()
+    assert new <= set(asked) and len(asked) == len(set(asked))
+
+
+def test_saved_for_later_gets_an_analysis_but_is_not_recommended(
+    db, settings, monkeypatch, no_fulltext
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    ids = [add(db, i) for i in range(80)]
+    saved = set(ids[:7])
+    for pid in saved:
+        db.execute(
+            "INSERT INTO feedback (paper_id, context, reading_state) VALUES (?, 'weekly', 'later')",
+            (pid,),
+        )
+    preprint(db, 90)
+    low = with_quota(same_score, 0.3)
+    ranking.recommend(db, settings, low, depth="deep", limit=15, daily=True)
+    assert saved.isdisjoint(abstracts_asked(low))
+    seen = []
+    for _ in range(2):
+        llm = with_quota(same_score, 1.0)
+        run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+        asked = abstracts_asked(llm)
+        assert len(asked) <= 40
+        seen.append(len(saved & set(asked)))
+        assert saved.isdisjoint(r["paper_id"] for r in recs(db, run))
+        rows = db.all("SELECT paper_id FROM run_candidates WHERE run_id = ?", (run,))
+        assert saved.isdisjoint(r["paper_id"] for r in rows)
+    assert seen == [5, 2]
 
 
 def test_newer_conferences_are_evaluated_first(db, settings, monkeypatch, no_fulltext):

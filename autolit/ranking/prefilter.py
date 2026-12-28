@@ -15,10 +15,11 @@ _MAX_SHARE = 6
 # 頂會存量每天的名額中，單一主題的上限，以及保留給其他主題的比例。
 _BACKLOG_SHARE = 0.25
 _BACKLOG_EXPLORE = 0.2
-# 晚到的預印本，發布日最多比收錄日早幾天；以及收錄後最多等幾天。
-# 擴充主題後一次補抓數百篇時，要十天左右才評估得完。
+# 晚到的預印本，發布日最多比收錄日早幾天。
 _LATE_DAYS = 30
-_WAIT = timedelta(days=14)
+# 還沒評估的預印本會一直等到輪到為止，額度不足或電腦幾天沒開也不會漏看。
+# 只設寬鬆的上限，避免一直評估失敗的論文永遠佔著名額。
+_WAIT = timedelta(days=60)
 
 
 @dataclass
@@ -51,8 +52,13 @@ def candidate_pool(
           AND (
               pub_status = 'published'
               OR substr(coalesce(published_at, created_at), 1, 10) >= :cutoff
-              OR (created_at >= :waiting
-                  AND published_at >= date(created_at, :late))
+              OR (published_at >= date(created_at, :late) AND (
+                  created_at >= :cutoff
+                  OR created_at >= :waiting AND NOT EXISTS (
+                      SELECT 1 FROM evaluations e
+                      WHERE e.paper_id = p.id AND e.stage = 'abstract'
+                  )
+              ))
           )
           AND NOT EXISTS (
               SELECT 1 FROM latest_feedback f WHERE f.paper_id = p.id AND (

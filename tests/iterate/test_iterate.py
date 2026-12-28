@@ -982,3 +982,11 @@ def test_failed_recheck_only_leaves_a_note(db, settings, research):
     assert result["result"] == "unsound" and "直接解法" in body["recheck"]["note"]
     assert (row["title"], row["status"], body["gap"]) == ("原題目", "adopted", "g")
     assert db.one("SELECT count(*) FROM proposal_revisions")[0] == 0
+
+
+def test_internal_numbers_are_replaced_by_paper_names(db, settings, research):
+    research["verify"] = {"gap": "相近研究 0-1 已觀察到，9-9 與 2026-12-01 不變", "risks": "0-1"}
+    iterate.propose_directions(db, settings, research["model"])
+    body = json.loads(db.one("SELECT body FROM proposals")[0])
+    assert body["gap"] == "相近研究《Follow-up of Paper number 0》已觀察到，9-9 與 2026-12-01 不變"
+    assert body["risks"] == "《Follow-up of Paper number 0》"

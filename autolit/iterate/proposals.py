@@ -94,7 +94,7 @@ _VERIFY = """你是嚴格的研究審查員。下方是一個研究方向的草�
 - resources：所需運算、資料與大約時間，以個人或小型實驗室為準。
 - risks：最可能失敗的原因。
 
-不要寫「首創」「沒有人做過」。只能說在本次檢索範圍內有沒有找到。
+不要寫「首創」「沒有人做過」。只能說在本次檢索範圍內有沒有找到。文字中提到論文時寫名稱，不要寫 ref 或 id。
 
 {rules}
 
@@ -603,6 +603,7 @@ def _verify(
     }
     prompt = _VERIFY.format(rules=_RULES, direction=json.dumps(data, ensure_ascii=False))
     reply = complete_and_log(db, llm, prompt, VERIFY_SCHEMA, purpose="propose_verify").data
+    reply = _name_papers(reply, search.found)
     levels = {item["id"]: item for item in reply["support"] if item["level"] != "none"}
     kept = [s for s in draft["support"] if s["id"] in levels]
     problem = None
@@ -645,6 +646,25 @@ def _verify(
         **{key: reply[key] for key in rest},
     }
     return body, None
+
+
+def _name_papers(reply: dict[str, Any], found: dict[str, Paper]) -> dict[str, Any]:
+    """模型偶爾會在說明文字中寫 ref，使用者看不懂，改成論文名稱。"""
+
+    def name(match: re.Match[str]) -> str:
+        paper = found.get(match.group(1))
+        return f"《{paper.title.split(': ')[0]}》" if paper else match.group(0)
+
+    def fix(value: Any, key: str = "") -> Any:
+        if isinstance(value, dict):
+            return {k: fix(v, k) for k, v in value.items()}
+        if isinstance(value, list):
+            return [fix(v, key) for v in value]
+        if isinstance(value, str) and key != "ref":
+            return re.sub(r" ?(?<![\w.-])(\d+-\d+)(?![\w.-]) ?", name, value)
+        return value
+
+    return fix(reply)
 
 
 def _excerpt(http: Any, settings: Settings, paper: Paper) -> str | None:

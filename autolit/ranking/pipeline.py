@@ -62,6 +62,8 @@ _JUST_OUT = 4
 _DEEP_COST = {"5 小時": 0.03, "每週": 0.005}
 _ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0004}
 _WAITING = "頂會存量分批評估，還沒輪到"
+# 每天最多替幾篇「稍後讀」的論文補上中文分析，算在頂會存量的名額內。
+_LATER = 5
 # 每日模式至少留這麼多額度給使用者自己用。
 _LEAVE = 0.2
 
@@ -88,6 +90,8 @@ class _Run:
     taste: Preference | None = None
     # 這次要評估的頂會存量，以及還沒評估過的總篇數。
     backlog: list[int] = field(default_factory=list)
+    # 使用者標成稍後讀、還沒評估過的論文。只補分析，不參與推薦。
+    later: list[int] = field(default_factory=list)
     # 每日模式今天評估幾篇新論文。
     new_limit: int = 0
     # 每日模式的新論文，不佔較早論文的名額。每週模式不區分，保持空的。
@@ -258,14 +262,19 @@ def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
     db, settings = run.db, run.settings
-    if run.daily and run.stats.get("backlog"):
-        _resize_backlog(run)
+    if run.daily:
+        run.later = _read_later(run)
+        if run.stats.get("backlog"):
+            _resize_backlog(run)
     # 新舊版本各自初篩，只評估一次聯集。
     for name, version in run.versions.items():
         run.pools[name] = _prefilter(run, version.params, name)
     papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
+    pooled = {p.id for p in papers}
+    later = [p for p in get_papers(db, run.later) if p.id not in pooled]
     try:
-        results = evaluate_abstracts(db, settings, llm, papers)
+        results = evaluate_abstracts(db, settings, llm, papers + later)
+        results = {pid: result for pid, result in results.items() if pid in pooled}
     finally:
         # 中途失敗時，已完成的評估仍已存檔。立即記下篇數，之後的步驟失敗也不會顯示錯誤的進度。
         if backlog := run.stats.get("backlog"):
@@ -748,6 +757,21 @@ def _new_limit(run: _Run, waiting: int) -> int:
     return usual + _within_quota(run, extra, _ABSTRACT_COST, _reserved(run, usual))
 
 
+def _read_later(run: _Run) -> list[int]:
+    """使用者標成稍後讀、還沒有摘要評估的論文。額度不足時略過。"""
+    rows = run.db.all(
+        "SELECT p.id FROM latest_feedback f JOIN papers p ON p.id = f.paper_id "
+        "WHERE f.reading_state = 'later' AND coalesce(p.abstract, '') <> '' ORDER BY f.id"
+    )
+    ids = [row["id"] for row in rows]
+    known = _evaluated(run, "abstract", ids)
+    waiting = [pid for pid in ids if pid not in known][:_LATER]
+    if not waiting:
+        return []
+    reserved = _reserved(run, run.settings.funnel.prefilter)
+    return waiting[: _within_quota(run, len(waiting), _ABSTRACT_COST, reserved)]
+
+
 def _reserved(run: _Run, new_count: int) -> dict[str, float]:
     """新論文的摘要與當天的全文要用的額度。"""
     deep = run.settings.funnel.abstract_keep
@@ -776,7 +800,7 @@ def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
     if "active" not in run.pools:
         # 新舊版本評估同一批存量，差別只在最後排序。
         borrowed = limit - run.settings.funnel.prefilter
-        wanted = run.settings.daily.backlog_evaluate - borrowed
+        wanted = max(0, run.settings.daily.backlog_evaluate - borrowed - len(run.later))
         run.backlog = _todays_backlog(run, older, min(limit, len(new)), wanted)
     keep = set(run.backlog)
     dropped = {r.paper_id: _WAITING for r in older if r.paper_id not in keep}
