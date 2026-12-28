@@ -914,9 +914,14 @@ def test_backlog_is_not_filled_by_one_topic():
 
 
 def test_changing_topic_words_keeps_existing_evaluations(settings):
-    before = [f(settings) for f in (abstract_eval.prompt_version, deep_eval.deep_version)]
-    assert before == ["abstract-aabde9a1d0", "deep-0251a018a4"]
+    def versions():
+        kinds = (abstract_eval.prompt_version, deep_eval.deep_version, deep_eval.review_version)
+        return [version(settings) for version in kinds]
+
+    # 正式資料庫裡既有評估的版本。
+    before = versions()
+    assert before == ["abstract-aabde9a1d0", "deep-0251a018a4", "review-729cd028e3"]
     settings.topics.adjacent_terms.append("tool retrieval")
-    assert [f(settings) for f in (abstract_eval.prompt_version, deep_eval.deep_version)] == before
+    assert versions() == before
     settings.topics.description = "Something else"
-    assert abstract_eval.prompt_version(settings) != before[0]
+    assert not set(versions()) & set(before)
