@@ -17,11 +17,11 @@ STEPS = {
     "review": ("第二個模型複查", "這批推薦沒有經過複查，分數只來自第一個模型。"),
     "enrich": ("更新發表狀態", "推薦論文的發表狀態、引用數或撤回標示可能不是最新。"),
     "expert": ("AI 專家判斷", "部分推薦還沒有 AI 專家的判斷，下次執行會補。"),
-    "coverage": ("漏抓檢查", "這次沒有檢查關鍵字漏掉的論文，不影響每日推薦，明天會再試。"),
     "follow_up": ("研究方向追蹤", "這次沒有檢查新研究是否和你採用或保留的方向重疊，下次會再檢查。"),
     "recheck": ("研究方向重新查核", "有新論文可能已解決你的研究方向，還沒完成重新查核。"),
     "proposals": ("研究提案", "這次沒有新的研究方向。"),
     "backlog": ("評估舊論文", "舊論文會晚一點看完，不影響每日推薦。"),
+    "coverage": ("漏抓檢查", "這次沒有檢查關鍵字漏掉的論文，不影響每日推薦，明天會再試。"),
     "backup": ("備份", "這次沒有完成備份。"),
     "notify": ("Windows 通知", "這次的結果沒有跳出通知。"),
 }
@@ -29,6 +29,7 @@ STEPS = {
 PARTIAL = {
     "review": "推薦的論文都已複查，但有幾篇達標的還沒輪到，今天的推薦可能較少。"
     "沒輪到的會留到隔天。",
+    "coverage": "關鍵字漏掉的論文暫時不會補進，不影響每日推薦。",
 }
 STEP_STATES = {
     "ok": "完成",
@@ -59,6 +60,10 @@ CODES = {
     ),
     "network": ("連不上資料來源或服務。", "請確認網路正常。網路沒問題的話不用處理，下次會再試。"),
     "model": ("AI 模型沒有回應，或回答不符合要求。", "先不用處理。連續幾天都這樣時再檢查。"),
+    "few_examples": (
+        "已評估的切題論文還太少，暫時沒有檢查。",
+        "不用處理，評估的論文夠多後會自動開始。",
+    ),
     "no_candidates": ("沒有可以推薦的論文。", "不用處理。"),
     "storage": ("讀寫檔案失敗。", "請確認磁碟還有空間，而且資料夾沒有被其他程式占用。"),
     "notifications_off": (
@@ -145,10 +150,13 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
             label, effect = STEPS.get(name, (name, ""))
             if step["state"] == "partial":
                 effect = PARTIAL.get(name, effect)
+            ending = "只完成一部分" if step["state"] == "partial" else "沒有成功"
+            if step.get("code") == "few_examples":
+                ending = "還沒開始"
             problems.append(
                 {
                     "step": name,
-                    "title": f"{label}{'只完成一部分' if step['state'] == 'partial' else '沒有成功'}",
+                    "title": f"{label}{ending}",
                     "effect": effect,
                     **_explain(step.get("code"), step.get("message")),
                 }

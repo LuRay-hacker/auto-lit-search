@@ -118,6 +118,14 @@ def test_coverage_check_is_explained(client, db):
     assert "有沒有漏抓論文" not in client.get("/").text
 
 
+def test_waiting_coverage_check_says_why(client, db):
+    seed_demo(db)
+    flow(db, steps={"coverage": step("partial", "few_examples", "x")}, coverage=None)
+    html = client.get("/").text
+    assert "漏抓檢查還沒開始" in html and "評估的論文夠多後會自動開始" in html
+    assert "已評估的切題論文還太少，暫時沒有檢查" in html
+
+
 def test_models_in_use(client, db):
     seed_demo(db)
 

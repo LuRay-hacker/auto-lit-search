@@ -23,11 +23,11 @@ STEPS = (
     "review",
     "enrich",
     "expert",
-    "coverage",
     "follow_up",
     "recheck",
     "proposals",
     "backlog",
+    "coverage",
     "backup",
     "notify",
 )
@@ -166,7 +166,7 @@ def _partial(settings: Settings, name: str, result: Any) -> dict[str, Any] | Non
             names = "、".join(problems)
             return _entry("partial", "network", f"{len(problems)} 個來源沒有完成：{names}")
     if name == "coverage" and not result.get("until"):
-        return _entry("skipped", "not_due", result.get("note"))
+        return _entry("partial", result.get("code"), result.get("note"))
     if name == "enrich" and result.get("withdrawn_error"):
         message = f"沒有核對推薦過的論文是否撤回：{result['withdrawn_error']}"
         return _entry("partial", "network", message)

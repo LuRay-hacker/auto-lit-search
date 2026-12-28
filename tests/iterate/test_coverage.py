@@ -61,6 +61,7 @@ def week(monkeypatch):
 def evaluated(db, settings, number, kind="caught", relevance=9):
     """已評估過的論文。"""
     r = record(number, kind)
+    r.paper.published_at = date(2026, 11, 20)
     pid, _ = upsert_paper(db, r.paper, source="arxiv", external_id=r.external_id, raw=r.raw)
     judge(db, settings, pid, relevance)
     db.execute(
@@ -147,10 +148,21 @@ def test_failing_local_model_waits_some_days_then_uses_vectors(
     assert coverage._failed_days(db) == 0
 
 
-def test_too_few_examples_is_not_a_finished_check(db, settings, week):
+def test_too_few_examples_waits_without_connecting(db, settings, week, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sources, "submitted", lambda *a: calls.append(a) or week)
+    for i in range(coverage._NEIGHBOURS - 1):
+        evaluated(db, settings, 90000 + i)
+    # 這段期間的論文是檢查對象，不算例子。
+    inside = evaluated(db, settings, 95000)
+    db.execute("UPDATE papers SET published_at = ? WHERE id = ?", (str(SINCE), inside))
     result = coverage.check(db, settings, SINCE, UNTIL)
-    assert "太少" in result["note"] and "until" not in result and added(db) == []
-    assert status._partial(settings, "coverage", result)["state"] == "skipped"
+    assert calls == [] and added(db) == [] and "until" not in result
+    step = status._partial(settings, "coverage", result)
+    assert (step["state"], step["code"]) == ("partial", "few_examples")
+    # 夠了就自動恢復。
+    evaluated(db, settings, 95001)
+    assert coverage.check(db, settings, SINCE, UNTIL)["added"] and len(calls) == 1
 
 
 def test_old_evaluations_still_count_after_changing_the_primary_model(db, settings, week, examples):
@@ -172,7 +184,7 @@ def test_collected_paper_without_arxiv_number_is_not_added(db, settings, week, e
     assert not {"Evidence helper 41", "Evidence helper 42", "Other name"} & set(added(db))
 
 
-def test_empty_answer_from_arxiv_is_a_failure(db, settings, monkeypatch):
+def test_empty_answer_from_arxiv_is_a_failure(db, settings, examples, monkeypatch):
     monkeypatch.setattr(sources, "submitted", lambda *a: [])
     with pytest.raises(sources.SourceError):
         coverage.check(db, settings, SINCE, UNTIL)
@@ -310,16 +322,21 @@ def test_progress_counts_only_checked_weeks(db, settings, week, examples):
         "INSERT INTO runs (kind, status, stats) VALUES ('daily', 'done', ?)",
         (json.dumps({"steps": {"coverage": {"result": result}}}),),
     )
+    db.execute("UPDATE papers SET published_at = ? WHERE id = ?", (str(SINCE), examples[0]))
     found = coverage.progress(db, settings)
     assert (found["total_added"], found["judged"], found["relevant"]) == (6, 2, 1)
     assert found["waiting"] == 4
-    assert found["caught_relevant"] == len(examples)
+    assert found["caught_relevant"] == 1
 
 
 def test_status_explains_a_failed_check():
     exc = EmbeddingError("沒有啟動")
     assert status.reason_code(exc) == "ollama"
-    assert status.STEPS.index("coverage") > status.STEPS.index("recommend")
+    assert (
+        status.STEPS.index("backlog")
+        < status.STEPS.index("coverage")
+        < status.STEPS.index("backup")
+    )
 
 
 def test_paper_keeps_its_mark_after_merging(db, settings):

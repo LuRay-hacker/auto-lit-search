@@ -50,7 +50,7 @@ _VECTOR_LIMIT = 5
 # 本機模型連續這麼多天都失敗後，改用向量，免得永遠停在同一週。
 _MODEL_DAYS = 3
 # 單篇最多等幾秒、整批最多幾秒。顯示卡被其他程式占用時會很慢，不能一直卡住後面的步驟。
-_ASK_TIMEOUT, _ASK_TOTAL = 120.0, 1800.0
+_ASK_TIMEOUT, _ASK_TOTAL = 120.0, 600.0
 _BATCH = 32
 _SEED = 20261228
 _REPEATS = 3
@@ -108,6 +108,9 @@ def window(db: Database, today: date) -> tuple[date, date] | None:
 
 def check(db: Database, settings: Settings, since: date, until: date) -> dict[str, Any]:
     """檢查一週份的論文並補進漏抓的。重跑不會重複補進，因為補過的已在資料庫。"""
+    if not _comparable(db, settings, since, until):
+        # 連線前先確認。不回傳 until，這一週就不算檢查過，累積足夠的評估後會自動再做。
+        return {"code": "few_examples", "note": "已評估的切題論文還太少，暫時沒有檢查"}
     on_topic = TopicFilter(settings)
     records = [
         r
@@ -130,9 +133,6 @@ def check(db: Database, settings: Settings, since: date, until: date) -> dict[st
         "suggestions": [],
     }
     good, bad = _examples(db, settings, {r.external_id for r in records})
-    if len(good.ids) < _NEIGHBOURS:
-        # 不回傳 until，這一週就不算檢查過，累積足夠的評估後再做。
-        return {"note": "已評估的切題論文還太少，無法比對，之後再檢查"}
     if caught.sum() < MIN_CAUGHT:
         return result | {"note": "這一週收錄的論文太少，無法比對，沒有補進"}
     vectors = _embed(settings, records)
@@ -176,6 +176,16 @@ def check(db: Database, settings: Settings, since: date, until: date) -> dict[st
         "added": sum(new for _, new in added),
         "suggestions": suggest(_confirmed(db, settings), missed, on_topic),
     }
+
+
+def _comparable(db: Database, settings: Settings, since: date, until: date) -> bool:
+    """切題的例子夠不夠。這段期間的論文是檢查對象，不算在內。"""
+    rows = db.all(
+        "SELECT arxiv_id FROM papers WHERE arxiv_id IS NOT NULL AND published_at BETWEEN ? AND ?",
+        (since.isoformat(), until.isoformat()),
+    )
+    good, _ = _examples(db, settings, {row["arxiv_id"] for row in rows})
+    return len(good.ids) >= _NEIGHBOURS
 
 
 def _collected(db: Database) -> Callable[[Record], bool]:
