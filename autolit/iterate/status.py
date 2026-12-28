@@ -52,7 +52,7 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
     status = {
         "version": VERSION,
         "updated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
-        "sources": _sources(settings, steps.get("fetch")),
+        "sources": _sources(settings, steps.get("fetch"), _unpublished_before(db, run_id)),
         "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
         "backlog": _backlog(settings, listed),
@@ -132,6 +132,9 @@ def _partial(settings: Settings, name: str, result: Any) -> dict[str, Any] | Non
         if problems:
             names = "、".join(problems)
             return _entry("partial", "network", f"{len(problems)} 個來源沒有完成：{names}")
+    if name == "enrich" and result.get("withdrawn_error"):
+        message = f"沒有核對推薦過的論文是否撤回：{result['withdrawn_error']}"
+        return _entry("partial", "network", message)
     if name == "expert" and result.get("judged", 0) < result.get("asked", 0):
         message = f"只判斷了 {result['judged']}/{result['asked']} 篇"
         if result.get("error"):
@@ -166,7 +169,21 @@ def _last_success(settings: Settings) -> Any:
     return sources._State(settings).last_success
 
 
-def _sources(settings: Settings, step: dict[str, Any] | None) -> dict[str, Any]:
+def _unpublished_before(db: Database, run_id: int) -> set[str]:
+    """上一次流程中，標示為尚未公開的名單。"""
+    row = db.one(
+        "SELECT json_extract(stats, '$.status.sources') AS sources FROM runs "
+        "WHERE kind IN ('daily', 'weekly') AND id < ? "
+        "AND json_extract(stats, '$.status.sources') NOT IN ('{}') ORDER BY id DESC LIMIT 1",
+        (run_id,),
+    )
+    found = json.loads(row["sources"]) if row else {}
+    return {job for job, entry in found.items() if entry["state"] == "not_published"}
+
+
+def _sources(
+    settings: Settings, step: dict[str, Any] | None, unpublished: set[str]
+) -> dict[str, Any]:
     if step is None:
         return {}
     last_success = _last_success(settings)
@@ -176,6 +193,9 @@ def _sources(settings: Settings, step: dict[str, Any] | None) -> dict[str, Any]:
         last = last_success(job)
         if "error" in step:
             entry = _entry("failed", step.get("code", "internal"), step["error"])
+        elif job not in attempts and job in unpublished and last is None:
+            # 名單每週才查一次，其他日子沿用上次的結果。
+            entry = _entry("not_published", "not_published", "名單尚未公開，或該年沒有舉辦")
         elif job not in attempts:
             entry = _entry("not_due", "not_due", "這次沒輪到，每週抓一次")
         elif (message := attempts[job]) is None:

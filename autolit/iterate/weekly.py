@@ -36,7 +36,7 @@ class AlreadyRunning(RuntimeError):
 
 def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
     """執行一次流程，回傳推薦的 run_id。漏跑幾天時也只做一次的量，不會補跑多次。"""
-    from autolit import llm, sources
+    from autolit import llm
 
     with exclusive(settings), open_db(settings) as db:
         run_id, steps = _open(db, settings, mode)
@@ -74,7 +74,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 ),
                 required=True,
             )
-            step("enrich", lambda: sources.enrich(db, settings, _papers(db, recommended)))
+            step("enrich", lambda: _enrich(db, settings, recommended))
             if settings.llm.reviewer:
                 step(
                     "expert",
@@ -197,6 +197,21 @@ def _fetch(db: Database, settings: Settings, mode: Mode) -> dict[str, Any]:
         full = full and not status.incomplete(settings, report.errors)
     # 有來源失敗時不算完整，明天會再抓一次。
     return {**result, "full": full}
+
+
+def _enrich(db: Database, settings: Settings, run_id: int) -> dict[str, Any]:
+    """更新推薦論文的資料。撤回核對另外連 arXiv，連不上時不影響其他資料。"""
+    from autolit import sources
+
+    error = None
+    try:
+        sources.recheck_withdrawn(db, settings)
+    except sources.SourceError as exc:
+        error = str(exc)[:500]
+    return {
+        "updated": sources.enrich(db, settings, _papers(db, run_id)),
+        "withdrawn_error": error,
+    }
 
 
 def _recent_step(db: Database, name: str, within: timedelta, field: str) -> bool:

@@ -323,8 +323,7 @@ def test_paper_withdrawn_later_is_labelled(db, small, web):
     )
     note = "<arxiv:comment>This paper has been withdrawn by the authors</arxiv:comment>"
     routes["export.arxiv.org"] = feed(entry(extra=note))
-    routes["api.openalex.org"] = b'{"results": [], "meta": {"count": 0}}'
-    sources.enrich(db, small, [1])
+    sources.recheck_withdrawn(db, small)
     assert withdrawn_papers(db) == {1}
     # 之後有正式發表的版本，就不再視為撤回。
     db.execute("UPDATE papers SET pub_status = 'published'")

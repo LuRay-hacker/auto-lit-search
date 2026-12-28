@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -396,6 +396,7 @@ def flow(monkeypatch):
         cloud, "fetch_cloud", lambda *a: FetchReport(errors=dict(calls["cloud_errors"]))
     )
     monkeypatch.setattr(sources, "enrich", lambda *a: 0)
+    monkeypatch.setattr(sources, "recheck_withdrawn", lambda *a: None)
     monkeypatch.setattr(ranking, "recommend", recommend)
     monkeypatch.setattr(llm, "get_llm", lambda *a: FakeProvider({}))
     return calls
@@ -658,6 +659,44 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     assert status["backlog"] == {
         "remaining": 60, "evaluated": 40, "limit": 40, "code": None, "days_left": 2,
     }  # fmt: skip
+
+
+def test_unpublished_list_stays_marked_between_weekly_fetches(settings, flow, monkeypatch):
+    flow["fail"] = False
+    missing = {"acl:emnlp-2026": "raw.githubusercontent.com 沒有這份資料（404）：x"}
+    monkeypatch.setattr(sources, "fetch", lambda *a, **k: FetchReport(errors=missing))
+    iterate.run_weekly(settings, "daily")
+    # 之後兩天都沒輪到抓會議名單。
+    monkeypatch.setattr(sources, "fetch", lambda *a, **k: FetchReport())
+    for _ in range(2):
+        iterate.run_weekly(settings, "daily")
+        found = saved_status(settings)["sources"]
+        assert found["acl:emnlp-2026"]["state"] == "not_published"
+        assert found["acl:acl-2026"]["state"] == "not_due"
+    # 其間抓到名單後，不再沿用舊結果。
+    sources._State(settings).mark("acl:emnlp-2026", date.today())
+    iterate.run_weekly(settings, "daily")
+    assert saved_status(settings)["sources"]["acl:emnlp-2026"]["state"] == "not_due"
+
+
+def test_arxiv_outage_only_makes_enrich_partial(settings, flow, monkeypatch):
+    def down(*args):
+        raise sources.SourceError("export.arxiv.org 連線失敗：HTTP 429")
+
+    flow["fail"] = False
+    done = []
+    monkeypatch.setattr(sources, "enrich", lambda *a: done.append(1) or 0)
+    monkeypatch.setattr(sources, "recheck_withdrawn", down)
+    iterate.run_weekly(settings, "daily")
+    step = saved_status(settings)["steps"]["enrich"]
+    assert done and (step["state"], step["code"]) == ("partial", "network")
+    assert "429" in step["message"]
+    # 舊紀錄的結果是整數，照樣讀得到。
+    old = status._steps(settings, {"enrich": {"result": 3}}, {}, finished=True)
+    assert old["enrich"]["state"] == "ok"
+    monkeypatch.setattr(sources, "enrich", down)
+    iterate.run_weekly(settings, "daily")
+    assert saved_status(settings)["steps"]["enrich"]["state"] == "failed"
 
 
 def test_status_is_written_when_the_run_fails(settings, flow, monkeypatch):

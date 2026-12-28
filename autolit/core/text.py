@@ -18,6 +18,7 @@ _ARXIV = re.compile(r"(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?/\d{7})(?:v\d+)?", r
 _WORK = r"(?:paper|article|submission|manuscript|preprint|document|version|entry|work|it|this)"
 _WITHDRAWN = re.compile(
     r"^\W*(?:arxiv admin note\W+)?withdrawn\b(?!\s+from\b(?!\s+arxiv))"
+    rf"|(?:^|[.;,(])\W*(?:(?:this|the)\s+)?{_WORK}\s+withdrawn\b(?!\s+from\b(?!\s+arxiv))"
     rf"|\b{_WORK}(?:\s*\([^)]*\))?\s+(?:(?:has|have|had|will|must|should|needs?|to|be|been|is|was"
     r"|being|now|temporarily|permanently)\s+)+withdrawn\b(?!\s+from\b(?!\s+arxiv))"
     rf"|\bwithdraw(?:n|ing)\s+(?:this|the|our)\s+(?:\w+\s+)?{_WORK}\b"

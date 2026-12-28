@@ -14,6 +14,10 @@ from autolit.ranking.prefilter import candidate_pool
     [
         ("arXiv admin note: This paper has been withdrawn by arXiv due to authorship", True),
         ("Withdrawn due to an error in Section 3", True),
+        ("Paper withdrawn", True),
+        ("12 pages. This paper withdrawn due to an error", True),
+        ("Paper withdrawn from ICLR 2026", False),
+        ("Withdrawn from ICLR 2026", False),
         ("This manuscript is being withdrawn to revise the content", True),
         ("The authors have withdrawn this manuscript after finding errors", True),
         ("It needs to be withdrawn and re-approved", True),

@@ -241,6 +241,7 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 # M1
 autolit.sources.fetch(db, settings, *, since: date | None, sources: list[str] | None) -> FetchReport
 autolit.sources.enrich(db, settings, paper_ids: list[int]) -> int
+autolit.sources.recheck_withdrawn(db, settings) -> None  # 重新核對推薦過的 arXiv 論文
 autolit.sources.get_fulltext(db, settings, paper_id: int) -> str | None
 
 # M2
@@ -301,7 +302,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 }
 ```
 
-- `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，或該年沒有舉辦，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
+- `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，或該年沒有舉辦，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。沒輪到的日子，尚未公開的名單沿用上次的 `not_published`。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
 - `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
 - `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`ollama`（本機向量服務沒有啟動或缺少模型）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
