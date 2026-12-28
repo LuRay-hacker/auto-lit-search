@@ -19,7 +19,7 @@
       {% if kind != "rejected" %}<p class="brief" data-copy="text">{{ c.brief }}</p>{% endif %}
       {% set why = c.expert.reason or c.expert.note %}{% if kind != "rest" and why %}<p class="why">AI 專家{% if c.reading %}（評語只看摘要）{% endif %}：{{ why }}</p>{% endif %}
     </summary><div class="detail">
-    {{ p.meta(c.paper, c.withdrawn) }}
+    {{ p.meta(c.paper, c.withdrawn, c.added) }}
     {{ p.expert(c.expert, c.reading) }}
     <section class="reason">
       <h3>推薦理由 <span class="slot">{{ "AI 專家補選" if c.rescued else ("刻意探索" if c.rec.slot == "explore" else c.run.label) }}</span></h3>

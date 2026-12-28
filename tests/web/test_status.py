@@ -104,6 +104,19 @@ def test_healthy_status(client, db):
     assert "2013 篇" in html and "比平常少：AI 額度快用完" in html and "None" not in html
 
 
+def test_coverage_check_is_explained(client, db):
+    seed_demo(db)
+    week = {"since": "2027-01-01", "until": "2027-01-07", "checked": 3031, "caught": 133}
+    total = {"total_added": 25, "judged": 20, "relevant": 14}
+    terms = [{"term": "evidence ledger", "papers": 3, "weekly": 1}]
+    flow(db, coverage={**week, **total, "added": 12, "suggestions": terms})
+    html = client.get("/").text
+    assert "的 3031 篇：關鍵字收到 133 篇，另外補進 12 篇" in html
+    assert "已評估 20 篇，其中 14 篇確實切題" in html and "evidence ledger" in html
+    flow(db, coverage=None)
+    assert "有沒有漏抓論文" not in client.get("/").text
+
+
 def test_models_in_use(client, db):
     seed_demo(db)
 

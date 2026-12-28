@@ -64,7 +64,7 @@
       {% if i.analysis and i.analysis | length == 3 %}<p class="brief" data-copy="text">{{ i.analysis[0] }}</p>{% endif %}
       {% set why = i.expert.reason or i.expert.note %}{% if curated and why %}<p class="why">AI 專家：{{ why }}</p>{% endif %}
     </summary><div class="detail">
-    {{ p.meta(i.paper, i.withdrawn) }}
+    {{ p.meta(i.paper, i.withdrawn, i.added) }}
     {{ p.expert(i.expert) }}
     {% if i.analysis %}
     <section class="reason"><h3>中文分析 <span class="slot">只看摘要</span></h3>

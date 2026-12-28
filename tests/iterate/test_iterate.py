@@ -23,7 +23,17 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.iterate import expert, follow_up, learning, notify, proposals, status, versions, weekly
+from autolit.iterate import (
+    coverage,
+    expert,
+    follow_up,
+    learning,
+    notify,
+    proposals,
+    status,
+    versions,
+    weekly,
+)
 from autolit.llm.quota import QuotaWindow
 from autolit.ranking import backlog, embedding, prefilter
 from autolit.sources import SourceError, cloud
@@ -400,6 +410,7 @@ def flow(monkeypatch):
     )
     monkeypatch.setattr(sources, "enrich", lambda *a: 0)
     monkeypatch.setattr(sources, "recheck_withdrawn", lambda *a: None)
+    monkeypatch.setattr(coverage, "check", lambda db, settings, since, until: {"added": 0})
     monkeypatch.setattr(ranking, "recommend", recommend)
     monkeypatch.setattr(llm, "get_llm", lambda *a: FakeProvider({}))
     return calls
@@ -1355,3 +1366,19 @@ def test_status_tells_when_extra_reviews_failed(settings):
     entry = status._review(settings, steps, stats)
     assert (entry["state"], entry["code"]) == ("partial", "quota")
     assert "10 篇" in entry["message"] and "額度剩 9%" in entry["message"]
+
+
+def test_failed_coverage_check_never_affects_the_recommendation(settings, flow, monkeypatch):
+    def check(*a):
+        assert flow["recommend"] == 1  # 推薦已經完成
+        raise sources.SourceError("arXiv 連線失敗")
+
+    flow["fail"] = False
+    monkeypatch.setattr(coverage, "check", check)
+    run_id = iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert db.one("SELECT status FROM runs WHERE id = ?", (run_id,))["status"] == "done"
+        assert db.one("SELECT status FROM runs WHERE kind = 'daily'")["status"] == "done"
+        assert coverage.due(db, settings)  # 明天再試
+    step = saved_status(settings)["steps"]["coverage"]
+    assert (step["state"], step["code"]) == ("failed", "network")

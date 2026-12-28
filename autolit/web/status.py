@@ -17,6 +17,7 @@ STEPS = {
     "review": ("第二個模型複查", "這批推薦沒有經過複查，分數只來自第一個模型。"),
     "enrich": ("更新發表狀態", "推薦論文的發表狀態、引用數或撤回標示可能不是最新。"),
     "expert": ("AI 專家判斷", "部分推薦還沒有 AI 專家的判斷，下次執行會補。"),
+    "coverage": ("漏抓檢查", "這次沒有檢查關鍵字漏掉的論文，不影響每日推薦，明天會再試。"),
     "follow_up": ("研究方向追蹤", "這次沒有檢查新研究是否和你採用或保留的方向重疊，下次會再檢查。"),
     "recheck": ("研究方向重新查核", "有新論文可能已解決你的研究方向，還沒完成重新查核。"),
     "proposals": ("研究提案", "這次沒有新的研究方向。"),
@@ -215,6 +216,7 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "sources": sources,
         "quota": status.get("quota") or [],
         "backlog": status.get("backlog"),
+        "coverage": status.get("coverage"),
         **_models(status.get("models") or []),
         "backlog_why": CODES.get((status.get("backlog") or {}).get("code") or "", (None,))[0],
     }

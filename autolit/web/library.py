@@ -317,6 +317,11 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
     }
 
 
+def found_by_check(db: Database, paper_id: int) -> bool:
+    """主題關鍵字沒收到，由每週漏抓檢查補上的論文。"""
+    return db.one("SELECT 1 FROM coverage_papers WHERE paper_id = ?", (paper_id,)) is not None
+
+
 def old_papers(db: Database, paper_ids: list[int]) -> set[int]:
     rows = db.all(
         "SELECT p.id FROM papers p WHERE p.backlog = 1 AND p.id IN (SELECT value FROM json_each(?))",
@@ -368,6 +373,7 @@ def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[s
         "tier": row["tier"] if result else None,
         "topic": TOPICS.get(result.get("topic"), TOPICS["other"]) if result else None,
         "withdrawn": withdrawn,
+        "added": found_by_check(db, paper.id),
         "state": own,
         "expert": expert,
         "picks": picks,

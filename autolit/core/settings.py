@@ -71,6 +71,13 @@ class Backlog(_Section):
     judge: int = Field(ge=0)
 
 
+class Coverage(_Section):
+    """每週漏抓檢查。"""
+
+    limit: int = Field(ge=0)
+    model: str | None = None
+
+
 Effort = Literal["low", "medium", "high"]
 
 
@@ -104,6 +111,7 @@ class Settings(_Section):
     funnel: Funnel
     daily: Daily
     backlog: Backlog
+    coverage: Coverage
     llm: LLM
     embedding: Embedding
     web: Web

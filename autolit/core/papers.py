@@ -19,6 +19,7 @@ _FRESH = timedelta(days=30)
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
     "recommendations", "feedback", "calibration_items", "proposal_matches",
+    "coverage_papers",
 )  # fmt: skip
 
 

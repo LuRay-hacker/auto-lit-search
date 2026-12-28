@@ -193,6 +193,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
             {
                 "paper": paper,
                 "withdrawn": paper.id in withdrawn,
+                "added": library.found_by_check(db, paper.id),
                 "old": paper.id in old,
                 "rescued": paper.id in rescued,
                 "run": run,

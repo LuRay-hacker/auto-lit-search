@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from lxml import etree
 
-from autolit.core import Paper, PubStatus
+from autolit.core import Paper, PubStatus, Settings
 from autolit.core.text import says_withdrawn
 from autolit.sources.base import Batch, Context, Job, Record, TopicFilter
 from autolit.sources.http import Http, SourceError
@@ -65,6 +65,12 @@ def _fetch(ctx: Context) -> Batch:
                 batch.skip("不符合主題詞")
         start = end + timedelta(days=1)
     return batch
+
+
+def submitted(http: Http, settings: Settings, since: date, until: date) -> list[Record]:
+    """分類中指定日期的全部論文，不套用主題規則。"""
+    ctx = Context(settings, http, lambda job: since, until)
+    return search(http, build_query(ctx, since, until), keep=False)
 
 
 def build_query(ctx: Context, since: date, until: date) -> str:

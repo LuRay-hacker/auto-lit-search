@@ -184,6 +184,15 @@ def test_pages_keep_the_filters(client, db, monkeypatch):
     assert titles(client, "q=fabricated&page=3") == 2
 
 
+def test_paper_found_by_coverage_check_is_labelled(client, db, extra):
+    recommended = db.one("SELECT min(paper_id) FROM recommendations")[0]
+    assert "漏抓檢查補上" not in client.get("/").text + client.get("/library").text
+    for paper_id in (recommended, extra):
+        db.execute("INSERT INTO coverage_papers (paper_id, score) VALUES (?, 1)", (paper_id,))
+    assert "漏抓檢查補上</span>" in client.get("/").text
+    assert client.get("/library").text.count("漏抓檢查補上</span>") == 2
+
+
 def test_withdrawn_paper_is_labelled(client, db, extra):
     recommended = db.one("SELECT min(paper_id) FROM recommendations")[0]
     db.execute("UPDATE papers SET pub_status = 'preprint' WHERE id = ?", (recommended,))

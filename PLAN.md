@@ -91,6 +91,15 @@
 
 `sources` 的規則只影響收錄，不會給模型看。規則要通用，不為個別論文加詞。arXiv 取回四個分類的全部新論文（一週約 3,000 篇、4 次連線）再於本機挑選，不寫另一套查詢語法。
 
+**漏抓檢查**（使用者 2026-12-28 詢問會不會漏抓後新增）：每週由 `autolit/iterate/coverage.py` 重看一週份的全部 arXiv 新論文，補進切題但主題規則沒收到的。只用本機模型，不用訂閱額度；每週連線約 4 次。
+
+- 做法：先用向量排序（與已收錄論文的分類器、最接近的切題論文、主題描述，三項相加），前 300 篇再由 Ollama 的 `qwen3:8b` 回答是否切題，以「是」與「否」的機率差距和向量分數合併。直接要它打分數時幾乎都給 9 或 10 分，所以不用分數，也不取代正式評估。沒有這個模型時只用向量，狀態會註明。
+- 每次最多補 `coverage.limit` 篇（15 篇），分數還要高於兩成的已收錄論文。補進的算新論文，照正常流程評估，畫面標示「漏抓檢查補上」。
+- 不會越放越寬：補進的論文不當切題的例子，只有評為離題的會當反例。建議關鍵字只提示，不自動加入。
+- 檢查三天前為止的完整一週。放在推薦之後執行，失敗不影響推薦，隔天再試。很久沒開機時最多往前四週，一次補一週。
+- 離線試算（2026-12-01 至 07、18 至 24，共 5,803 篇）：補進 30 篇，由 Claude 讀標題與摘要分類，約 18 篇切題、7 篇相鄰、5 篇離題；只用向量時約 9 篇切題。規則本身估計收到八成多的切題論文，補進後約九成。樣本小，方法也是用同一批調整的，實際效果以狀態頁累計的評估結果為準。
+- 限制：只檢查 arXiv，不含會議名單與 OpenAlex。
+
 **會議年份**：設定只寫名稱，年份依日期推算：今年與前一年，11 月起加上隔年。名單尚未公開時丟出 `NotFound`，由執行狀態標示，不會每天重抓。
 
 **撤回**：arXiv 沒有撤回欄位，依備註判斷（`says_withdrawn`，2026-12-28 用 300 篇備註含 withdrawn 的論文調整過）。撤回的預印本照樣留在資料庫，但不列入候選，推薦過的在網頁標示。每天補資料時重新核對所有推薦過的 arXiv 論文。
@@ -288,6 +297,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `list_checks` | `sources` | 各會議名單何時查過還沒公開、何時第一次抓到內容 |
 | `evaluation_failures` | `ranking.backlog` | 舊論文評估失敗的天數 |
 | `feedback_models` | `iterate.expert` | 專家的每筆判斷使用的模型與用途（`daily`、`rescue` 補選、`backlog` 舊論文精選、`check` 抽查） |
+| `coverage_papers` | `iterate.coverage` | 漏抓檢查補進的論文，`near_id` 是當時最接近的切題論文 |
 | `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
 | `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence`。`reason_zh` 是三行：白話說明、論文做了什麼、系統推測的延伸方向（舊資料只有一行） |
@@ -332,11 +342,12 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 ```
 
 - `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，或該年沒有舉辦，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。沒輪到的日子，尚未公開的名單沿用上次的 `not_published`。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
-- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`recheck`（有論文可能已解決研究方向時，自動重查）、`proposals`（研究提案）、`backlog`（評估舊論文，當天之後的批次也更新這裡）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
+- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`coverage`（漏抓檢查，每週一次）、`follow_up`（研究方向追蹤）、`recheck`（有論文可能已解決研究方向時，自動重查）、`proposals`（研究提案）、`backlog`（評估舊論文，當天之後的批次也更新這裡）、`backup`（備份）、`notify`（Windows 通知，只有排程執行才會送）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
 - `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`ollama`（本機向量服務沒有啟動或缺少模型）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
 - `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
 - `models` 是各角色目前的模型：`fallback` 為真代表設定的模型不能用、改用備用的；`new_models` 是命令列工具列出、但設定裡還沒看過的模型。
 - `backlog` 是舊論文庫：`remaining` 還沒評估摘要的篇數、`evaluated` 今天評估幾篇、`limit` 依額度算出的今天名額、`code` 名額被縮減或中斷的原因、`days_left` 與 `finish_on` 是預計還要幾天與完成日期（有三天以上紀錄時依最近一週的實際速度）。看完後 `remaining`、`limit`、`days_left` 都是 0。
+- `coverage` 是漏抓檢查，還沒檢查過時為 `null`：最近一次的 `since`、`until`、`checked`（看過幾篇）、`caught`（規則收到幾篇）、`added`（補進幾篇）、`note`（有需要說明的才有）與 `suggestions`（`[{term, papers, weekly}]`），以及累計的 `total_added`、`judged`（已評估）、`relevant`（切題）。`caught_judged` 與 `caught_relevant` 是同一段期間規則收到的論文。
 
 **通知**：排程執行後送出一則 Windows 內建通知，每天最多一則。成功時寫推薦篇數與 AI 專家認為值得讀的篇數；失敗時先等自動重試，當天不再重試或超過 3 小時仍未完成才通知原因。點開會執行 `serve --open`：網頁沒開就先啟動，再開啟瀏覽器。第一次通知時在目前使用者的登錄檔登記顯示名稱與 `autolit:` 連結，`autolit schedule off` 會移除。
 

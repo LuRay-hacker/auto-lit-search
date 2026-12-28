@@ -19,12 +19,13 @@
    cd auto-lit-search
    ```
 
-2. 安裝程式與本地向量模型：
+2. 安裝程式與本地模型。`qwen3:8b` 約 5 GB，用來每週檢查有沒有漏抓論文；不安裝也能用，但補進的論文會比較不準：
 
    ```powershell
    uv sync
    npm install --prefix data/tools @openai/codex@0.180.0
    ollama pull qwen3-embedding:0.6b
+   ollama pull qwen3:8b
    uv run autolit init
    ```
 

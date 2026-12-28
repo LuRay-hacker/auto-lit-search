@@ -275,4 +275,13 @@ MIGRATIONS: list[str] = [
     INSERT INTO feedback_models SELECT feedback_id, model, purpose FROM old_models;
     DROP TABLE old_models;
     """,
+    # 8：每週漏抓檢查補進的論文。near_id 是當時最接近的切題論文
+    """
+    CREATE TABLE coverage_papers (
+        paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
+        near_id INTEGER REFERENCES papers (id) ON DELETE SET NULL,
+        score REAL NOT NULL,
+        added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    """,
 ]

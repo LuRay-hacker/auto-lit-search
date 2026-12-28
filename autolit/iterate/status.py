@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from autolit.core import Database, LLMError, Settings
+from autolit.iterate import coverage
 from autolit.sources import cloud
 
 VERSION = 1
@@ -22,6 +23,7 @@ STEPS = (
     "review",
     "enrich",
     "expert",
+    "coverage",
     "follow_up",
     "recheck",
     "proposals",
@@ -58,6 +60,7 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
         "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
         "backlog": _backlog(db, settings, steps.get("backlog") or {}),
+        "coverage": coverage.progress(db, settings),
         "models": _models(settings) if final else old.get("models", []),
     }
     db.execute(

@@ -26,7 +26,7 @@ from autolit.sources import (
     paperlists,
     proceedings,
 )
-from autolit.sources.base import Batch, Context, Source
+from autolit.sources.base import Batch, Context, Record, Source
 from autolit.sources.http import Http, NotFound, SourceError, prune_cache
 
 # 新增來源：寫好 jobs(ctx) 後在這裡登記。
@@ -219,6 +219,20 @@ def recheck_withdrawn(db: Database, settings: Settings) -> None:
         )
 
 
+def submitted(settings: Settings, since: date, until: date) -> list[Record]:
+    """arXiv 設定的分類中，指定日期的全部論文，不套用主題規則。供漏抓檢查使用。"""
+    with Http(settings.data_dir / "cache" / "http") as http:
+        return arxiv.submitted(http, settings, since, until)
+
+
+def add_missed(db: Database, records: list[Record]) -> list[int]:
+    """收錄漏抓檢查找到的 arXiv 論文，依序回傳編號。"""
+    return [
+        upsert_paper(db, r.paper, source="arxiv", external_id=r.external_id, raw=r.raw)[0]
+        for r in records
+    ]
+
+
 def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) -> int:
     papers = get_papers(db, dict.fromkeys(paper_ids))
     works = openalex.find_works(http, settings, papers)
@@ -325,12 +339,14 @@ def _same_title(db: Database, settings: Settings, http: Http, paper: Paper) -> l
 __all__ = [
     "SOURCES",
     "SourceError",
+    "add_missed",
     "enrich",
     "fetch",
     "get_fulltext",
     "imported",
     "needs_manual_pdf",
     "recheck_withdrawn",
+    "submitted",
 ]
 
 
