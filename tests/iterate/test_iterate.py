@@ -22,7 +22,7 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.iterate import expert, learning, notify, proposals, status, versions, weekly
+from autolit.iterate import expert, follow_up, learning, notify, proposals, status, versions, weekly
 from autolit.ranking import embedding, prefilter
 from autolit.sources import SourceError, cloud
 
@@ -880,3 +880,105 @@ def test_next_notification_gives_the_real_reason(settings, flow, toasts, monkeyp
         assert saved_status(settings)["steps"]["notify"]["code"] == "notifications_off"
         assert notify.after_run(db, settings, "daily", now=later)
         assert "額度" in toasts[0][1]
+
+
+def add_proposal(db, ids, status="adopted"):
+    body = {
+        "basis": "expert",
+        "gap": "g",
+        "hypothesis": "h",
+        "support": [
+            {"paper_id": i, "title": f"T{i}", "quote": ABSTRACT, "why": "w"} for i in ids[:3]
+        ],
+        "prior": [],
+        "search": {"date": "2026-12-01", "queries": ["passage conflict"], "found": 1, "scope": "s"},
+    }
+    return db.execute(
+        "INSERT INTO proposals (title, body, status, user_note) VALUES ('原題目', ?, ?, 'n')",
+        (json.dumps(body), status),
+    ).lastrowid
+
+
+def matcher(relation="partial", quote=ABSTRACT):
+    def reply(prompt):
+        data = json.loads(prompt[prompt.rindex('\n[{"direction"') :])
+        return {
+            "matches": [
+                {
+                    "direction": d["direction"],
+                    "paper": p["paper"],
+                    "relation": relation,
+                    "why_zh": "w",
+                    "quote": quote,
+                }
+                for d in data
+                for p in d["papers"]
+            ]
+        }
+
+    return FakeProvider(reply)
+
+
+def test_new_papers_are_compared_with_kept_directions_once(db, settings, monkeypatch):
+    ids = add_papers(db, 300)
+    kept, rejected = add_proposal(db, ids), add_proposal(db, ids, "rejected")
+    vectors = {pid: np.array([pid / 1000, 0.0], dtype=np.float32) for pid in ids}
+    monkeypatch.setattr(embedding, "paper_vectors", lambda db, s, wanted: vectors)
+    monkeypatch.setattr(embedding, "embed", lambda s, texts: np.array([[1.0, 0.0]]))
+    # 引句對不上的不存檔，之後會重新判定。
+    assert follow_up.track(db, settings, matcher(quote="this is not in the paper"))["compared"] == 0
+    model = matcher()
+    counts = follow_up.track(db, settings, model)
+    assert len(model.prompts) == 1 and counts == {"compared": 3, "partial": 3}
+    rows = db.all("SELECT * FROM proposal_matches")
+    # 只比對最接近的 1%，不含沒保留的方向。
+    assert {r["paper_id"] for r in rows} == set(ids[-3:])
+    assert {r["proposal_id"] for r in rows} == {kept} and rejected != kept
+    assert follow_up.track(db, settings, model) == {"compared": 0} and len(model.prompts) == 1
+
+
+def test_follow_up_runs_daily_and_is_announced(settings, flow, toasts, monkeypatch):
+    flow["fail"] = False
+    monkeypatch.setattr(
+        follow_up, "track", lambda *a: {"compared": 5, "partial": 1, "solves": 1, "related": 3}
+    )
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        assert saved_status(settings)["steps"]["follow_up"]["state"] == "skipped"
+        add_proposal(db, add_papers(db, 3), "kept")
+    iterate.run_weekly(settings, "daily")
+    assert saved_status(settings)["steps"]["follow_up"]["state"] == "ok"
+    with open_db(settings) as db:
+        assert notify.after_run(db, settings, "daily")
+    assert "2 篇論文和你保留的研究方向重疊" in toasts[0][1]
+
+
+def test_recheck_rewrites_and_keeps_the_old_version(db, settings, research):
+    pid = add_proposal(db, research["ids"])
+    near = add_papers(db, 1, start=70)[0]
+    db.execute(
+        "INSERT INTO proposal_matches (proposal_id, paper_id, relation, why_zh, quote, similarity, "
+        "model) VALUES (?, ?, 'partial', 'w', 'q', 0.7, 'm')",
+        (pid, near),
+    )
+    result = proposals.recheck(db, settings, research["model"], pid)
+    row = db.one("SELECT * FROM proposals WHERE id = ?", (pid,))
+    body = json.loads(row["body"])
+    assert result["result"] == "revised" and body["recheck"] == result
+    assert result["compared"] == ["Paper number 70"]
+    assert "Paper number 70" in research["prompts"][-1]
+    # 使用者的決定與備註不變。
+    assert (row["title"], row["status"], row["user_note"]) == ("改寫後", "adopted", "n")
+    old = db.one("SELECT * FROM proposal_revisions")
+    assert old["title"] == "原題目" and json.loads(old["body"])["gap"] == "g"
+
+
+def test_failed_recheck_only_leaves_a_note(db, settings, research):
+    pid = add_proposal(db, research["ids"])
+    research["verify"] = {"status": "solved"}
+    result = proposals.recheck(db, settings, research["model"], pid)
+    row = db.one("SELECT * FROM proposals WHERE id = ?", (pid,))
+    body = json.loads(row["body"])
+    assert result["result"] == "unsound" and "直接解法" in body["recheck"]["note"]
+    assert (row["title"], row["status"], body["gap"]) == ("原題目", "adopted", "g")
+    assert db.one("SELECT count(*) FROM proposal_revisions")[0] == 0

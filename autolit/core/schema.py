@@ -197,4 +197,25 @@ MIGRATIONS: list[str] = [
         imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     """,
+    # 4：研究方向的後續相近論文，以及重新查核前的舊版提案
+    """
+    CREATE TABLE proposal_matches (
+        proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+        paper_id INTEGER NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+        relation TEXT NOT NULL CHECK (relation IN ('solves', 'partial', 'related', 'unrelated')),
+        why_zh TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        similarity REAL NOT NULL,
+        model TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        PRIMARY KEY (proposal_id, paper_id)
+    );
+    CREATE TABLE proposal_revisions (
+        id INTEGER PRIMARY KEY,
+        proposal_id INTEGER NOT NULL REFERENCES proposals(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL CHECK (json_valid(body)),
+        replaced_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    """,
 ]

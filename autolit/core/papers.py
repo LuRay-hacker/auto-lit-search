@@ -15,7 +15,7 @@ _IDS = ("doi", "arxiv_id", "acl_id", "openalex_id")
 _FIELDS = tuple(name for name in Paper.model_fields if name != "id")
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
-    "recommendations", "feedback", "calibration_items",
+    "recommendations", "feedback", "calibration_items", "proposal_matches",
 )  # fmt: skip
 
 

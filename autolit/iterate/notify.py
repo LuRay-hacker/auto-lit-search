@@ -15,7 +15,7 @@ from xml.sax.saxutils import escape
 
 from autolit.core import Database, Settings
 from autolit.core.day import day_of
-from autolit.iterate import status
+from autolit.iterate import follow_up, status
 from autolit.iterate.schedule import run_powershell
 
 APP_ID = "autolit.papers"
@@ -126,6 +126,9 @@ def _finished(db: Database, steps: dict[str, Any]) -> tuple[str, str]:
     )
     title = f"今天推薦 {total} 篇論文" if total else "今天沒有達到推薦門檻的論文"
     body = f"AI 專家認為其中 {worth} 篇值得讀。" if worth else ""
+    found = (steps.get("follow_up") or {}).get("result") or {}
+    if close := sum(found.get(name, 0) for name in follow_up.ALERTS):
+        body += f"有 {close} 篇論文和你保留的研究方向重疊。"
     failed = sum("error" in step for step in steps.values())
     if failed:
         body += f"另有 {failed} 個步驟沒有完成。"

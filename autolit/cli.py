@@ -291,6 +291,22 @@ def propose(count: Annotated[int, typer.Option(min=1, help="提案數量")] = 3)
 
 
 @app.command()
+def recheck(
+    proposal: Annotated[int, typer.Argument(help="提案編號")],
+    paper: Annotated[list[str] | None, typer.Option(help="指定要比較的 arXiv 編號，可重複")] = None,
+) -> None:
+    """重新查核一個研究方向。成立就改寫並保留舊版，不成立只記下原因。"""
+    from autolit import llm
+    from autolit.iterate import exclusive, proposals
+
+    settings = load_settings()
+    with exclusive(settings), open_db(settings) as db:
+        model = llm.get_llm(settings, "primary")
+        result = proposals.recheck(db, settings, model, proposal, paper)
+    typer.echo("已改寫，舊版仍保留。" if result["result"] == "revised" else result["note"])
+
+
+@app.command()
 def doctor() -> None:
     """檢查模型工具、登入狀態與剩餘額度。"""
     from autolit import llm

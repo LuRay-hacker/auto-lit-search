@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from autolit.core import Database, QuotaExhausted, Settings, backup, open_db
 from autolit.core.day import day_of, day_start
-from autolit.iterate import expert, learning, proposals, status, versions
+from autolit.iterate import expert, follow_up, learning, proposals, status, versions
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
@@ -81,6 +81,12 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     lambda: expert.judge_new(
                         db, settings, llm.get_llm(settings, "reviewer"), recommended
                     ),
+                )
+            if follow_up.tracked(db):
+                role = "reviewer" if settings.llm.reviewer else "primary"
+                step(
+                    "follow_up",
+                    lambda: follow_up.track(db, settings, llm.get_llm(settings, role)),
                 )
             if _proposal_due(db):
                 step(

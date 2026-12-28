@@ -209,7 +209,9 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
             search.run(checks[index]["queries"][:4])
             search.retry()
             try:
-                body = _verify(db, settings, http, llm, drafts[index], checks[index], search, by_id)
+                body, _ = _verify(
+                    db, settings, http, llm, drafts[index], checks[index], search, by_id
+                )
             except QuotaExhausted:
                 raise
             except LLMError as exc:  # 只放棄這個方向，其他方向照常查核。
@@ -228,6 +230,85 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
     if not ids:
         raise error or LLMError("提出的方向都已有解法或無法成立，這次不產生提案")
     return ids
+
+
+def recheck(
+    db: Database,
+    settings: Settings,
+    llm: LLMProvider,
+    proposal_id: int,
+    arxiv_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """用目前的查核流程重查一個提案，回傳 body["recheck"]。
+
+    成立時改寫內容並保留舊版；不成立時內容不動，只記下原因。兩種情況都不改使用者的決定。
+    arxiv_ids 是指定要一起比較的論文。
+    """
+    from autolit.sources import arxiv
+    from autolit.sources.http import Http
+
+    row = db.one("SELECT * FROM proposals WHERE id = ?", (proposal_id,))
+    if row is None:
+        raise LLMError(f"沒有第 {proposal_id} 個提案")
+    old = json.loads(row["body"])
+    by_id = {p.id: p for p in get_papers(db, [s["paper_id"] for s in old["support"]])}
+    support = [{"id": s["paper_id"], "quote": s["quote"], "why": s["why"]} for s in old["support"]]
+    draft = {
+        "title": row["title"],
+        "gap": old["gap"],
+        "hypothesis": old["hypothesis"],
+        "support": _verified(support, by_id),
+        "queries": old["search"]["queries"][:5],
+    }
+    if len(draft["support"]) < MIN_SUPPORT:
+        raise LLMError("提案的依據論文已不足 3 篇，無法重查")
+    # 每日追蹤找到的重疊論文也要一起比較。
+    rows = db.all(
+        "SELECT paper_id FROM proposal_matches WHERE proposal_id = ? "
+        "AND relation IN ('solves', 'partial') ORDER BY relation = 'partial', similarity DESC",
+        (proposal_id,),
+    )
+    named = get_papers(db, [r["paper_id"] for r in rows])
+    with Http(settings.data_dir / "cache" / "http") as http:
+        if arxiv_ids:
+            named = [record.paper for record in arxiv.lookup(http, arxiv_ids)] + named
+        search = _Search(db, settings, http, 0, draft)
+        must = search.include(named)
+        search.cited_by(list(by_id.values()))
+        search.run(draft["queries"])
+        check = _check(db, llm, [draft], [search]).get(0)
+        if check is None:
+            raise LLMError("模型沒有回傳查核結果")
+        refs = [ref for ref in check["closest"] if ref in search.found]
+        search.cited_by([search.found[ref] for ref in refs[:_CLOSEST]])
+        search.run(check["queries"][:4])
+        search.retry()
+        check["closest"] = list(dict.fromkeys([*must[:_CLOSEST], *refs]))
+        body, problem = _verify(db, settings, http, llm, draft, check, search, by_id)
+    result = {
+        "date": date.today().isoformat(),
+        "result": "unsound" if problem else "revised",
+        "note": problem,
+        "compared": [p.title for p in named],
+    }
+    if problem:
+        db.execute(
+            "UPDATE proposals SET body = json_set(body, '$.recheck', json(?)) WHERE id = ?",
+            (json.dumps(result, ensure_ascii=False), proposal_id),
+        )
+        return result
+    title = body.pop("title")
+    body = {"basis": old["basis"], **body, "search": search.summary(), "recheck": result}
+    with db.tx():
+        db.execute(
+            "INSERT INTO proposal_revisions (proposal_id, title, body) VALUES (?, ?, ?)",
+            (proposal_id, row["title"], row["body"]),
+        )
+        db.execute(
+            "UPDATE proposals SET title = ?, body = ? WHERE id = ?",
+            (title, json.dumps(body, ensure_ascii=False), proposal_id),
+        )
+    return result
 
 
 def available_basis(db: Database) -> str:
@@ -272,6 +353,12 @@ def _verified(support: list[dict[str, Any]], papers: dict[int, Paper]) -> list[d
     return list(kept.values())
 
 
+def goal_vector(settings: Settings, title: str, gap: str, hypothesis: str) -> np.ndarray:
+    """研究方向的向量，用來找處理同一個問題的論文。"""
+    text = f"Instruct: {_TASK}\nQuery:{title}\n{gap}\n{hypothesis}"
+    return embedding.embed(settings, [text])[0]
+
+
 class _Search:
     """一個方向的檢索紀錄。ref 在多輪之間保持不變，模型才能引用。"""
 
@@ -280,7 +367,7 @@ class _Search:
     ) -> None:
         self._db, self._settings, self._http, self._index = db, settings, http, index
         self._support = {s["id"] for s in draft["support"]}
-        self._goal_text = f"{draft['title']}\n{draft['gap']}\n{draft['hypothesis']}"
+        self._goal_parts = (draft["title"], draft["gap"], draft["hypothesis"])
         self._refs: dict[str, str] = {}
         self._failed: list[list[str]] = []
         self._online = 0
@@ -289,6 +376,11 @@ class _Search:
         self.queries: list[str] = []
         self.found: dict[str, Paper] = {}
         self.scores: dict[str, float] = {}
+
+    def include(self, papers: list[Paper]) -> list[str]:
+        """加入指定的論文，回傳它們的 ref。"""
+        self._add(papers)
+        return [ref for p in papers if (ref := self._refs.get(_key(p)))]
 
     def cited_by(self, papers: list[Paper]) -> None:
         """加入引用這些論文的後續研究。後續研究最可能已經處理同一個缺口，用詞卻常常不同。"""
@@ -356,8 +448,7 @@ class _Search:
 
     def _goal(self) -> np.ndarray:
         if self._goal_vector is None:
-            text = f"Instruct: {_TASK}\nQuery:{self._goal_text}"
-            self._goal_vector = embedding.embed(self._settings, [text])[0]
+            self._goal_vector = goal_vector(self._settings, *self._goal_parts)
         return self._goal_vector
 
     def _nearest(self) -> list[Paper]:
@@ -485,8 +576,8 @@ def _verify(
     check: dict[str, Any],
     search: _Search,
     by_id: dict[int, Paper],
-) -> dict[str, Any] | None:
-    """讀依據論文與最接近研究的全文摘錄後改寫。不成立時回傳 None。"""
+) -> tuple[dict[str, Any] | None, str | None]:
+    """讀依據論文與最接近研究的全文摘錄後改寫。不成立時只回傳原因。"""
     found = search.top()
     found |= {ref: search.found[ref] for ref in check["closest"] if ref in search.found}
     # 第一輪認為最接近的先讀，再補上第二輪找到的相近論文。
@@ -514,18 +605,21 @@ def _verify(
     reply = complete_and_log(db, llm, prompt, VERIFY_SCHEMA, purpose="propose_verify").data
     levels = {item["id"]: item for item in reply["support"] if item["level"] != "none"}
     kept = [s for s in draft["support"] if s["id"] in levels]
-    if (
-        reply["status"] == "solved"
-        or reply["true_by_definition"]
-        or reply["undecidable"]
-        or len(kept) < MIN_SUPPORT
-        or all(levels[s["id"]]["level"] != "direct" for s in kept)
-    ):
-        return None
+    problem = None
+    if reply["status"] == "solved":
+        problem = "已有直接解法或結果"
+    elif reply["true_by_definition"]:
+        problem = "假設由定義就能推出，不需要實驗"
+    elif reply["undecidable"]:
+        problem = "可用的資料不足以判斷假設"
+    elif len(kept) < MIN_SUPPORT or all(levels[s["id"]]["level"] != "direct" for s in kept):
+        problem = "讀過全文後，支持這個缺口的論文不足"
+    if problem:
+        return None, f"{problem}。{reply['counter_evidence']}"
     with_text = {entry["id"] for entry in support if "excerpt" in entry}
     keys = ("title", "gap", "hypothesis", "status")
     rest = ("counter_evidence", "experiment", "resources", "risks")
-    return {
+    body = {
         **{key: reply[key] for key in keys},
         "support": [
             {
@@ -550,6 +644,7 @@ def _verify(
         ],
         **{key: reply[key] for key in rest},
     }
+    return body, None
 
 
 def _excerpt(http: Any, settings: Settings, paper: Paper) -> str | None:

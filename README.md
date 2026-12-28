@@ -68,6 +68,7 @@
 | `uv run autolit schedule status` | 查看自動執行的模式與下次檢查時間 |
 | `uv run autolit schedule off` | 關閉自動執行 |
 | `uv run autolit notify` | 送出一則測試通知。每日流程完成後會自動通知，每天最多一則 |
+| `uv run autolit recheck 1` | 重新查核第 1 個研究方向，改寫時保留舊版；`--paper 2611.05720` 可指定要比較的論文 |
 | `uv run autolit backup` | 立刻備份資料庫 |
 | `uv run autolit recover` | 列出備份；加上檔名或 `latest` 就還原，還原前會保存目前內容 |
 | `uv run autolit evaluate` | 用 AI 專家的判斷（和你的標記，若有）回測推薦準度 |

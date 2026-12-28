@@ -276,6 +276,8 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `calibration_items` | M2 | 介面依 `position` 顯示，標記完成前不顯示分數與 `stratum` |
 | `feedback` | M4 | 只新增不修改；`rater` 是 `user` 或 `expert`，每次寫入該標記者對該論文的完整狀態 |
 | `proposals` | M5 新增，M4 更新 `status`、`user_note`、`decided_at` | 新增時一律是 `pending` |
+| `proposal_matches` | M5 | 每日追蹤的判定，同一組只判定一次。`relation`：`solves`（已直接解決）、`partial`（部分重疊）、`related`（只是相關）、`unrelated`。只有前兩種需要提醒使用者 |
+| `proposal_revisions` | M5 | 重新查核改寫前的舊版 `title` 與 `body` |
 | `ranker_versions` | M5 | 同時只有一個 `active` |
 | `llm_calls` | M0 的 `complete_and_log` | 各模組一律透過它呼叫模型 |
 
@@ -320,6 +322,11 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 - `status`：`partial`（已有部分解法）或 `not_found`（本次檢索範圍內未找到直接解法）。
 - `prior`：`[{title, url, difference, fulltext}]`，`url` 可能是 `null`。
 - `search`：`{date, queries, found, scope}`。
+- `recheck`：重新查核過才有，`{date, result, note, compared}`。`result` 是 `revised`（已改寫，舊版在 `proposal_revisions`）或 `unsound`（重查後認為不成立，內容不動，`note` 是原因，介面要醒目提示）；`compared` 是指定比較的論文標題。
+
+**研究方向追蹤**：每日流程的 `follow_up` 步驟，把使用者採用或保留的提案與資料庫比對。先用向量取整個資料庫中最接近的 1%，扣除依據論文、提案時已比較過和判定過的，一次最多 16 組，由複查模型在一次呼叫內判定，引句要能在摘要中找到。沒有新的相近論文就不呼叫模型。2026-12-28 實測 16 組用掉 Gemini 每週額度約 1%，已知相近的 arXiv 2611.05720 判為部分重疊，其他 15 組是只是相關。
+
+`uv run autolit recheck <編號>` 用現行查核流程重查一個提案，會一併比較追蹤到的重疊論文，不改變使用者的決定。
 
 ### 各模組驗收
 
