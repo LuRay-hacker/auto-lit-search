@@ -6,23 +6,7 @@
 {% set level = {"direct": "直接支持", "indirect": "間接支持"}.get(source.level) %}
 {% if level or source.fulltext is defined %}<p class="meta">{% if level %}<span class="status">{{ level }}</span>{% endif %}{% if source.fulltext is defined %}<span>{{ "讀過全文摘錄" if source.fulltext else "只看摘要" }}</span>{% endif %}</p>{% endif %}
 {% endmacro %}
-{% block main %}
-<div class="heading"><div><h1>研究方向</h1><p>系統從論文整理出的提案，是否採用由你決定。</p></div></div>
-{% if not items %}
-<section class="empty">
-  <h2>還沒有研究提案</h2>
-  <p>執行下面的指令就會產生。每個提案都會附上論文依據，並另外尋找反證。</p>
-  <pre>uv run autolit propose</pre>
-</section>
-{% endif %}
-{% for item in items %}
-{% set b = item.body %}
-<article class="paper proposal" data-endpoint="/api/proposals/{{ item.id }}">
-  <div class="body">
-    <h2>{{ item.title }}</h2>
-    <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
-    {% if b.basis == "recommendations" %}<p class="weak">判斷為「值得讀」的論文還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
-    {% if b.basis == "expert" %}<p class="weak">依 AI 專家判斷值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
+{% macro content(b) %}
     {% if "範圍較小" in b.search.scope %}<p class="weak">這次有部分檢索沒有成功，範圍較小，可能漏掉已經解決這個問題的研究。採用前請自行再查一次。</p>{% endif %}
     <h3>共同缺口</h3><p>{{ b.gap }}</p>
     <h3>可驗證的假設</h3><p>{{ b.hypothesis }}</p>
@@ -39,6 +23,41 @@
       <h3>可能失敗的原因</h3><p>{{ b.risks }}</p>
     </details>
     <p class="scope">檢索範圍：{{ b.search.scope }}，{{ b.search.date }}，找到 {{ b.search.found }} 篇。檢索詞：<span lang="en">{{ b.search["queries"] | join("; ") }}</span></p>
+{% endmacro %}
+{% block main %}
+<div class="heading"><div><h1>研究方向</h1><p>系統從論文整理出的提案，是否採用由你決定。</p></div></div>
+{% if not items %}
+<section class="empty">
+  <h2>還沒有研究提案</h2>
+  <p>執行下面的指令就會產生。每個提案都會附上論文依據，並另外尋找反證。</p>
+  <pre>uv run autolit propose</pre>
+</section>
+{% endif %}
+{% for item in items %}
+{% set b = item.body %}
+<article class="paper proposal" data-endpoint="/api/proposals/{{ item.id }}">
+  <div class="body">
+    <h2>{{ item.title }}</h2>
+    <p class="meta"><span class="status">{{ "已有部分解法" if b.status == "partial" else "在本次檢索範圍內未找到直接解法" }}</span><span>{{ item.created_at | local_time }}</span></p>
+    {% if b.recheck and b.recheck.result == "unsound" %}
+    <div class="notice"><p><strong>重新查核後認為這個方向不成立（{{ b.recheck.date }}）</strong></p><p>{{ b.recheck.note }}</p><p>以下保留原本的內容，你的決定也沒有更動。</p></div>
+    {% elif b.recheck %}
+    <p class="notice info">這個方向在 {{ b.recheck.date }} 重新查核並改寫，以下是新版。{% if item.decided_on_old %}你的決定是看舊版時做的，系統沒有更動。{% endif %}</p>
+    {% endif %}
+    {% if item.matches %}
+    <section class="matches"><h3>可能相關的新研究（{{ item.matches | length }} 篇）</h3>
+      <p class="scope">追蹤這個方向時找到的論文。以下判斷只看摘要，不一定正確。</p>
+      {% for m in item.matches %}<div class="source"><p class="meta"><span class="status {{ "claimed" if m.relation == "solves" }}">{{ "可能已經解決這個問題" if m.relation == "solves" else "可能有部分重疊" }}</span>{% if m.withdrawn %}<span>這篇論文已撤回</span>{% endif %}<span>{{ m.created_at | local_time }} 找到</span></p>
+      {% if m.paper.landing_url %}<a href="{{ m.paper.landing_url }}" target="_blank" rel="noopener noreferrer" lang="en">{{ m.paper.title }}</a>{% else %}<strong lang="en">{{ m.paper.title }}</strong>{% endif %}
+      <p>{{ m.why_zh }}</p><blockquote><span lang="en">{{ m.quote }}</span><cite>摘要原文</cite></blockquote></div>{% endfor %}
+    </section>
+    {% endif %}
+    {% if b.basis == "recommendations" %}<p class="weak">判斷為「值得讀」的論文還太少，這個提案改用推薦過的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {% if b.basis == "expert" %}<p class="weak">依 AI 專家判斷值得讀的論文整理，不一定符合你的偏好。</p>{% endif %}
+    {{ content(b) }}
+    {% for old in item.revisions %}
+    <details class="old"><summary>舊版：{{ old.title }}（{{ old.replaced_at | local_time }} 前）</summary>{{ content(old.body) }}</details>
+    {% endfor %}
     <label class="note">理由（可不填，離開欄位時自動儲存）
       <textarea data-text="note" rows="2" maxlength="5000">{{ item.note or "" }}</textarea>
     </label>

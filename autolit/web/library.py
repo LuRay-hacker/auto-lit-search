@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime
 from typing import Any, Literal
@@ -119,8 +120,15 @@ def _item(db: Database, paper_id: int, withdrawn: bool) -> dict[str, Any]:
         "WHERE r.paper_id = ? AND runs.status = 'done' ORDER BY r.id DESC",
         (paper_id,),
     )
+    row = db.one(
+        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
+        "ORDER BY id DESC LIMIT 1",
+        (paper_id,),
+    )
     return {
         "paper": paper,
+        # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
+        "analysis": json.loads(row["result"])["reason_zh"].split("\n") if row else None,
         "withdrawn": withdrawn,
         "state": own,
         "expert": expert,

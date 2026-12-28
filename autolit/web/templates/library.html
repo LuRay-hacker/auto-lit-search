@@ -28,9 +28,21 @@
       <p class="tags"><span>{{ i.paper.pub_status.label }}{% if i.paper.venue %} · {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %} · {{ i.paper.published_at or i.paper.year }}{% endif %}</span></p>
       <h3 class="title" lang="en">{{ i.paper.title }}</h3>
       <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% else %}<span class="tag">沒有推薦</span>　{{ i.why_not }}{% endif %}</p>
+      {% if i.analysis and i.analysis | length == 3 %}<p>{{ i.analysis[0] }}</p>{% endif %}
     </summary>
     {{ p.meta(i.paper, i.withdrawn) }}
     {{ p.expert(i.expert) }}
+    {% if i.analysis %}
+    <section class="reason"><h3>中文分析 <span class="slot">只看摘要</span></h3>
+      {% if i.analysis | length == 3 %}
+      <h4>論文做了什麼</h4><p>{{ i.analysis[1] }}</p>
+      <div class="guess"><h4>系統推測可以怎麼延伸（不是論文的結論）</h4><p>{{ i.analysis[2] }}</p></div>
+      {% else %}
+      <p>{{ i.analysis | join(" ") }}</p>
+      <p class="guess">後半段的延伸建議（「可……」）是系統的推測，不是論文的結論。</p>
+      {% endif %}
+    </section>
+    {% elif i.state.reading_state == "later" and i.paper.abstract and not i.withdrawn %}<p class="scope">還沒有中文分析，之後的每日流程會在額度足夠時補上。</p>{% endif %}
     {% if i.picks %}<p>推薦紀錄：{% for r in i.picks %}<a href="/runs/{{ r.run_id }}">{{ r.created_at | local_time }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
     <p class="abstract" lang="en">{{ i.paper.abstract or "（沒有摘要）" }}</p>
     <div class="links">{{ p.links(i.paper) }}</div>

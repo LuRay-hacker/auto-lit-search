@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from autolit.core import Paper, PubStatus, upsert_paper
@@ -140,3 +142,25 @@ def test_withdrawn_paper_is_labelled(client, db, extra):
     assert library.count("已撤回</span>") == 2
     assert "作者或 arXiv 已撤回這篇論文</" in library
     assert "論文已撤回</span>" in client.get("/").text
+
+
+def test_shows_chinese_analysis_of_the_abstract(client, db, extra):
+    def page() -> str:
+        return client.get("/library?q=zebra").text
+
+    assert "中文分析" not in page()
+    client.post(
+        f"/api/papers/{extra}/feedback", json={"context": "weekly", "reading_state": "later"}
+    )
+    assert "還沒有中文分析" in page()
+    for version, reason in [("1", "舊的一行"), ("2", "白話\n做法\n延伸")]:
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', 'x', 'x', ?, ?)",
+            (extra, version, json.dumps({"reason_zh": reason})),
+        )
+        html = page()
+        assert "還沒有中文分析" not in html and "只看摘要" in html
+        assert ("舊的一行" in html) is (version == "1")
+    summary, details = html.split("</summary>", 1)
+    assert "白話" in summary and "做法" in details and "延伸" in details.split("系統推測")[1]

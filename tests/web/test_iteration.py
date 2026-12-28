@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from autolit import iterate
 from autolit.ranking.errors import RankingError
 
@@ -120,3 +122,59 @@ def test_marking_pages_do_not_reveal_ranker_version(client, db):
     db.execute("UPDATE recommendations SET ranker_version_id = 777 WHERE position < 5")
     assert (client.get("/").text, client.get("/calibration").text) == before
     assert "機密版本" not in before[0] + before[1]
+
+
+def recheck(result: str, note: str | None = None) -> dict:
+    return {"date": "2026-12-28", "result": result, "note": note, "compared": []}
+
+
+def test_revised_proposal_shows_new_version_and_keeps_old(client, db):
+    proposal_id = seed_proposal(db, gap="新缺口", recheck=recheck("revised"))
+    plain_id = seed_proposal(db)
+    old = json.loads(db.one("SELECT body FROM proposals WHERE id = ?", (plain_id,))[0])
+    db.execute(
+        "INSERT INTO proposal_revisions (proposal_id, title, body, replaced_at) "
+        "VALUES (?, '舊題目', ?, '2026-12-28T02:00:00Z')",
+        (proposal_id, json.dumps({**old, "gap": "舊缺口"})),
+    )
+    db.execute(
+        "UPDATE proposals SET status = 'adopted', decided_at = '2026-12-28T01:00:00Z' WHERE id = ?",
+        (proposal_id,),
+    )
+    plain, revised = client.get("/proposals").text.split("<article")[1:]
+    assert "重新查核並改寫" in revised and "看舊版時做的" in revised
+    assert revised.index("新缺口") < revised.index("舊版：舊題目") < revised.index("舊缺口")
+    assert "重新查核" not in plain and "舊版：" not in plain
+    # 看過新版後重新決定，就不必再提醒。
+    db.execute("UPDATE proposals SET decided_at = '2026-12-28T03:00:00Z' WHERE status = 'adopted'")
+    assert "看舊版時做的" not in client.get("/proposals").text
+
+
+def test_unsound_proposal_is_highlighted(client, db):
+    seed_proposal(db, recheck=recheck("unsound", "假設由定義就能推出"))
+    html = client.get("/proposals").text
+    notice = html.split('<div class="notice">')[1].split("</div>")[0]
+    assert "認為這個方向不成立" in notice and "假設由定義就能推出" in notice
+    assert "重新查核並改寫" not in html
+
+
+def test_new_overlapping_research(client, db):
+    seed_demo(db)
+    proposal_id = seed_proposal(db)
+    assert "可能相關的新研究" not in client.get("/proposals").text
+    relations = {4: "partial", 5: "solves", 6: "related", 7: "unrelated", 8: "partial"}
+    for paper_id, relation in relations.items():
+        db.execute(
+            "INSERT INTO proposal_matches (proposal_id, paper_id, relation, why_zh, quote, "
+            "similarity, model) VALUES (?, ?, ?, ?, ?, 0.5, 'x')",
+            (proposal_id, paper_id, relation, f"<b>原因{paper_id}</b>", f"quote-{paper_id}"),
+        )
+    # 重新查核時比較過的，已列在最接近的研究。
+    title = db.one("SELECT title FROM papers WHERE id = 8")[0]
+    prior = json.dumps([{"title": title, "url": None, "difference": "已比較"}])
+    db.execute("UPDATE proposals SET body = json_set(body, '$.prior', json(?))", (prior,))
+    html = client.get("/proposals").text
+    assert "可能相關的新研究（2 篇）" in html and "判斷只看摘要" in html
+    assert html.index("可能已經解決這個問題") < html.index("原因5") < html.index("可能有部分重疊")
+    assert "quote-4" in html and "&lt;b&gt;原因4" in html
+    assert not any(f"原因{i}" in html for i in (6, 7, 8))

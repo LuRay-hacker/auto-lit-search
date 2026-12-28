@@ -7,7 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from autolit.core import Database
+from autolit.core import Database, get_paper, withdrawn_papers
+from autolit.core.text import title_key
 
 METHODS = {
     "current": "目前版本",
@@ -29,9 +30,41 @@ class DecisionIn(BaseModel):
 def proposals(db: Database) -> list[dict[str, Any]]:
     """尚未決定的排在前面，其餘由新到舊。"""
     rows = db.all("SELECT * FROM proposals ORDER BY status <> 'pending', id DESC")
-    return [
-        {**dict(row), "body": json.loads(row["body"]), "note": row["user_note"]} for row in rows
+    withdrawn = withdrawn_papers(db)
+    return [_proposal(db, row, withdrawn) for row in rows]
+
+
+def _proposal(db: Database, row: Any, withdrawn: set[int]) -> dict[str, Any]:
+    body = json.loads(row["body"])
+    # 最新的舊版在前。目前的題目與內容已經是修訂後的版本。
+    revisions = [
+        {**dict(old), "body": json.loads(old["body"])}
+        for old in db.all(
+            "SELECT * FROM proposal_revisions WHERE proposal_id = ? ORDER BY id DESC", (row["id"],)
+        )
     ]
+    # 重新查核時已經比較過的，會列在最接近的研究，不必再提醒。
+    known = {title_key(prior["title"]) for prior in body["prior"]}
+    matches = [
+        {**dict(match), "paper": paper, "withdrawn": paper.id in withdrawn}
+        for match in db.all(
+            "SELECT * FROM proposal_matches WHERE proposal_id = ? "
+            "AND relation IN ('solves', 'partial') "
+            "ORDER BY relation = 'partial', created_at DESC, similarity DESC",
+            (row["id"],),
+        )
+        if (paper := get_paper(db, match["paper_id"])) and title_key(paper.title) not in known
+    ]
+    return {
+        **dict(row),
+        "body": body,
+        "note": row["user_note"],
+        "revisions": revisions,
+        "decided_on_old": bool(
+            revisions and row["decided_at"] and row["decided_at"] < revisions[0]["replaced_at"]
+        ),
+        "matches": matches,
+    }
 
 
 def decide(db: Database, proposal_id: int, change: DecisionIn) -> dict[str, Any] | None:
