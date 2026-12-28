@@ -27,30 +27,24 @@ def collect(db, i, *, source="paperlists", published=False, **fields):
 @pytest.mark.parametrize("published", [False, True])
 def test_recently_released_papers_are_new(db, days, backlog, published):
     day = TODAY - timedelta(days=days)
-    db.execute(
-        "INSERT INTO editions VALUES ('paperlists', 'SIGIR X', ?, '1970-01-01T00:00:00Z')",
-        (day.year,),
-    )
-    fields = {"venue": "SIGIR X", "year": day.year} if published else {}
-    assert collect(db, 1, published=published, published_at=day, **fields) == backlog
+    assert collect(db, 1, published=published, published_at=day) == backlog
 
 
-def test_new_conference_list_is_new_but_later_additions_are_not(db):
-    listed = {"published": True, "venue": "ICLR X", "year": TODAY.year}
-    assert [collect(db, i, **listed) for i in range(3)] == [0, 0, 0]
-    db.execute("UPDATE editions SET first_seen = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-20 days')")
-    assert collect(db, 5, **listed) == 1
-    # 太早的年份不算剛公布，例如新增會議時補抓的。
-    assert collect(db, 6, published=True, venue="COLM X", year=TODAY.year - 2) == 1
-    # 期刊整年陸續刊登。
-    db.execute("INSERT INTO editions VALUES ('acl', 'TACL 1', ?, '1970-01-01')", (TODAY.year,))
-    assert collect(db, 7, source="acl", published=True, venue="TACL 1", year=TODAY.year) == 0
+def test_conference_without_a_date_is_old_unless_just_announced(db):
+    assert collect(db, 1, published=True, venue="ICLR X", year=TODAY.year) == 1
+
+
+def test_day_seen_by_the_cloud_decides(db):
+    # 電腦兩個月沒開，雲端當時抓到的仍是新論文。
+    released = TODAY - timedelta(days=60)
+    paper = Paper(title="A", authors=["B"], published_at=released)
+    upsert_paper(db, paper, source="arxiv", external_id="1", seen=released + timedelta(days=2))
+    assert db.one("SELECT backlog FROM papers")[0] == 0
 
 
 def test_zone_does_not_change_after_publication(db):
     day = TODAY - timedelta(days=3)
     assert collect(db, 1, source="arxiv", published_at=day, arxiv_id="2601.00001") == 0
-    db.execute("INSERT INTO editions VALUES ('acl', 'ACL X', ?, '1970-01-01')", (TODAY.year,))
     fields = {"venue": "ACL X", "year": TODAY.year, "arxiv_id": "2601.00001"}
     assert collect(db, 1, source="acl", published=True, **fields) == 0
     assert db.one("SELECT count(*) FROM papers")[0] == 1
@@ -83,6 +77,3 @@ def test_existing_papers_are_sorted_by_the_same_rule(settings, monkeypatch):
         assert [r[0] for r in db.all("SELECT backlog FROM papers ORDER BY id")] == [
             backlog for *_, backlog in rows
         ]
-        assert tuple(db.one("SELECT * FROM editions")) == (
-            "s", "ICLR 2026", 2026, "1970-01-01T00:00:00Z",
-        )  # fmt: skip

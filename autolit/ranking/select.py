@@ -41,25 +41,21 @@ def select(
     *,
     challenger: list[int] | None = None,
     seed: int = 0,
-    recent: list[Candidate] | None = None,
 ) -> Selection:
-    """active 與 challenger 是新舊版本各自由高到低的排序。recent 是也要計入多樣性上限的近期推薦。"""
+    """active 與 challenger 是新舊版本各自由高到低的排序。"""
     out = Selection()
-    recent = recent or []
     ranked_slots = limit - min(funnel.explore, limit // 2)
 
     if challenger is None:
-        kept, blocked = _limit(candidates, active, funnel, ranked_slots, recent)
+        kept, blocked = _limit(candidates, active, funnel, ranked_slots)
         out.picked = [Pick(pid, "ranked", "active") for pid in kept]
         out.rejected.update(blocked)
     else:
-        out.picked = _interleaved(
-            candidates, active, challenger, funnel, ranked_slots, seed, recent
-        )
+        out.picked = _interleaved(candidates, active, challenger, funnel, ranked_slots, seed)
 
     # 探索只看排名在前段的論文，優先選還沒出現的主題群與離主題較遠者。
     chosen = [p.paper_id for p in out.picked]
-    before = recent + [candidates[pid] for pid in chosen]
+    before = [candidates[pid] for pid in chosen]
     seen_topics = {c.topic for c in before}
     rest = [pid for pid in active if pid not in chosen][: limit * 2]
     middle = np.median([candidates[pid].topic_similarity for pid in active]) if active else 0
@@ -135,19 +131,16 @@ def _interleaved(
     funnel: Funnel,
     count: int,
     seed: int,
-    recent: list[Candidate],
 ) -> list[Pick]:
     """兩版各自套用上限後輪流選文。合併後若超過上限，移除該篇再重選。"""
     dropped: set[int] = set()
     while True:
         orders = [
-            _limit(candidates, [p for p in order if p not in dropped], funnel, len(order), recent)[
-                0
-            ]
+            _limit(candidates, [p for p in order if p not in dropped], funnel, len(order))[0]
             for order in (active, challenger)
         ]
         mixed = interleave(*orders, count, seed)
-        _, blocked = _limit(candidates, [pid for pid, _ in mixed], funnel, count, recent)
+        _, blocked = _limit(candidates, [pid for pid, _ in mixed], funnel, count)
         if not blocked:
             return [Pick(pid, "ranked", source) for pid, source in mixed]
         dropped.add(next(iter(blocked)))

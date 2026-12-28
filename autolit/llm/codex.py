@@ -36,12 +36,14 @@ class CodexProvider:
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.llm.models.get("codex") or DEFAULT_MODEL
+        self._effort = settings.llm.effort
         self._timeout = settings.llm.timeout_seconds
         self._exe = find_codex(settings)
         self._quota = QuotaGuard(self.quota)
         self._account_ok = False
 
-    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+    def complete_json(self, prompt: str, schema: dict[str, Any], *, purpose: str = "") -> LLMResult:
+        effort = self._effort.get(purpose, "medium")
         self._check_account()
         self._quota.check()
         started = time.monotonic()
@@ -52,6 +54,7 @@ class CodexProvider:
             args = [
                 str(self._exe), "exec", "--json", "--ephemeral", "--ignore-user-config",
                 "--skip-git-repo-check", "--sandbox", "read-only", "--model", self.model,
+                "--config", f'model_reasoning_effort="{effort}"',
                 "--output-schema", str(folder / "schema.json"),
                 "--output-last-message", str(folder / "answer.json"), "-",
             ]  # fmt: skip
@@ -74,6 +77,7 @@ class CodexProvider:
             seconds=time.monotonic() - started,
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            effort=effort,
         )
 
     def _check_account(self) -> None:
@@ -84,6 +88,10 @@ class CodexProvider:
         if account.get("type") != "chatgpt":
             raise LLMError("Codex 不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
         self._account_ok = True
+
+    def models(self) -> list[str]:
+        reply = _rpc(self._exe, "model/list", {"includeHidden": False})
+        return [m["model"] for m in reply.get("data", []) if isinstance(m, dict) and "model" in m]
 
     def quota(self) -> list[QuotaWindow]:
         reply = _rpc(self._exe, "account/rateLimits/read")

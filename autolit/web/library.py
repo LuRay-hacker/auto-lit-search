@@ -16,8 +16,6 @@ from autolit.core.day import day_of
 from autolit.web import feedback
 
 PAGE_SIZE = 50
-# 舊論文精選：摘要評分（新穎加延伸空間，滿分 20）的門檻，還要 AI 專家判斷值得讀。
-PICK_SCORE = 18
 PICKS_SIZE = 100
 # 新穎與延伸空間都達到這個分數才是「優先看」，其中一項較低的是「值得看」。
 FIRST_EACH = 9
@@ -180,9 +178,9 @@ _EVALUATED = """
 """
 _SCORE = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
 _RELEVANCE = "json_extract(e.result, '$.relevance')"
-# 精選與等待確認共用的條件。已撤回和已讀的不列入。
+# 精選與等待確認共用的條件，要和 ranking.backlog.to_judge 一致。已撤回和已讀的不列入。
 _CURATED = f"""
-    json_extract(e.result, '$.grounded') AND {_SCORE} >= {PICK_SCORE}
+    json_extract(e.result, '$.grounded') AND {_SCORE} >= :pick_score
     AND {_RELEVANCE} >= :min_relevance
     AND p.id NOT IN (SELECT value FROM json_each(:withdrawn))
     AND p.id NOT IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = 'read')
@@ -235,6 +233,7 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
             **values,
             "primary": settings.llm.primary,
             "min_relevance": settings.funnel.min_relevance,
+            "pick_score": settings.backlog.min_quality,
             "withdrawn": json.dumps(sorted(withdrawn)),
         }
 

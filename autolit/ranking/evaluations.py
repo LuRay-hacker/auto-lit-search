@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 from collections.abc import Callable
@@ -12,6 +13,10 @@ from typing import Any
 from autolit.core import Database, LLMProvider, Settings, open_db, quote_in_text
 
 PARALLEL = 3
+# 換算兩個模型的尺度至少要幾篇兩邊都評過的論文，以及一次重評幾篇。
+MIN_LINKS = 20
+_LINKS = 30
+_SCALES = ("relevance", "novelty", "extension")
 
 
 def load(
@@ -23,7 +28,69 @@ def load(
         (stage, llm.name, llm.model, version),
     )
     wanted = set(paper_ids)
-    return {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
+    found = {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
+    if stage == "abstract" and len(found) < len(wanted):
+        found |= _from_other_models(db, llm, version, wanted - set(found))
+    return found
+
+
+def _from_other_models(
+    db: Database, llm: LLMProvider, version: str, wanted: set[int]
+) -> dict[int, dict[str, Any]]:
+    """換模型後沿用舊模型的摘要評估，並依兩個模型都評過的論文換算成目前的尺度。"""
+    pairs = _pairs(db, llm, version)
+    rows = db.all(
+        "SELECT paper_id, model, result FROM evaluations WHERE stage = 'abstract' "
+        "AND provider = ? AND model <> ? AND prompt_version = ? ORDER BY id",
+        (llm.name, llm.model, version),
+    )
+    shift: dict[str, dict[str, float]] = {}
+    for model, both in pairs.items():
+        if len(both) >= MIN_LINKS:
+            shift[model] = {
+                key: sum(new[key] - old[key] for old, new in both) / len(both) for key in _SCALES
+            }
+    found = {}
+    for row in rows:
+        if row["paper_id"] in wanted:
+            result = json.loads(row["result"])
+            moved = shift.get(row["model"], {})
+            found[row["paper_id"]] = result | {
+                key: min(10.0, max(0.0, result[key] + value)) for key, value in moved.items()
+            }
+    return found
+
+
+def _pairs(db: Database, llm: LLMProvider, version: str) -> dict[str, list[tuple[dict, dict]]]:
+    rows = db.all(
+        "SELECT a.model, a.result AS old, b.result AS new FROM evaluations a "
+        "JOIN evaluations b ON b.paper_id = a.paper_id AND b.stage = a.stage "
+        "AND b.provider = a.provider AND b.prompt_version = a.prompt_version AND b.model = ? "
+        "WHERE a.stage = 'abstract' AND a.provider = ? AND a.model <> ? AND a.prompt_version = ?",
+        (llm.model, llm.name, llm.model, version),
+    )
+    pairs: dict[str, list[tuple[dict, dict]]] = {}
+    for row in rows:
+        pairs.setdefault(row["model"], []).append((json.loads(row["old"]), json.loads(row["new"])))
+    return pairs
+
+
+def to_link(db: Database, llm: LLMProvider, version: str) -> list[int]:
+    """換模型後要重評的少量論文，用來換算兩個模型的尺度。沒有換模型或已經足夠時是空的。"""
+    rows = db.all(
+        "SELECT model, group_concat(paper_id) AS ids, count(*) AS n FROM evaluations "
+        "WHERE stage = 'abstract' AND provider = ? AND model <> ? AND prompt_version = ? "
+        "GROUP BY model",
+        (llm.name, llm.model, version),
+    )
+    pairs = _pairs(db, llm, version)
+    chosen: list[int] = []
+    for row in rows:
+        # 舊評估很少時不值得換算。
+        if row["n"] >= 100 and len(pairs.get(row["model"], [])) < MIN_LINKS:
+            ids = sorted(int(pid) for pid in row["ids"].split(","))
+            chosen += random.Random(row["model"]).sample(ids, _LINKS)
+    return chosen
 
 
 def store(

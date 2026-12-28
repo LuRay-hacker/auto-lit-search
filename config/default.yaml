@@ -77,21 +77,26 @@ funnel:
 
 # 每日模式：看完所有新論文的摘要，達到門檻的都推薦。以下是每天的上限，用來控制額度消耗。
 daily:
-  # 最多評估幾篇摘要，處理不完的新論文留到隔天。
+  # 平常最多評估幾篇新論文的摘要。積壓時（例如會議名單剛公布）最多增加到 evaluate_most。
+  # 處理不完的留到隔天。
   evaluate: 30
-  # 另外評估幾篇還沒看過的頂會論文，不佔新論文的名額。剩餘額度少時會自動減少。
-  backlog_evaluate: 40
-  # 新論文積壓時，挪用上面的名額先處理新論文，但每天至少仍評估這麼多篇頂會論文。
-  backlog_minimum: 10
+  evaluate_most: 60
   # 最多讀幾篇全文，剩餘額度少時會自動減少。其餘只依摘要推薦，並在畫面標示。
   deep: 5
-  # 總上限，以及其中最多補幾篇較早發表的頂會論文。
+  # 最多推薦幾篇。只推薦新論文，沒有達到門檻的就是 0 篇。
   recommend: 15
-  backlog: 3
-  # 當天沒有新論文達到門檻時，較早發表的最多推薦幾篇。
-  backlog_quiet: 5
   # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。
   min_quality: 15
+
+# 舊論文庫：只評估摘要，不進每日推薦。看完後自動停止，之後每天只處理新論文。
+backlog:
+  # 每天評估幾篇，以及每次評估幾篇。分次進行，避免集中用掉 5 小時額度。
+  daily: 140
+  batch: 50
+  # 精選的門檻：新穎加延伸空間（滿分 20）達到這個分數，再由 AI 專家判斷值得讀。
+  min_quality: 18
+  # 每天最多請 AI 專家判斷幾篇舊論文。額度不足時順延。
+  judge: 30
 
 llm:
   # 可用值：codex、antigravity、ollama
@@ -101,8 +106,28 @@ llm:
   timeout_seconds: 600
   models:
     codex: gpt-6.3-astra
-    antigravity: gemini-4-carbon-medium
+    antigravity: gemini-4-neon
     ollama: null
+  # 主要模型停用或不在方案內時改用。兩個 Gemini 模型共用同一份額度，額度用完時換模型也沒有用。
+  backup_models:
+    codex: gpt-6.2-astra
+    antigravity: gemini-4-carbon
+  # 2026-12-28 時兩個 CLI 列出的模型。出現其他模型時，狀態會提醒，不自動更換，避免評分標準改變。
+  known_models:
+    codex: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
+            gpt-6-sol, gpt-6-luna, gpt-5.6-luna]
+    antigravity: [gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, gemini-helium]
+  # 投入程度：low、medium、high。越高越仔細，也越耗額度。
+  # 摘要評估與全文精讀實測 low 和 medium 的評分幾乎相同，所以用 low。
+  effort:
+    abstract: low
+    deep: low
+    review: medium
+    expert: medium
+    follow_up: medium
+    propose: low
+    propose_check: low
+    propose_verify: low
 
 embedding:
   base_url: http://127.0.0.1:11434

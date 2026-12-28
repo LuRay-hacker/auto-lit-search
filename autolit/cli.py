@@ -120,8 +120,13 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     if if_due:
         with open_db(settings) as db:
             # 排程一天會檢查很多次，不執行時不留紀錄。
-            if not iterate.due(db, settings, mode) or not iterate.ready(settings):
-                return
+            due = iterate.due(db, settings, mode)
+        if not due:
+            if mode == "daily":
+                _continue_backlog(settings)
+            return
+        if not iterate.ready(settings):
+            return
         typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} {MODES[mode]}流程開始")
     try:
         run_id = iterate.run_weekly(settings, mode)
@@ -137,6 +142,17 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
     typer.echo(f"{MODES[mode]}流程完成，推薦 {count} 篇（第 {run_id} 次執行）。")
     if if_due:
         _notify(settings, mode)
+
+
+def _continue_backlog(settings: Settings) -> None:
+    from autolit import iterate
+
+    try:
+        count = iterate.continue_backlog(settings)
+    except iterate.AlreadyRunning:
+        return
+    if count is not None:
+        typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 評估了 {count} 篇舊論文")
 
 
 def _notify(settings: Settings, mode: str) -> None:

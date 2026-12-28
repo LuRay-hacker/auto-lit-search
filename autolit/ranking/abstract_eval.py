@@ -15,6 +15,7 @@ from autolit.core import (
     QuotaExhausted,
     Settings,
     complete_and_log,
+    get_papers,
 )
 from autolit.ranking import evaluations
 
@@ -167,6 +168,8 @@ def evaluate_abstracts(
     version = prompt_version(settings)
     ids = [p.id for p in papers]
     todo = [p for p in papers if p.id not in evaluations.load(db, "abstract", llm, version, ids)]
+    if todo and (links := evaluations.to_link(db, llm, version)):
+        todo += [p for p in get_papers(db, links) if p.id not in {t.id for t in todo}]
     # 打散順序，避免初篩排名影響同一批內的評分。
     random.Random(len(todo)).shuffle(todo)
     batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]

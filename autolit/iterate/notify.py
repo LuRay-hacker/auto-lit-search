@@ -121,10 +121,11 @@ def _finished(db: Database, steps: dict[str, Any]) -> tuple[str, str]:
     run_id = steps["recommend"]["result"]
     total, worth = db.one(
         "SELECT count(*), coalesce(sum(f.worth_reading), 0) FROM recommendations r "
+        "JOIN papers p ON p.id = r.paper_id AND p.backlog = 0 "
         "LEFT JOIN latest_feedback f ON f.paper_id = r.paper_id WHERE r.run_id = ?",
         (run_id,),
     )
-    title = f"今天推薦 {total} 篇論文" if total else "今天沒有達到推薦門檻的論文"
+    title = f"今天推薦 {total} 篇新論文" if total else "今天沒有達到推薦門檻的新論文"
     body = f"AI 專家認為其中 {worth} 篇值得讀。" if worth else ""
     found = (steps.get("follow_up") or {}).get("result") or {}
     if close := sum(found.get(name, 0) for name in follow_up.ALERTS):

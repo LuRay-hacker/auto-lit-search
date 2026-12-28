@@ -27,7 +27,7 @@ from autolit.sources import (
     proceedings,
 )
 from autolit.sources.base import Batch, Context, Source
-from autolit.sources.http import Http, SourceError, prune_cache
+from autolit.sources.http import Http, NotFound, SourceError, prune_cache
 
 # 新增來源：寫好 jobs(ctx) 後在這裡登記。
 SOURCES: dict[str, Source] = {
@@ -40,6 +40,7 @@ SOURCES: dict[str, Source] = {
 }
 # 與上次抓取重疊的天數，涵蓋較晚才公開的投稿。
 _OVERLAP = timedelta(days=3)
+_JOURNALS = ("acl:tacl", "acl:cl", "jmlr")
 
 
 def fetch(
@@ -70,8 +71,11 @@ def fetch(
         for name, job in jobs.items():
             try:
                 batch = job()
-                _store(db, name.partition(":")[0], batch, report)
+                announced = _announced(db, name, batch, first=state.last_success(name) is None)
+                _store(db, name.partition(":")[0], batch, report, announced=announced)
             except Exception as exc:  # 單一來源的任何問題都不能中斷其他來源。
+                if isinstance(exc, NotFound):
+                    db.execute("INSERT OR IGNORE INTO list_checks (job) VALUES (?)", (name,))
                 report.errors[name] = str(exc) or type(exc).__name__
                 continue
             report.by_source[name] = len(batch.records)
@@ -94,13 +98,60 @@ def _select(ctx: Context, wanted: list[str] | None, report: FetchReport) -> dict
     return chosen
 
 
-def _store(db: Database, source: str, batch: Batch, report: FetchReport) -> None:
+def _announced(db: Database, job: str, batch: Batch, *, first: bool) -> bool:
+    """這份名單是不是剛公布。
+
+    之前查過、當時還沒公開，才能確定是剛公布。新增來源或會議時第一次抓到的不算。
+    """
+    if not batch.records:
+        return False
+    db.execute(
+        "UPDATE list_checks SET released_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') "
+        "WHERE job = ? AND released_at IS NULL",
+        (job,),
+    )
+    # 名單可能分幾次補齊，公布後兩週內的都算。
+    released = db.one(
+        "SELECT released_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days') "
+        "FROM list_checks WHERE job = ?",
+        (job,),
+    )
+    # 期刊整年陸續刊登，抓過之後才出現的都是新的。
+    return bool(released and released[0]) or (not first and job.startswith(_JOURNALS))
+
+
+def _known_venues(db: Database) -> set[str]:
+    """其他來源早就收錄過名單的會議。只有零星幾篇的不算。"""
+    rows = db.all(
+        "SELECT venue FROM papers WHERE pub_status = 'published' AND venue IS NOT NULL "
+        "AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days') "
+        "GROUP BY venue HAVING count(*) >= 10"
+    )
+    return {row["venue"] for row in rows}
+
+
+def _store(
+    db: Database,
+    source: str,
+    batch: Batch,
+    report: FetchReport,
+    *,
+    announced: bool = False,
+    seen: date | None = None,
+) -> None:
     """整批一起寫入。中途失敗時全部還原，下次重跑即可。"""
+    known = _known_venues(db) if announced else set()
     counts = {"inserted": 0, "updated": 0, "unchanged": 0}
     with db.tx():
         for record in batch.records:
             _, outcome = upsert_paper(
-                db, record.paper, source=source, external_id=record.external_id, raw=record.raw
+                db,
+                record.paper,
+                source=source,
+                external_id=record.external_id,
+                raw=record.raw,
+                announced=announced and record.paper.venue not in known,
+                seen=seen,
             )
             counts[outcome] += 1
     skipped = sum(batch.skipped.values())

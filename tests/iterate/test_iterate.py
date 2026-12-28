@@ -24,8 +24,9 @@ from autolit.core import (
 from autolit.core.llm import FakeProvider
 from autolit.iterate import expert, follow_up, learning, notify, proposals, status, versions, weekly
 from autolit.llm.quota import QuotaWindow
-from autolit.ranking import embedding, prefilter
+from autolit.ranking import backlog, embedding, prefilter
 from autolit.sources import SourceError, cloud
+from autolit.web import library
 
 ABSTRACT = "Our method fails when the retrieved passages contradict each other in long documents."
 
@@ -383,7 +384,7 @@ def flow(monkeypatch):
         add_papers(db, 3)
         return FetchReport(fetched=3)
 
-    def recommend(db, settings, model, *, depth, limit, daily, taste):
+    def recommend(db, settings, model, *, depth, limit, daily):
         calls["limit"] = limit
         calls["recommend"] += 1
         if calls["fail"]:
@@ -640,7 +641,6 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
             "reviewed": 0,
             "review_error": "額度剩 9%",
             "review_code": "quota",
-            "backlog": {"total": 100, "evaluated": 40, "limit": 40, "code": None, "picked": []},
         }
         db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run))
         return run
@@ -658,8 +658,9 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     assert steps["expert"] == ("partial", "model")
     assert steps["proposals"] == ("failed", "model")
     assert status["backlog"] == {
-        "remaining": 60, "evaluated": 40, "limit": 40, "code": None, "days_left": 2,
+        "remaining": 0, "evaluated": 0, "limit": 0, "code": None, "days_left": 0, "finish_on": None,
     }  # fmt: skip
+    assert [m["fallback"] for m in status["models"]] == [False, False]
 
 
 def test_unpublished_list_stays_marked_between_weekly_fetches(settings, flow, monkeypatch):
@@ -856,11 +857,17 @@ def test_recommendations_do_not_depend_on_the_learned_preference(settings, flow,
         raise ValueError("無法學習")
 
     monkeypatch.setattr(learning, "taste", broken)
-    run_id = iterate.run_weekly(settings, "daily")
-    with open_db(settings) as db:
-        stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
-    assert stats["taste_error"] == "無法學習"
-    assert saved_status(settings)["steps"]["recommend"]["state"] == "ok"
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [1])
+    given = []
+    monkeypatch.setattr(
+        backlog,
+        "evaluate",
+        lambda db, settings, model, taste: given.append(taste) or {"evaluated": 1, "code": None},
+    )
+    iterate.run_weekly(settings, "daily")
+    # 偏好學不出來時，推薦與舊論文都照常進行。
+    steps = saved_status(settings)["steps"]
+    assert steps["recommend"]["state"] == steps["backlog"]["state"] == "ok" and given == [None]
 
 
 def test_next_notification_gives_the_real_reason(settings, flow, toasts, monkeypatch):
@@ -1046,3 +1053,121 @@ def test_solved_direction_is_rechecked_once_a_week(settings, flow, monkeypatch):
         db.execute("UPDATE runs SET started_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-8 days')")
     iterate.run_weekly(settings, "daily")
     assert calls == [1, 1]
+
+
+def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch):
+    flow["fail"] = False
+    monkeypatch.setattr(weekly, "ready", lambda settings: True)
+    monkeypatch.setattr(settings.backlog, "daily", 30)
+    counts = iter([10, 10, 10, 10])
+    left = {"done": 0}
+
+    def evaluate(db, settings, model, taste):
+        count = next(counts)
+        left["done"] += count
+        return {"evaluated": count, "code": None}
+
+    monkeypatch.setattr(backlog, "evaluate", evaluate)
+    monkeypatch.setattr(backlog, "evaluated_on", lambda *a: left["done"])
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [1] * (100 - left["done"]))
+    now = datetime.now(UTC)
+    assert iterate.continue_backlog(settings, now=now) is None  # 今天還沒推薦
+    iterate.run_weekly(settings, "daily")
+    assert left["done"] == 10
+    got = [
+        iterate.continue_backlog(settings, now=now + timedelta(minutes=m))
+        for m in (5, 60, 70, 125, 200)
+    ]
+    assert got == [None, 10, None, 10, None]
+    assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
+
+
+def test_expert_uses_one_standard_after_changing_models(db, settings):
+    ids = add_papers(db, 6)
+    run = db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
+    for pid in ids[:3]:
+        label(db, pid, 1, "expert")
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading, rater) "
+        "VALUES (?, 'calibration', 1, 'expert')",
+        (ids[3],),
+    )
+
+    def verdict(prompt):
+        found = json.loads(prompt[prompt.rindex("\n[") :])
+        return {
+            "papers": [
+                {"id": p["id"], "on_topic": True, "novelty": 0, "extension": 0, "reason_zh": "x"}
+                for p in found
+            ]
+        }
+
+    backup_model, model = FakeProvider(verdict), FakeProvider(verdict)
+    settings.llm.models["fake"] = "fake-1"
+    backup_model.model = "older"
+    assert iterate.judge_new(db, settings, backup_model, run)["judged"] == 0
+    assert iterate.judge_new(db, settings, model, run)["judged"] == 3
+    rows = db.all("SELECT paper_id, worth_reading FROM latest_feedback ORDER BY paper_id")
+    assert [tuple(r) for r in rows] == [(ids[0], 0), (ids[1], 0), (ids[2], 0), (ids[3], 1)]
+    assert iterate.judge_new(db, settings, model, run)["judged"] == 0
+
+
+def test_proposals_prefer_new_papers(db):
+    ids = add_papers(db, 4)
+    for pid in ids:
+        label(db, pid, 1)
+    db.execute("UPDATE papers SET backlog = 1 WHERE id = ?", (ids[3],))
+    papers, _ = proposals._source_papers(db)
+    assert [p.id for p in papers] == [ids[2], ids[1], ids[0], ids[3]]
+
+
+def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
+    ids = add_papers(db, 40)
+    db.execute("UPDATE papers SET backlog = 1")
+    settings.llm.primary = "codex"
+    for i, pid in enumerate(ids):
+        result = {
+            "relevance": 5 if i == 0 else 8,
+            "novelty": 9,
+            "extension": 8 if i >= 35 else 9,
+            "grounded": i != 1,
+            "reason_zh": "x",
+        }
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result)),
+        )
+    label(db, ids[2], 0, "expert")
+    assert backlog.to_judge(db, settings) == ids[3:35]
+
+    def verdict(prompt):
+        found = json.loads(prompt[prompt.rindex("\n[") :])
+        return {
+            "papers": [
+                {
+                    "id": p["id"],
+                    "on_topic": True,
+                    "novelty": 2 * (p["id"] % 2),
+                    "extension": 1,
+                    "reason_zh": "x",
+                }
+                for p in found
+            ]
+        }
+
+    model = FakeProvider(verdict)
+    model.quota = lambda: [QuotaWindow(name="Gemini 5 小時", remaining=0.212)]
+    assert expert.judge_backlog(db, settings, model)["judged"] == 12  # 保留額度給使用者
+    model.quota = lambda: []
+    assert expert.judge_backlog(db, settings, model)["judged"] == 18  # 每天最多 30 篇
+    assert expert.judge_backlog(db, settings, model)["judged"] == 0
+    db.execute("UPDATE feedback SET created_at = datetime(created_at, '-1 day')")
+    assert expert.judge_backlog(db, settings, model, least=10)["judged"] == 0  # 先累積
+    assert expert.judge_backlog(db, settings, model)["judged"] == 2
+    assert backlog.to_judge(db, settings) == []
+    # 只有高分的論文，不能用來回測排序。
+    assert learning.load_labels(db) == {ids[2]: 0}
+    picks = library.search(db, library.Filters(list="picks"), settings)
+    assert picks["total"] == sum(pid % 2 for pid in ids[3:35])
+    assert library.search(db, library.Filters(list="pending"), settings)["total"] == 0

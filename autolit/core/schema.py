@@ -238,4 +238,30 @@ MIGRATIONS: list[str] = [
         FROM papers p JOIN paper_sources s ON s.paper_id = p.id
         WHERE p.pub_status = 'published' AND p.venue IS NOT NULL AND p.year IS NOT NULL;
     """,
+    # 6：list_checks 記錄會議名單何時還沒公開、何時第一次出現，用來判斷是不是剛公布。
+    # feedback_models 記錄專家判斷用的模型，換模型後才能用同一套標準重新判斷。
+    # purpose：daily 是每日推薦與對照，backlog 是舊論文精選，check 是抽查評分
+    # effort 記錄每次呼叫的投入程度，才能比較品質與額度用量
+    """
+    DROP TABLE editions;
+    CREATE TABLE list_checks (
+        job TEXT PRIMARY KEY,
+        missing_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+        released_at TEXT
+    );
+    INSERT OR IGNORE INTO list_checks (job)
+        SELECT s.key FROM runs r, json_each(r.stats, '$.status.sources') s
+        WHERE json_extract(s.value, '$.state') = 'not_published';
+    CREATE TABLE evaluation_failures (
+        paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
+        tries INTEGER NOT NULL DEFAULT 1,
+        last_on TEXT NOT NULL
+    );
+    CREATE TABLE feedback_models (
+        feedback_id INTEGER PRIMARY KEY REFERENCES feedback (id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        purpose TEXT NOT NULL CHECK (purpose IN ('daily', 'backlog', 'check'))
+    );
+    ALTER TABLE llm_calls ADD COLUMN effort TEXT;
+    """,
 ]

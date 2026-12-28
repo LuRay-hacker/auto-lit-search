@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import random
+from datetime import UTC, datetime
 from typing import Any
 
 from autolit.core import (
@@ -18,6 +19,7 @@ from autolit.core import (
     complete_and_log,
     get_papers,
 )
+from autolit.core.day import day_start
 
 _BATCH = 10
 # 每天最多判斷幾篇推薦過的論文，其餘隔天再補。
@@ -91,9 +93,45 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     """判斷近期推薦、專家還沒看過的論文，以及少量對照。每批各自存檔，重跑不會重複。"""
     recommended = _recommended(db)
     ids = recommended + _contrast(db, run_id, recommended)
+    if llm.model == (settings.llm.models.get(llm.name) or llm.model):
+        # 不同模型的寬嚴不同。換模型後分幾天重新判斷以前的論文，偏好才不會混用兩套標準。
+        # 暫時改用備用模型時不做，避免來回重判。
+        old = [pid for pid in _outdated(db, llm.model) if pid not in ids]
+        ids += old[: max(0, _LIMIT - len(recommended))]
     papers = [p for p in get_papers(db, ids) if p.abstract]
     # 混在一起並打散，專家無法從順序猜出哪些是推薦的。
     random.Random(run_id).shuffle(papers)
+    return judge_and_save(db, settings, llm, papers, "daily", run_id)
+
+
+def judge_backlog(
+    db: Database, settings: Settings, llm: LLMProvider, *, least: int = 1
+) -> dict[str, Any]:
+    """判斷評分達到精選門檻的舊論文。額度不足時順延。待判斷的少於 least 篇時先累積。"""
+    from autolit.ranking import backlog, budget
+
+    today = f"{day_start(datetime.now(UTC)).astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+    done = db.one(
+        "SELECT count(*) FROM feedback f JOIN feedback_models m ON m.feedback_id = f.id "
+        "WHERE m.purpose = 'backlog' AND f.created_at >= ?",
+        (today,),
+    )[0]
+    todo = backlog.to_judge(db, settings)[: max(0, settings.backlog.judge - done)]
+    if len(todo) < least:
+        return {"judged": 0, "worth_reading": 0, "asked": 0}
+    limit = budget.within_quota(llm, len(todo), budget.EXPERT_COST)
+    return judge_and_save(db, settings, llm, get_papers(db, todo[:limit]), "backlog")
+
+
+def judge_and_save(
+    db: Database,
+    settings: Settings,
+    llm: LLMProvider,
+    papers: list[Paper],
+    purpose: str,
+    run_id: int | None = None,
+) -> dict[str, Any]:
+    """分批判斷並存檔。中途失敗時保留已完成的批次。"""
     judged = worth = 0
     error: LLMError | None = None
     for start in range(0, len(papers), _BATCH):
@@ -105,7 +143,7 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
         with db.tx():
             for paper_id, item in results.items():
                 verdict = worth_reading(item)
-                db.execute(
+                row = db.execute(
                     "INSERT INTO feedback (paper_id, run_id, context, rater, worth_reading, "
                     "novelty, extension, reason) VALUES (?, ?, 'weekly', 'expert', ?, ?, ?, ?)",
                     (
@@ -116,6 +154,10 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
                         item["extension"],
                         " ".join(item["reason_zh"].split())[:500],
                     ),
+                )
+                db.execute(
+                    "INSERT INTO feedback_models (feedback_id, model, purpose) VALUES (?, ?, ?)",
+                    (row.lastrowid, llm.model, _purpose(db, paper_id) or purpose),
                 )
                 judged += 1
                 worth += verdict
@@ -129,6 +171,28 @@ _UNSEEN = (
     "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.paper_id = {id} "
     "AND f.rater = 'expert' AND f.worth_reading IS NOT NULL)"
 )
+
+
+def _purpose(db: Database, paper_id: int) -> str | None:
+    """換模型後重新判斷時，沿用原本的用途。"""
+    row = db.one(
+        "SELECT m.purpose FROM feedback f JOIN feedback_models m ON m.feedback_id = f.id "
+        "WHERE f.paper_id = ? ORDER BY f.id DESC LIMIT 1",
+        (paper_id,),
+    )
+    return row["purpose"] if row else None
+
+
+def _outdated(db: Database, model: str) -> list[int]:
+    """每日判斷過、但最近一次不是用目前模型的論文。最初 50 篇校準用的專家標記不變。"""
+    rows = db.all(
+        "SELECT f.paper_id FROM feedback f LEFT JOIN feedback_models m ON m.feedback_id = f.id "
+        "WHERE f.id IN (SELECT max(id) FROM feedback WHERE rater = 'expert' GROUP BY paper_id) "
+        "AND f.context = 'weekly' AND coalesce(m.model, '') <> ? "
+        "ORDER BY coalesce(m.purpose, '') = 'backlog', f.id DESC",
+        (model,),
+    )
+    return [row["paper_id"] for row in rows]
 
 
 def _recommended(db: Database) -> list[int]:

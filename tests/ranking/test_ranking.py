@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import re
@@ -244,8 +245,9 @@ def test_pool_rules(db, settings):
     ago = (datetime.now(UTC) - timedelta(days=9)).date().isoformat()
     late = add(db, 8, pub_status=PubStatus.PREPRINT, published_at=ago)
     pool = prefilter.candidate_pool(db, settings)
-    assert pool == [published, fresh, unmarked, late]
-    assert old not in pool
+    assert pool == [published, old, fresh, unmarked, late]
+    # 太早的預印本屬於舊論文庫，不算每日新論文。
+    assert prefilter.new_papers(db, settings, pool) == [fresh, late]
 
 
 def test_prefilter_puts_topic_first_and_uses_preference(db, settings):
@@ -524,11 +526,12 @@ def test_deep_resumes_after_quota(db, settings, monkeypatch, no_fulltext):
 
 
 def test_daily_stays_within_its_limits(db, settings, monkeypatch, no_fulltext):
-    ids = [add(db, i) for i in range(60)]
+    ids = [preprint(db, i) for i in range(60)]
     no_fulltext.update(ids[::5])
     monkeypatch.setattr(settings.llm, "reviewer", None)
     monkeypatch.setattr(settings.daily, "min_quality", 10)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 8)
+    monkeypatch.setattr(settings.daily, "evaluate", 8)
+    monkeypatch.setattr(settings.daily, "evaluate_most", 8)
     monkeypatch.setattr(settings.daily, "deep", 2)
     picked = []
     for _ in range(5):
@@ -577,7 +580,7 @@ def test_imported_pdfs_are_read_first_within_the_daily_limit(
 
 def test_papers_lowered_by_review_do_not_block_later_days(db, settings, monkeypatch, no_fulltext):
     for i in range(60):
-        add(db, i)
+        preprint(db, i)
     seen = []
 
     def harsh(prompt):
@@ -656,7 +659,7 @@ def test_repeatedly_unreachable_papers_are_given_up(db, settings, monkeypatch):
 
 def test_unreachable_papers_are_replaced_the_same_day(db, settings, monkeypatch):
     for i in range(12):
-        add(db, i)
+        preprint(db, i)
     monkeypatch.setattr(settings.daily, "min_quality", 0)
     monkeypatch.setattr(settings.daily, "deep", 2)
     calls = []
@@ -693,7 +696,7 @@ def test_merging_into_a_recommended_paper_does_not_recommend_it_again(db, settin
 
 def test_daily_recommends_nothing_when_quality_is_low(db, settings, monkeypatch, no_fulltext):
     for i in range(20):
-        add(db, i)
+        preprint(db, i)
     monkeypatch.setattr(settings.llm, "reviewer", None)
     monkeypatch.setattr(settings.daily, "min_quality", 20)
     run_id = ranking.recommend(db, settings, FakeProvider(read), depth="deep", limit=2, daily=True)
@@ -745,15 +748,15 @@ def same_score(prompt):
 
 def test_daily_recommends_every_new_paper_that_passes(db, settings, monkeypatch, no_fulltext):
     monkeypatch.setattr(settings.llm, "reviewer", None)
-    old = [add(db, i) for i in range(20)]
+    for i in range(20):
+        add(db, i)  # 舊論文不進每日推薦
     new = [preprint(db, i) for i in range(20, 29)]
-    off = preprint(db, 29, off_topic=True)
+    preprint(db, 29, off_topic=True)
     llm = FakeProvider(same_score)
     run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
     picked = [r["paper_id"] for r in recs(db, run)]
-    # 同一主題的新論文也不限篇數，較早發表的只補三篇，而且排在後面。
-    assert set(picked[:9]) == set(new) and off not in picked
-    assert len(picked[9:]) == 3 and set(picked[9:]) <= set(old)
+    # 同一主題的新論文也不限篇數。
+    assert set(picked) == set(new)
     assert sum('"fulltext"' in p for p in llm.prompts) == settings.daily.deep
     stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])
     assert stats["new_arxiv"] == 10 and stats["new_waiting"] == 0
@@ -761,15 +764,17 @@ def test_daily_recommends_every_new_paper_that_passes(db, settings, monkeypatch,
     kinds = {json.loads(r["evidence"])[0]["source"] for r in recs(db, run)}
     assert kinds == {"abstract", "fulltext"}
 
-    # 隔天沒有新論文，改推較多先前收錄的。
+    # 隔天沒有新論文，就不推薦，也不耗額度。
+    llm = FakeProvider(same_score)
     run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-    assert len(recs(db, run)) == settings.daily.backlog_quiet
-    assert json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run,))[0])["new_arxiv"] == 0
+    assert recs(db, run) == [] and llm.prompts == []
+    assert db.one("SELECT status FROM runs WHERE id = ?", (run,))[0] == "done"
+    assert run_stats(db, run)["new_arxiv"] == 0
 
 
 def test_daily_leaves_what_it_cannot_finish_for_tomorrow(db, settings, monkeypatch, no_fulltext):
     monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 0)  # 沒有名額可挪用
+    monkeypatch.setattr(settings.daily, "evaluate_most", 6)
     monkeypatch.setattr(settings.daily, "evaluate", 6)
     add(db, 50)
     new = [preprint(db, i, days=i // 2) for i in range(10)]
@@ -805,7 +810,7 @@ def test_daily_reads_less_when_quota_is_low(
 
 def test_older_waiting_papers_are_read_by_relevance(db, settings, monkeypatch, no_fulltext):
     monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 0)  # 沒有名額可挪用
+    monkeypatch.setattr(settings.daily, "evaluate_most", 3)
     monkeypatch.setattr(settings.daily, "evaluate", 3)
     off = [preprint(db, i, days=10, off_topic=True) for i in range(3)]
     related = [preprint(db, i, days=12) for i in range(3, 6)]
@@ -845,57 +850,6 @@ def run_stats(db, run_id):
     return json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
 
 
-def test_backlog_keeps_its_share_on_busy_days(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "evaluate", 5)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 10)
-    old = {add(db, i) for i in range(35)}
-    new = {preprint(db, i) for i in range(40, 60)}
-    seen = set()
-    for total, evaluated in ((35, 10), (25, 10), (15, 10), (5, 5)):
-        llm = FakeProvider(same_score)
-        run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-        asked = {p["id"] for x in llm.prompts if '"fulltext"' not in x for p in papers_in(x)}
-        assert len(asked & new) == 5 and len(asked & old) == evaluated
-        assert asked.isdisjoint(seen)
-        seen |= asked
-        backlog = run_stats(db, run)["backlog"]
-        assert (backlog["total"], backlog["evaluated"]) == (total, evaluated)
-    assert old <= seen
-
-
-@pytest.mark.parametrize(("five_hours", "expected"), [(0.9, 40), (0.4, 15), (0.3, 0), (0.15, 0)])
-def test_backlog_shrinks_before_the_users_share_is_touched(
-    db, settings, monkeypatch, no_fulltext, five_hours, expected
-):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    for i in range(50):
-        add(db, i)
-    for i in range(60, 70):
-        preprint(db, i)
-    llm = FakeProvider(same_score)
-    llm.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours)]
-    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-    backlog = run_stats(db, run)["backlog"]
-    assert backlog["evaluated"] == backlog["limit"] == expected
-    assert backlog["code"] == (None if expected == 40 else "quota")
-
-
-def test_resumed_run_keeps_the_backlog_it_chose(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 10)
-    for i in range(30):
-        add(db, i)
-    with pytest.raises(QuotaExhausted):
-        ranking.recommend(
-            db, settings, FakeProvider(QuotaExhausted("額度用完")), depth="deep", daily=True
-        )
-    chosen = run_stats(db, 1)["backlog"]["picked"]
-    run = ranking.recommend(db, settings, FakeProvider(same_score), depth="deep", daily=True)
-    backlog = run_stats(db, run)["backlog"]
-    assert run == 1 and backlog["picked"] == chosen and backlog["evaluated"] == 10
-
-
 def with_quota(answer, remaining):
     llm = FakeProvider(answer)
     llm.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=remaining)]
@@ -906,91 +860,168 @@ def abstracts_asked(llm):
     return [p["id"] for x in llm.prompts if '"fulltext"' not in x for p in papers_in(x)]
 
 
-@pytest.mark.parametrize(("before", "after"), [(0.09, 1.0), (1.0, 0.4), (0.4, 1.0), (1.0, 0.09)])
-def test_resumed_backlog_follows_the_current_quota(
-    db, settings, monkeypatch, no_fulltext, before, after
-):
+def test_piled_up_new_papers_are_cleared_faster(db, settings, monkeypatch, no_fulltext):
     monkeypatch.setattr(settings.llm, "reviewer", None)
-    for i in range(70):
-        add(db, i)
-    new = [preprint(db, i) for i in range(80, 90)]
+    monkeypatch.setattr(settings.daily, "min_quality", 20)
+    for i in range(150):
+        preprint(db, i, days=20)
+    # 額度只夠一部分時，扣掉保留給使用者、全文與平常 30 篇之後，再多評估 15 篇。
+    for remaining, count in ((0.44, 45), (1.0, 60), (0.3, 30)):
+        llm = with_quota(same_score, remaining)
+        ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+        assert len(abstracts_asked(llm)) == count
+
+
+def test_new_conference_list_is_spread_over_days(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    for i in range(130):
+        add(db, i, venue="ICLR 2027", year=2027)
+    db.execute("UPDATE papers SET backlog = 0")
+    counts = []
+    for _ in range(4):
+        llm = FakeProvider(same_score)
+        run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+        counts.append((len(abstracts_asked(llm)), len(recs(db, run))))
+    assert counts == [(60, 15), (60, 15), (10, 15), (0, 15)]
+
+
+def test_new_papers_like_recent_ones_are_still_evaluated(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    first = [preprint(db, i) for i in range(10, 14)][0]
+    ranking.recommend(db, settings, FakeProvider(same_score), depth="deep", limit=15, daily=True)
+    copy = preprint(db, 2, title="Retrieval-augmented generation method 1 again")
+    db.execute("UPDATE papers SET abstract = (SELECT abstract FROM papers WHERE id = ?)", (first,))
+    monkeypatch.setattr("autolit.ranking.pipeline._RECENT_SIMILARITY", 0.5)
+    llm = FakeProvider(same_score)
+    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
+    assert abstracts_asked(llm) == [copy] and recs(db, run) == []
+
+
+def old_paper(db, i, year=2026, **fields):
+    pid = add(db, i, year=year, **fields)
+    db.execute("UPDATE papers SET backlog = 1 WHERE id = ?", (pid,))
+    return pid
+
+
+def test_backlog_finishes_and_then_uses_no_quota(db, settings, monkeypatch):
+    monkeypatch.setattr(settings.backlog, "daily", 25)
+    monkeypatch.setattr(settings.backlog, "batch", 10)
+    last_year = {old_paper(db, i, 2025) for i in range(20)}
+    this_year = {old_paper(db, i) for i in range(20, 40)}
+    saved = old_paper(db, 41, 2025)
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, reading_state) VALUES (?, 'weekly', 'later')",
+        (saved,),
+    )
+    preprint(db, 90)  # 新論文由每日推薦處理
+    state = ranking.backlog.progress(db, settings, "fake")
+    assert (state["remaining"], state["days_left"]) == (41, 1)
+    days = []
+    for _ in range(3):
+        asked = []
+        for _ in range(4):
+            llm = FakeProvider(same_score)
+            result = ranking.backlog.evaluate(db, settings, llm)
+            assert result == {"evaluated": len(abstracts_asked(llm)), "code": None}
+            asked += abstracts_asked(llm)
+        days.append(asked)
+        db.execute(
+            "UPDATE evaluations SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', created_at, "
+            "'-1 day')"
+        )
+    assert [len(asked) for asked in days] == [25, 16, 0]
+    # 稍後讀的最先，接著是較新的年份。
+    assert days[0][0] == saved or saved in days[0][:10]
+    assert this_year <= set(days[0]) and set(days[1]) <= last_year
+    state = ranking.backlog.progress(db, settings, "fake")
+    assert state == {
+        "remaining": 0, "evaluated": 0, "limit": 0, "days_left": 0, "finish_on": None,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("five_hours", "week", "count"), [(1, 1, 50), (0.24, 1, 20), (1, 0.21, 6), (0.2, 1, 0)]
+)
+def test_backlog_leaves_quota_for_the_user(db, settings, five_hours, week, count):
+    for i in range(60):
+        old_paper(db, i)
+    llm = FakeProvider(same_score)
+    llm.quota = lambda: [
+        QuotaWindow(name="ChatGPT 5 小時", remaining=five_hours),
+        QuotaWindow(
+            name="ChatGPT 每週",
+            remaining=week,
+            resets_at=datetime.now(UTC) + timedelta(days=4),
+        ),
+    ]
+    result = ranking.backlog.evaluate(db, settings, llm)
+    assert len(abstracts_asked(llm)) == result["evaluated"] == count
+    assert result["code"] == (None if count == 50 else "quota")
+
+
+def test_backlog_keeps_what_was_done_when_quota_runs_out(db, settings):
+    ids = [old_paper(db, i) for i in range(45)]
     count = itertools.count()
 
     def limited(prompt):
-        if next(count) >= (2 if before > 0.1 else 0):
+        if next(count) >= 2:
             raise QuotaExhausted("額度用完")
         return same_score(prompt)
 
-    first = with_quota(limited, before)
-    with pytest.raises(QuotaExhausted):
-        ranking.recommend(db, settings, first, depth="deep", limit=15, daily=True)
-    saved = {row[0] for row in db.all("SELECT paper_id FROM evaluations")}
-    stopped = run_stats(db, 1)["backlog"]
-    assert stopped["evaluated"] == len(saved - set(new))
-
-    second = with_quota(same_score, after)
-    run = ranking.recommend(db, settings, second, depth="deep", limit=15, daily=True)
-    backlog = run_stats(db, run)["backlog"]
-    asked = abstracts_asked(second)
-    assert run == 1 and saved.isdisjoint(asked) and len(asked) == len(set(asked))
-    assert backlog["evaluated"] == backlog["limit"] == len(set(asked) | saved) - len(new)
-    assert backlog["total"] == 70
-    if after == 1.0:
-        assert backlog["evaluated"] == 40 and backlog["code"] is None
-    else:
-        assert stopped["evaluated"] <= backlog["evaluated"] < 40 and backlog["code"] == "quota"
-
-
-def test_backlog_progress_is_kept_when_reading_fails(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    for i in range(50):
-        add(db, i)
-
-    def broken(prompt):
-        if '"fulltext"' in prompt:
-            raise QuotaExhausted("額度用完")
-        return same_score(prompt)
-
-    with pytest.raises(QuotaExhausted):
-        ranking.recommend(db, settings, FakeProvider(broken), depth="deep", daily=True)
-    assert run_stats(db, 1)["backlog"]["evaluated"] == 40
+    result = ranking.backlog.evaluate(db, settings, FakeProvider(limited))
+    saved = db.one("SELECT count(*) FROM evaluations")[0]
+    assert result == {"evaluated": saved, "code": "quota"} and saved == 20
     llm = FakeProvider(same_score)
-    ranking.recommend(db, settings, llm, depth="deep", daily=True)
-    assert not abstracts_asked(llm) and run_stats(db, 1)["backlog"]["evaluated"] == 40
+    assert ranking.backlog.evaluate(db, settings, llm)["evaluated"] == len(ids) - saved
 
 
-def test_piled_up_new_papers_borrow_from_the_backlog(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "min_quality", 20)
-    old = {add(db, i) for i in range(120)}
-    new = {preprint(db, i, days=20) for i in range(200, 300)}
-    daily = []
+def test_backlog_gives_up_on_papers_that_never_get_an_answer(db, settings):
+    ids = [old_paper(db, i) for i in range(5)]
+
+    def skips_one(prompt):
+        reply = same_score(prompt)
+        reply["papers"] = [p for p in reply["papers"] if p["id"] != ids[0]]
+        return reply
+
     for _ in range(3):
-        llm = with_quota(same_score, 1.0)
-        ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-        asked = set(abstracts_asked(llm))
-        daily.append((len(asked & new), len(asked & old)))
-    assert daily == [(60, 10), (40, 30), (0, 40)]
+        for _ in range(2):  # 同一天只試一次
+            llm = FakeProvider(skips_one)
+            with contextlib.suppress(LLMError):
+                ranking.backlog.evaluate(db, settings, llm)
+        assert llm.prompts == []
+        db.execute("UPDATE evaluation_failures SET last_on = date(last_on, '-1 day')")
+    assert ranking.backlog.waiting(db, "fake") == []
 
 
-def test_piled_up_papers_use_no_more_than_the_quota_allows(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    for i in range(50):
-        add(db, i)
-    for i in range(100, 180):
-        preprint(db, i)
-    # 扣掉保留給使用者、全文與平常 30 篇新論文之後，只夠再評估 15 篇。
-    llm = with_quota(same_score, 0.44)
-    run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-    assert len(abstracts_asked(llm)) == 45
-    backlog = run_stats(db, run)["backlog"]
-    assert backlog["limit"] == 0 and backlog["code"] == "quota"
+def test_model_outage_is_not_blamed_on_the_papers(db, settings):
+    ids = [old_paper(db, i) for i in range(5)]
+    for _ in range(4):
+        with pytest.raises(LLMError):
+            ranking.backlog.evaluate(db, settings, FakeProvider(LLMError("沒有回應")))
+    assert ranking.backlog.waiting(db, "fake") == ids
+
+
+def test_new_model_reuses_old_scores_on_its_own_scale(db, settings):
+    papers = [get_paper(db, add(db, i)) for i in range(120)]
+    old = FakeProvider(lambda prompt: judge(prompt, novelty=8))
+    abstract_eval.evaluate_abstracts(db, settings, old, papers[:110])
+    new = FakeProvider(lambda prompt: judge(prompt, novelty=6))
+    new.model = "fake-2"
+    results = abstract_eval.evaluate_abstracts(db, settings, new, papers)
+    # 只重評 30 篇來換算尺度，其餘沿用。
+    assert len(abstracts_asked(new)) == 40 and len(results) == 120
+    assert {r["novelty"] for r in results.values()} == {6}
+    again = FakeProvider(same_score)
+    again.model = "fake-2"
+    abstract_eval.evaluate_abstracts(db, settings, again, papers)
+    assert again.prompts == []
 
 
 def collected_ago(db, i, days):
     pid = preprint(db, i, days=days + 20)
     db.execute(
-        "UPDATE papers SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) WHERE id = ?",
+        "UPDATE papers SET backlog = 0, created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) "
+        "WHERE id = ?",
         (f"-{days} days", pid),
     )
     return pid
@@ -1048,7 +1079,7 @@ def test_nothing_expires_when_quota_is_out_for_days(db, settings, monkeypatch, n
     monkeypatch.setattr(settings.daily, "min_quality", 20)
     for i in range(30):
         add(db, i)
-    new = {preprint(db, i, days=20) for i in range(100, 250)}
+    new = {preprint(db, i, days=20) for i in range(100, 400)}
 
     def next_day():
         for column in ("created_at", "published_at"):
@@ -1074,70 +1105,6 @@ def test_nothing_expires_when_quota_is_out_for_days(db, settings, monkeypatch, n
             asked += abstracts_asked(llm)
         next_day()
     assert new <= set(asked) and len(asked) == len(set(asked))
-
-
-def test_saved_for_later_gets_an_analysis_but_is_not_recommended(
-    db, settings, monkeypatch, no_fulltext
-):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    ids = [add(db, i) for i in range(80)]
-    saved = set(ids[:7])
-    for pid in saved:
-        db.execute(
-            "INSERT INTO feedback (paper_id, context, reading_state) VALUES (?, 'weekly', 'later')",
-            (pid,),
-        )
-    preprint(db, 90)
-    low = with_quota(same_score, 0.3)
-    ranking.recommend(db, settings, low, depth="deep", limit=15, daily=True)
-    assert saved.isdisjoint(abstracts_asked(low))
-    seen = []
-    for _ in range(2):
-        llm = with_quota(same_score, 1.0)
-        run = ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
-        asked = abstracts_asked(llm)
-        assert len(asked) <= 40
-        seen.append(len(saved & set(asked)))
-        assert saved.isdisjoint(r["paper_id"] for r in recs(db, run))
-        rows = db.all("SELECT paper_id FROM run_candidates WHERE run_id = ?", (run,))
-        assert saved.isdisjoint(r["paper_id"] for r in rows)
-    assert seen == [5, 2]
-
-
-def test_newer_conferences_are_evaluated_first(db, settings, monkeypatch, no_fulltext):
-    monkeypatch.setattr(settings.llm, "reviewer", None)
-    monkeypatch.setattr(settings.daily, "backlog_evaluate", 10)
-    ids = [add(db, i) for i in range(35)]
-    for pid in ids[:20]:
-        db.execute("UPDATE papers SET year = 2025, published_at = NULL WHERE id = ?", (pid,))
-    for pid in ids[20:]:
-        db.execute("UPDATE papers SET year = 2026 WHERE id = ?", (pid,))
-    order = []
-    for _ in range(2):
-        llm = FakeProvider(same_score)
-        ranking.recommend(db, settings, llm, depth="deep", daily=True)
-        order.append(set(abstracts_asked(llm)))
-    assert order[0] <= set(ids[20:]) and set(ids[20:]) <= order[0] | order[1]
-    assert len(order[1]) == 10
-
-
-def test_backlog_is_not_filled_by_one_topic():
-    def ranked(order):
-        return [prefilter.Ranked(pid, 1 / (i + 1), topic) for i, (pid, topic) in enumerate(order)]
-
-    papers = [(i, "RAG") for i in range(60)] + [(i, "retrieval-augmented") for i in range(60, 90)]
-    papers += [(100 + i, f"t{i % 4}") for i in range(80)] + [(200, "rare")]
-    # 偏好把冷門主題排在最後，保留名額仍會選到它。
-    chosen = prefilter.pick_backlog(
-        ranked(papers), ranked(papers), 40, ["RAG", "retrieval-augmented"]
-    )
-    topics = dict(papers)
-    names = ["core" if topics[p] in ("RAG", "retrieval-augmented") else topics[p] for p in chosen]
-    assert len(set(chosen)) == 40 and 200 in chosen
-    assert max(names.count(n) for n in set(names)) <= 10
-    # 只剩一個主題時不浪費名額。
-    alone = ranked([(i, "RAG") for i in range(60)])
-    assert len(prefilter.pick_backlog(alone, alone, 40, ["RAG"])) == 40
 
 
 def test_changing_topic_words_keeps_existing_evaluations(settings):

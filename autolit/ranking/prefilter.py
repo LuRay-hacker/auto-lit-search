@@ -12,15 +12,22 @@ from autolit.ranking.embedding import paper_vectors, topic_similarity
 _RRF_K = 60
 # 單一子題最多占初篩名額的比例，避免用詞特別固定的子題占滿名額。
 _MAX_SHARE = 6
-# 頂會存量每天的名額中，單一主題的上限，以及保留給其他主題的比例。
-_BACKLOG_SHARE = 0.25
-_BACKLOG_EXPLORE = 0.2
-# 晚到的預印本，發布日最多比收錄日早幾天。
-_LATE_DAYS = 30
-# 還沒評估的預印本會一直等到輪到為止，額度不足或電腦幾天沒開也不會漏看。
+# 還沒評估的新論文會一直等到輪到為止，額度不足或電腦幾天沒開也不會漏看。
 # 評估後再保留 since_days 天，當天才能推薦，沒讀到全文的也有機會補讀。
 # 只設寬鬆的上限，避免一直評估失敗的論文永遠佔著名額。
-_WAIT = timedelta(days=60)
+WAIT = timedelta(days=60)
+
+# 還能進每日推薦的新論文。cutoff 與 waiting 由 _dates 產生。
+_CURRENT = """
+    backlog = 0 AND (
+        substr(coalesce(published_at, created_at), 1, 10) >= :cutoff
+        OR created_at >= :cutoff
+        OR created_at >= :waiting AND NOT EXISTS (
+            SELECT 1 FROM evaluations e
+            WHERE e.paper_id = p.id AND e.stage = 'abstract' AND e.created_at < :cutoff
+        )
+    )
+"""
 
 
 @dataclass
@@ -33,35 +40,15 @@ class Ranked:
 def candidate_pool(
     db: Database, settings: Settings, *, include_recommended: bool = False
 ) -> list[int]:
-    """近期新論文，加上尚未推薦、使用者也沒有標記過的已發表論文。
+    """近期新論文與舊論文庫中，尚未推薦、使用者也沒有標記過的論文。
 
     專家代評值得讀的仍可推薦給使用者。已撤回的論文不列入。
     """
-    last = db.one(
-        "SELECT max(started_at) AS at FROM runs WHERE kind = 'recommend' AND status = 'done'"
-    )["at"]
-    today = datetime.now(UTC).date()
-    # 上次執行後才公布的論文也要納入，漏跑幾週時不會遺失。
-    base = min(today, date.fromisoformat(last[:10])) if last else today
-    cutoff = (base - timedelta(days=settings.sources.since_days)).isoformat()
-    # 來源中斷後補抓回來的預印本，發布日較早，但仍是第一次看到。
-    waiting = (base - _WAIT).isoformat()
     rows = db.all(
-        """
+        f"""
         SELECT id FROM papers p
         WHERE coalesce(abstract, '') <> ''
-          AND (
-              pub_status = 'published'
-              OR substr(coalesce(published_at, created_at), 1, 10) >= :cutoff
-              OR (published_at >= date(created_at, :late) AND (
-                  created_at >= :cutoff
-                  OR created_at >= :waiting AND NOT EXISTS (
-                      SELECT 1 FROM evaluations e
-                      WHERE e.paper_id = p.id AND e.stage = 'abstract'
-                        AND e.created_at < :cutoff
-                  )
-              ))
-          )
+          AND (pub_status = 'published' OR backlog = 1 OR {_CURRENT})
           AND NOT EXISTS (
               SELECT 1 FROM latest_feedback f WHERE f.paper_id = p.id AND (
                   f.worth_reading = 0 OR f.reading_state IS NOT NULL
@@ -71,24 +58,31 @@ def candidate_pool(
           AND (:all OR NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id))
         ORDER BY id
         """,
-        {
-            "cutoff": cutoff,
-            "waiting": waiting,
-            "late": f"-{_LATE_DAYS} days",
-            "all": int(include_recommended),
-        },
+        {**_dates(db, settings), "all": int(include_recommended)},
     )
     withdrawn = withdrawn_papers(db)
     return [row["id"] for row in rows if row["id"] not in withdrawn]
 
 
+def _dates(db: Database, settings: Settings) -> dict[str, str]:
+    last = db.one(
+        "SELECT max(started_at) AS at FROM runs WHERE kind = 'recommend' AND status = 'done'"
+    )["at"]
+    today = datetime.now(UTC).date()
+    # 上次執行後才公布的論文也要納入，漏跑幾週時不會遺失。
+    base = min(today, date.fromisoformat(last[:10])) if last else today
+    return {
+        "cutoff": (base - timedelta(days=settings.sources.since_days)).isoformat(),
+        "waiting": (base - WAIT).isoformat(),
+    }
+
+
 def new_papers(db: Database, settings: Settings, pool: list[int]) -> list[int]:
-    """候選池中的新論文，由新到舊：所有預印本，以及最近才發表的正式論文。"""
-    cutoff = (datetime.now(UTC).date() - timedelta(days=settings.sources.since_days)).isoformat()
+    """候選池中的每日新論文，由新到舊。舊論文庫的不列入。"""
     rows = db.all(
-        "SELECT id FROM papers WHERE pub_status <> 'published' OR published_at >= ? "
+        f"SELECT id FROM papers p WHERE {_CURRENT} "
         "ORDER BY coalesce(published_at, created_at) DESC, id DESC",
-        (cutoff,),
+        _dates(db, settings),
     )
     allowed = set(pool)
     return [row["id"] for row in rows if row["id"] in allowed]
@@ -146,45 +140,6 @@ def cut(ranked: list[Ranked], keep: int) -> dict[int, str]:
         for r in ranked
         if r.paper_id not in kept_ids
     }
-
-
-def pick_backlog(
-    ranked: list[Ranked], plain: list[Ranked], keep: int, core_terms: list[str]
-) -> list[int]:
-    """從頂會存量選出今天要評估的論文。
-
-    多數依含偏好的排名；其餘依不含偏好的排名，優先給今天還沒選到的主題，避免越推越窄。
-    還有其他主題可選時，單一主題不超過上限。
-    """
-
-    def topic(item: Ranked) -> str:
-        # 核心詞只是同一主題的不同寫法。
-        return "core" if item.subtopic in core_terms else item.subtopic
-
-    most = max(1, int(keep * _BACKLOG_SHARE))
-    counts: Counter[str] = Counter()
-    chosen: dict[int, None] = {}
-
-    def take(item: Ranked) -> None:
-        chosen[item.paper_id] = None
-        counts[topic(item)] += 1
-
-    for item in ranked:
-        if len(chosen) >= keep - int(keep * _BACKLOG_EXPLORE):
-            break
-        if counts[topic(item)] < most:
-            take(item)
-    queues: dict[str, list[Ranked]] = {}
-    for item in plain:
-        if item.paper_id not in chosen:
-            queues.setdefault(topic(item), []).append(item)
-    while len(chosen) < keep and queues:
-        open_topics = [t for t in queues if counts[t] < most] or list(queues)
-        name = min(open_topics, key=lambda t: counts[t])
-        take(queues[name].pop(0))
-        if not queues[name]:
-            del queues[name]
-    return list(chosen)
 
 
 def baseline_scores(

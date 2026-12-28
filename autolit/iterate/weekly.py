@@ -27,6 +27,8 @@ _RETRY = timedelta(hours=1)
 _MAX_FAILURES = 3
 # 剩餘額度低於這個比例時，不自動重查研究方向。
 _RECHECK_QUOTA = 0.3
+# 每隔多久評估一批舊論文。
+_BACKLOG_EVERY = timedelta(minutes=55)
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -99,6 +101,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                         db, settings, llm.get_llm(settings, "primary")
                     ),
                 )
+            if mode == "daily" and settings.backlog.daily:
+                step("backlog", lambda: _backlog(db, settings, least=1))
         except BaseException as exc:
             db.execute(
                 "UPDATE runs SET status = 'failed', error = ?, "
@@ -123,6 +127,80 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         step("backup", lambda: backup.daily(settings.db_path).path.name)
         _note_status(db, settings, run_id, final=True)
         return recommended
+
+
+def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int | None:
+    """今天的推薦完成後，每隔一段時間再評估一批舊論文，直到今天的名額用完。
+
+    分散在一天裡做，不會一次用掉 5 小時的額度。回傳這次評估幾篇，沒有要做的事時回傳 None。
+    """
+    now = now or datetime.now(UTC)
+    with open_db(settings) as db:
+        if _backlog_run(db, settings, now) is None or not ready(settings):
+            return None
+    with exclusive(settings), open_db(settings) as db:
+        run_id = _backlog_run(db, settings, now)
+        if run_id is None:
+            return None
+        try:
+            entry: dict[str, Any] = {"result": _backlog(db, settings, least=10)}
+        except Exception as exc:
+            entry = {
+                "error": str(exc)[:500] or type(exc).__name__,
+                "code": status.reason_code(exc),
+            }
+            log.warning("舊論文評估失敗：%s", exc)
+        entry["at"] = f"{now:%Y-%m-%dT%H:%M:%SZ}"
+        db.execute(
+            "UPDATE runs SET stats = json_set(stats, '$.steps.backlog', json(?)) WHERE id = ?",
+            (json.dumps(entry, ensure_ascii=False), run_id),
+        )
+        _note_status(db, settings, run_id, final=True)
+        return entry.get("result", {}).get("evaluated", 0)
+
+
+def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
+    """現在該不該再評估一批。該做時回傳今天那次每日流程的編號。"""
+    from autolit.ranking import backlog
+
+    row = db.one("SELECT * FROM runs WHERE kind = 'daily' ORDER BY id DESC LIMIT 1")
+    if not row or row["status"] != "done":
+        return None
+    if day_of(datetime.fromisoformat(row["started_at"])) != day_of(now):
+        return None
+    last = (json.loads(row["stats"]).get("steps", {}).get("backlog") or {}).get("at")
+    if now - datetime.fromisoformat(last or row["finished_at"]) < _BACKLOG_EVERY:
+        return None
+    provider = settings.llm.primary
+    if backlog.evaluated_on(db, provider, day_of(now)) >= settings.backlog.daily:
+        return None
+    return row["id"] if backlog.waiting(db, provider) else None
+
+
+def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
+    """評估一批舊論文的摘要，再請 AI 專家判斷高分的。least 是累積到幾篇才問專家。"""
+    from autolit import llm
+    from autolit.ranking import backlog
+
+    result: dict[str, Any] = {"evaluated": 0, "code": None}
+    if backlog.waiting(db, settings.llm.primary):
+        try:
+            taste = learning.taste(db, settings)
+        except Exception:
+            # 偏好只決定先看哪些，學不出來時依主題排序。
+            log.exception("無法從判斷學出偏好")
+            taste = None
+        result = backlog.evaluate(db, settings, llm.get_llm(settings, "primary"), taste)
+    if settings.llm.reviewer and backlog.to_judge(db, settings):
+        try:
+            result["expert"] = expert.judge_backlog(
+                db, settings, llm.get_llm(settings, "reviewer"), least=least
+            )
+        except LLMError as exc:
+            # 專家暫時無法判斷時，下次再補，不影響摘要評估。
+            log.warning("舊論文的專家判斷失敗：%s", exc)
+            result["expert"] = {"error": str(exc)[:200], "code": exc.code}
+    return result
 
 
 def _note_status(db: Database, settings: Settings, run_id: int, *, final: bool = False) -> None:
@@ -230,6 +308,9 @@ def _recheck_allowed(db: Database, settings: Settings) -> bool:
 
     if _recent_step(db, "recheck", timedelta(days=7), "result.proposal"):
         return False
+    # 失敗後隔幾天再試，避免每天消耗額度。
+    if _recent_step(db, "recheck", timedelta(days=3), "error"):
+        return False
     try:
         model = llm.get_llm(settings, "primary")
         windows = model.quota() if hasattr(model, "quota") else []
@@ -262,23 +343,7 @@ def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
 
     daily = mode == "daily"
     limit = settings.daily.recommend if daily else settings.funnel.weekly
-    taste, problem = None, None
-    if daily:
-        try:
-            taste = learning.taste(db, settings)
-        except Exception as exc:
-            # 偏好只決定頂會存量的順序，學不出來時改用不含偏好的排名。
-            log.exception("無法從判斷學出偏好")
-            problem = str(exc)[:500] or type(exc).__name__
-    run_id = ranking.recommend(
-        db, settings, model, depth="deep", limit=limit, daily=daily, taste=taste
-    )
-    if problem:
-        db.execute(
-            "UPDATE runs SET stats = json_set(stats, '$.taste_error', ?) WHERE id = ?",
-            (problem, run_id),
-        )
-    return run_id
+    return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily)
 
 
 def _finished(db: Database, run_id: int, mode: Mode) -> int | None:

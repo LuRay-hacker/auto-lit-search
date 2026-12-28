@@ -5,13 +5,21 @@ from autolit.iterate.expert import judge_new
 from autolit.iterate.learning import evaluate
 from autolit.iterate.proposals import propose_directions
 from autolit.iterate.versions import activate, comparison
-from autolit.iterate.weekly import AlreadyRunning, due, exclusive, ready, run_weekly
+from autolit.iterate.weekly import (
+    AlreadyRunning,
+    continue_backlog,
+    due,
+    exclusive,
+    ready,
+    run_weekly,
+)
 
 __all__ = [
     "AlreadyRunning",
     "activate",
     "compare_models",
     "comparison",
+    "continue_backlog",
     "due",
     "exclusive",
     "evaluate",

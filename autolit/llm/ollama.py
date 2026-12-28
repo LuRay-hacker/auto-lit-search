@@ -22,7 +22,7 @@ class OllamaProvider:
         self._url = settings.embedding.base_url.rstrip("/") + "/api/chat"
         self._timeout = settings.llm.timeout_seconds
 
-    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+    def complete_json(self, prompt: str, schema: dict[str, Any], *, purpose: str = "") -> LLMResult:
         started = time.monotonic()
         body = {
             "model": self.model,

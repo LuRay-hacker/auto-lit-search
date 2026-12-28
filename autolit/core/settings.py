@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -56,13 +56,22 @@ class Daily(_Section):
     """每日模式的上限。其餘規則沿用 funnel。"""
 
     evaluate: int = Field(gt=0)
-    backlog_evaluate: int = Field(ge=0)
-    backlog_minimum: int = Field(ge=0)
+    evaluate_most: int = Field(gt=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
-    backlog: int = Field(ge=0)
-    backlog_quiet: int = Field(ge=0)
     min_quality: int = Field(ge=0, le=20)
+
+
+class Backlog(_Section):
+    """舊論文庫每天評估的量。"""
+
+    daily: int = Field(ge=0)
+    batch: int = Field(gt=0)
+    min_quality: int = Field(ge=0, le=20)
+    judge: int = Field(ge=0)
+
+
+Effort = Literal["low", "medium", "high"]
 
 
 class LLM(_Section):
@@ -71,6 +80,12 @@ class LLM(_Section):
     fallback: str | None = None
     timeout_seconds: int = Field(gt=0)
     models: dict[str, str | None] = Field(default_factory=dict)
+    # 主要模型停用或不在方案內時改用的模型。
+    backup_models: dict[str, str] = Field(default_factory=dict)
+    # 已經看過的模型。清單出現其他模型時會提醒使用者，不自動更換。
+    known_models: dict[str, list[str]] = Field(default_factory=dict)
+    # 各步驟的投入程度。沒有列出的步驟用 medium。
+    effort: dict[str, Effort] = Field(default_factory=dict)
 
 
 class Embedding(_Section):
@@ -88,6 +103,7 @@ class Settings(_Section):
     sources: Sources
     funnel: Funnel
     daily: Daily
+    backlog: Backlog
     llm: LLM
     embedding: Embedding
     web: Web

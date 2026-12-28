@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 from datetime import UTC, date, datetime
 from typing import Any
@@ -26,6 +25,7 @@ STEPS = (
     "follow_up",
     "recheck",
     "proposals",
+    "backlog",
     "backup",
     "notify",
 )
@@ -57,7 +57,8 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
         "sources": _sources(settings, steps.get("fetch"), _unpublished_before(db, run_id)),
         "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
-        "backlog": _backlog(settings, listed),
+        "backlog": _backlog(db, settings, steps.get("backlog") or {}),
+        "models": _models(settings) if final else old.get("models", []),
     }
     db.execute(
         "UPDATE runs SET stats = json_set(stats, '$.status', json(?)) WHERE id = ?",
@@ -243,18 +244,22 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
     return out
 
 
-def _backlog(settings: Settings, listed: dict[str, Any]) -> dict[str, Any] | None:
-    backlog = listed.get("backlog")
-    if not backlog:
-        return None
-    remaining = backlog["total"] - backlog["evaluated"]
-    limit = backlog["limit"]
-    usual = limit if backlog["code"] else max(limit, settings.daily.backlog_evaluate)
-    return {
-        "remaining": remaining,
-        "evaluated": backlog["evaluated"],
-        "limit": limit,
-        "code": backlog["code"],
-        # 新論文積壓時名額只是暫時挪用，仍以平常的名額估計。
-        "days_left": math.ceil(remaining / usual) if usual else None,
-    }
+def _models(settings: Settings) -> list[dict[str, Any]]:
+    """各角色目前使用的模型、是不是備用的，以及有沒有還沒看過的新模型。"""
+    from autolit import llm
+
+    out = []
+    for role in ("primary", "reviewer"):
+        if getattr(settings.llm, role):
+            try:
+                out.append({"role": role} | llm.model_status(settings, llm.get_llm(settings, role)))
+            except LLMError:
+                continue
+    return out
+
+
+def _backlog(db: Database, settings: Settings, step: dict[str, Any]) -> dict[str, Any]:
+    from autolit.ranking import backlog
+
+    code = step.get("code") or (step.get("result") or {}).get("code")
+    return backlog.progress(db, settings, settings.llm.primary) | {"code": code}

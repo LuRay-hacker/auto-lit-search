@@ -10,10 +10,10 @@ import httpx
 import pytest
 
 from autolit import sources
-from autolit.core import PubStatus, withdrawn_papers
+from autolit.core import Paper, PubStatus, withdrawn_papers
 from autolit.iterate import status
 from autolit.sources import acl, arxiv, paperlists
-from autolit.sources.base import Context, TopicFilter, editions
+from autolit.sources.base import Batch, Context, Record, TopicFilter, editions
 from autolit.sources.http import Http, NotFound, SourceError
 
 CORE = ["arxiv", "acl", "paperlists"]
@@ -386,3 +386,88 @@ def test_unreachable_host_is_paused_instead_of_retried_for_hours(tmp_path, monke
     module._failures["a.test"] = (3, 0.0)
     online.append(True)
     assert ask("y") == b"ok" and "a.test" not in module._failures
+
+
+def listing(i, venue="ICLR 2027", day=None):
+    paper = Paper(
+        title=f"Paper {venue} {i}",
+        authors=[f"A{i}"],
+        abstract="a",
+        venue=venue,
+        year=int(venue.split()[1]),
+        pub_status=PubStatus.PUBLISHED,
+        published_at=day,
+    )
+    return Record(paper, f"{venue}-{i}")
+
+
+@pytest.fixture
+def lists(monkeypatch):
+    """可以控制內容的會議來源。值是 None 代表名單還沒公開。"""
+    found = {}
+
+    def job(name):
+        if found[name] is None:
+            raise NotFound("沒有這份資料（404）")
+        return Batch(records=list(found[name]))
+
+    def jobs(source):
+        return lambda ctx: {
+            name: (lambda name=name: job(name)) for name in found if name.startswith(source)
+        }
+
+    names = ("paperlists", "acl", "openalex")
+    monkeypatch.setattr(sources, "SOURCES", {name: jobs(name) for name in names})
+    return found
+
+
+def zones(db):
+    return [row[0] for row in db.all("SELECT backlog FROM papers ORDER BY id")]
+
+
+def test_only_lists_seen_as_unpublished_count_as_announced(db, settings, lists):
+    lists["paperlists:iclr2027"] = None
+    lists["paperlists:iclr2025"] = [listing(1, "ICLR 2025")]
+    sources.fetch(db, settings)
+    assert zones(db) == [1]
+    lists["paperlists:iclr2027"] = [listing(1)]
+    sources.fetch(db, settings)
+    lists["paperlists:iclr2027"] += [listing(2)]  # 隔幾天補齊
+    db.execute("UPDATE list_checks SET released_at = datetime(released_at, '-10 days')")
+    sources.fetch(db, settings)
+    assert zones(db) == [1, 0, 0]
+    lists["paperlists:iclr2027"] += [listing(3)]  # 兩週後才擴充主題補抓
+    db.execute("UPDATE list_checks SET released_at = datetime(released_at, '-10 days')")
+    sources.fetch(db, settings)
+    assert zones(db) == [1, 0, 0, 1]
+
+
+def test_backfilled_conferences_are_old(db, settings, lists):
+    today = date.today()
+    lists["openalex"] = [
+        listing(1, "WSDM 2025", date(today.year - 1, 2, 1)),
+        listing(1, "ECIR 2026", today - timedelta(days=200)),
+        listing(1, "WWW 2026", today - timedelta(days=5)),
+    ]
+    sources.fetch(db, settings)
+    assert zones(db) == [1, 1, 0]
+
+
+def test_conference_already_known_from_another_source_is_old(db, settings, lists):
+    lists["openalex"] = [
+        listing(i, "EMNLP 2026", date.today() - timedelta(days=60)) for i in range(12)
+    ]
+    lists["acl:emnlp-2026"] = None
+    sources.fetch(db, settings)
+    db.execute("UPDATE papers SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-20 days')")
+    lists["acl:emnlp-2026"] = [listing(50, "EMNLP 2026")]
+    sources.fetch(db, settings)
+    assert zones(db) == [1] * 13
+
+
+def test_journals_keep_adding_new_papers(db, settings, lists):
+    lists["acl:tacl-2026"] = [listing(1, "TACL 2026")]
+    sources.fetch(db, settings)
+    lists["acl:tacl-2026"] += [listing(2, "TACL 2026")]
+    sources.fetch(db, settings)
+    assert zones(db) == [1, 0]

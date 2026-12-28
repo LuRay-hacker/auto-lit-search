@@ -6,7 +6,9 @@ schema 要能同時用於各家模型：每個 object 都要設 additionalProper
 
 from __future__ import annotations
 
-from typing import Literal
+import logging
+import time
+from typing import Any, Literal
 
 from autolit.core import LLMError, LLMProvider, Settings
 from autolit.llm.antigravity import AntigravityProvider
@@ -19,6 +21,9 @@ PROVIDERS = {
     "ollama": OllamaProvider,
 }
 
+log = logging.getLogger("autolit.llm")
+_models: dict[str, tuple[float, list[str]]] = {}
+
 
 def get_llm(settings: Settings, role: Literal["primary", "reviewer", "fallback"]) -> LLMProvider:
     """依設定建立模型。該角色沒有設定時丟出 LLMError。"""
@@ -27,4 +32,38 @@ def get_llm(settings: Settings, role: Literal["primary", "reviewer", "fallback"]
         raise LLMError(f"沒有設定 {role} 模型")
     if name not in PROVIDERS:
         raise LLMError(f"不支援的模型來源：{name}（可用：{'、'.join(PROVIDERS)}）")
-    return PROVIDERS[name](settings)
+    provider = PROVIDERS[name](settings)
+    names = available(provider)
+    backup = settings.llm.backup_models.get(name)
+    if names and provider.model not in names and backup in names:
+        log.warning("%s 目前不能用，改用 %s", provider.model, backup)
+        provider.model = backup
+    return provider
+
+
+def available(provider: LLMProvider) -> list[str]:
+    """方案內目前可用的模型。查詢不耗額度，一小時內不重查。查不到時回傳空的，照常使用設定的模型。"""
+    if not hasattr(provider, "models"):
+        return []
+    checked, names = _models.get(provider.name, (float("-inf"), []))
+    if time.monotonic() - checked > 3600:
+        try:
+            names = provider.models()
+        except LLMError as exc:
+            log.warning("無法讀取 %s 的模型清單：%s", provider.name, exc)
+            names = []
+        _models[provider.name] = (time.monotonic(), names)
+    return names
+
+
+def model_status(settings: Settings, provider: LLMProvider) -> dict[str, Any]:
+    """目前使用的模型、是不是備用的，以及設定裡還沒看過的新模型。"""
+    configured = settings.llm.models.get(provider.name) or provider.model
+    known = settings.llm.known_models.get(provider.name, [])
+    return {
+        "provider": provider.name,
+        "model": provider.model,
+        "configured": configured,
+        "fallback": provider.model != configured,
+        "new_models": [m for m in available(provider) if m not in known] if known else [],
+    }

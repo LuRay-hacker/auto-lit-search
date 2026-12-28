@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import random
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -16,7 +14,6 @@ from autolit.core import (
     LLMError,
     LLMProvider,
     Paper,
-    Preference,
     QuotaExhausted,
     RankerParams,
     RankerVersion,
@@ -30,6 +27,7 @@ from autolit.core import (
 from autolit.core.day import day_start
 from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
+from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, within_quota
 from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review, review_version
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
@@ -38,7 +36,6 @@ from autolit.ranking.prefilter import (
     candidate_pool,
     cut,
     new_papers,
-    pick_backlog,
     rank_pool,
     topic_terms,
 )
@@ -58,15 +55,6 @@ _SPARE = 4
 
 # 幾天內發布的論文算剛發布，涵蓋週末與審核延遲。
 _JUST_OUT = 4
-# 實測每篇約用掉的額度，取較高的估計。
-_DEEP_COST = {"5 小時": 0.03, "每週": 0.005}
-_ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0004}
-_WAITING = "頂會存量分批評估，還沒輪到"
-# 每天最多替幾篇「稍後讀」的論文補上中文分析，算在頂會存量的名額內。
-_LATER = 5
-# 每日模式至少留這麼多額度給使用者自己用。
-_LEAVE = 0.2
-
 Results = dict[int, dict[str, Any]]
 _MIN_PAIRS = 5  # 至少有幾篇同時有摘要與深讀評分，才換算兩者的尺度
 # （階段, 論文, 分數, 淘汰原因）
@@ -86,15 +74,9 @@ class _Run:
     vectors: dict[int, np.ndarray] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
     daily: bool = False
-    # 從判斷學到的偏好，只用來決定頂會存量先評估哪些，不影響最後排序。
-    taste: Preference | None = None
-    # 這次要評估的頂會存量，以及還沒評估過的總篇數。
-    backlog: list[int] = field(default_factory=list)
-    # 使用者標成稍後讀、還沒評估過的論文。只補分析，不參與推薦。
-    later: list[int] = field(default_factory=list)
     # 每日模式今天評估幾篇新論文。
     new_limit: int = 0
-    # 每日模式的新論文，不佔較早論文的名額。每週模式不區分，保持空的。
+    # 每日模式的候選，只有新論文。每週模式不區分，保持空的。
     new: list[int] = field(default_factory=list)
     # 這次沒排到全文、只依摘要推薦的論文。沒選上時，之後仍可補讀。
     skimmed: set[int] = field(default_factory=set)
@@ -115,13 +97,6 @@ class _Ranking:
             return active
         return [pid for pid, _ in interleave(active, candidate, len(self.candidates), seed)]
 
-    def only(self, ids: set[int]) -> _Ranking:
-        return _Ranking(
-            {pid: c for pid, c in self.candidates.items() if pid in ids},
-            self.scores,
-            {name: [pid for pid in order if pid in ids] for name, order in self.orders.items()},
-        )
-
 
 def run_recommend(
     db: Database,
@@ -132,25 +107,32 @@ def run_recommend(
     limit: int,
     reviewer: LLMProvider | None = None,
     daily: bool = False,
-    taste: Preference | None = None,
 ) -> int:
     run_id, versions = _open_run(db, settings, depth, daily)
-    run = _Run(db, settings, run_id, versions, llm, daily=daily, taste=taste)
+    run = _Run(db, settings, run_id, versions, llm, daily=daily)
     # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。
     run.stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
     if daily:
-        run.settings = _daily_settings(settings, run_id)
+        run.settings = _daily_settings(settings)
         run.new = new_papers(db, settings, candidate_pool(db, settings))
         run.stats |= {"mode": "daily", "new_arxiv": _new_arxiv(run)}
     if "candidate" in versions:
         run.stats["candidate_version_id"] = versions["candidate"].id
     try:
-        ranking, results, rows = _abstract_stage(run, llm)
-        if depth == "deep":
-            ranking, results, deep_rows = _deep_stage(run, llm, reviewer, ranking, results, rows)
-            rows += deep_rows
+        try:
+            ranking, results, rows = _abstract_stage(run, llm)
+            if depth == "deep":
+                ranking, results, deep_rows = _deep_stage(
+                    run, llm, reviewer, ranking, results, rows
+                )
+                rows += deep_rows
+        except _NothingLeft as exc:
+            if not daily:
+                raise
+            # 沒有新論文達到標準是正常結果，不用舊論文補。
+            ranking, results, rows = _Ranking({}, {}, {}), {}, exc.rows
         weak = _drop_weak(ranking, results, settings.daily.min_quality) if daily else {}
-        selection = _select_daily(run, ranking, limit) if daily else _select(run, ranking, limit)
+        selection = _select(run, ranking, limit)
         selection.rejected |= weak
         run.stats |= {"recommended": len(selection.picked), "relaxed": selection.relaxed}
         with db.tx():
@@ -169,16 +151,18 @@ def run_recommend(
         raise
 
 
-def _daily_settings(settings: Settings, run_id: int) -> Settings:
-    """把漏斗改成每日的量。較早的論文每五篇約有一篇探索，由 run_id 決定哪幾天。"""
+def _daily_settings(settings: Settings) -> Settings:
+    """把漏斗改成每日的量。"""
     daily = settings.daily
     funnel = settings.funnel.model_copy(
         update={
             "prefilter": daily.evaluate,
             "abstract_keep": daily.deep,
             "abstract_explore": 0,
-            "deep_keep": daily.backlog_quiet + 1,
-            "explore": int(random.Random(run_id).random() < daily.backlog / 5),
+            "explore": 0,
+            # 通過門檻的新論文全部推薦，不限制同主題或同團隊的篇數。
+            "max_per_topic": daily.recommend,
+            "max_per_team": daily.recommend,
         }
     )
     return settings.model_copy(update={"funnel": funnel})
@@ -194,34 +178,22 @@ def _new_arxiv(run: _Run) -> int:
     )[0]
 
 
-def _select(run: _Run, ranking: _Ranking, limit: int, **options: Any) -> Selection:
+class _NothingLeft(RankingError):
+    """這次的論文都沒有通過。rows 是每篇的淘汰原因。"""
+
+    def __init__(self, message: str, rows: list[Row]) -> None:
+        super().__init__(message)
+        self.rows = rows
+
+
+def _select(run: _Run, ranking: _Ranking, limit: int) -> Selection:
     return select(
         ranking.candidates,
-        ranking.orders["active"],
-        options.pop("funnel", run.settings.funnel),
+        ranking.orders.get("active", []),
+        run.settings.funnel,
         limit,
         challenger=ranking.orders.get("candidate"),
         seed=run.id,
-        **options,
-    )
-
-
-def _select_daily(run: _Run, ranking: _Ranking, limit: int) -> Selection:
-    """通過門檻的新論文全部推薦，再補幾篇較早發表的。limit 是一天的總上限。"""
-    new = set(run.new)
-    # 新論文有幾篇就推薦幾篇，不限制同主題或同團隊的篇數。
-    everything = run.settings.funnel.model_copy(
-        update={"explore": 0, "max_per_topic": limit, "max_per_team": limit}
-    )
-    fresh = _select(run, ranking.only(new), limit, funnel=everything)
-    # 沒有新論文的日子（例如週末），多補幾篇先前收錄的。
-    daily = run.settings.daily
-    room = min(daily.backlog if fresh.picked else daily.backlog_quiet, limit - len(fresh.picked))
-    older = _select(
-        run, ranking.only(set(ranking.candidates) - new), room, recent=_recent_picks(run)
-    )
-    return Selection(
-        fresh.picked + older.picked, fresh.rejected | older.rejected, fresh.relaxed + older.relaxed
     )
 
 
@@ -242,18 +214,6 @@ def _quality(result: dict[str, Any]) -> float:
     return result["novelty"] + result["extension"]
 
 
-def _recent_picks(run: _Run) -> list[Candidate]:
-    """近七天推薦過的已發表論文，讓每天補充的幾篇合起來仍維持多樣。"""
-    rows = run.db.all(
-        "SELECT DISTINCT paper_id FROM recommendations "
-        "WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')"
-    )
-    papers = get_papers(run.db, [row["paper_id"] for row in rows])
-    papers = [p for p in papers if p.pub_status == "published"]
-    known = _evaluated(run, "abstract", [p.id for p in papers])
-    return [Candidate(p.id, known[p.id]["topic"], p.authors, 0) for p in papers if p.id in known]
-
-
 def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
     """目前的主分析模型與提示已完成的評估。"""
     version = prompt_version if stage == "abstract" else deep_version
@@ -262,30 +222,21 @@ def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
     db, settings = run.db, run.settings
-    if run.daily:
-        run.later = _read_later(run)
-        if run.stats.get("backlog"):
-            _resize_backlog(run)
     # 新舊版本各自初篩，只評估一次聯集。
     for name, version in run.versions.items():
         run.pools[name] = _prefilter(run, version.params, name)
     papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
-    pooled = {p.id for p in papers}
-    later = [p for p in get_papers(db, run.later) if p.id not in pooled]
-    try:
-        results = evaluate_abstracts(db, settings, llm, papers + later)
-        results = {pid: result for pid, result in results.items() if pid in pooled}
-    finally:
-        # 中途失敗時，已完成的評估仍已存檔。立即記下篇數，之後的步驟失敗也不會顯示錯誤的進度。
-        if backlog := run.stats.get("backlog"):
-            backlog["evaluated"] = len(_evaluated(run, "abstract", backlog["picked"]))
-        _save_stats(run)
+    if not papers:
+        raise _NothingLeft("沒有可推薦的候選論文，請先抓取新論文", [])
+    results = evaluate_abstracts(db, settings, llm, papers)
     run.vectors = paper_vectors(db, settings, [p.id for p in papers])
     failed = _failures(settings, [p.id for p in papers], results)
+    if run.daily:
+        failed = _too_similar(db, settings, list(results)) | failed
     passed = [p for p in papers if p.id not in failed]
     run.stats |= {"prefilter": len(papers), "evaluated": len(results), "passed": len(passed)}
     if not passed:
-        raise RankingError("沒有論文通過摘要評估，請先抓取更多論文")
+        raise _NothingLeft("沒有論文通過摘要評估，請先抓取更多論文", _dropped("abstract", failed))
     ranking = _rank(run, passed, results)
     return ranking, results, _rows("abstract", ranking, failed)
 
@@ -325,26 +276,22 @@ def _deep_stage(
     )
     without += [p for p in kept if p.id not in known]
     if run.daily:
-        # 超過全文名額的只依摘要推薦：新論文全部，較早發表的只補到夠用。
-        # 暫時連不上來源的留到下次再讀。
+        # 超過全文名額的只依摘要推薦。暫時連不上來源的留到下次再讀。
         handled = {p.id for p in [*kept, *without]} | {item.paper.id for item in items}
-        waiting = [
+        extra = [
             pid
             for pid in ranking.merged(run.id)
             if pid in allowed and pid not in handled and pid not in unreachable
         ]
-        older = [pid for pid in waiting if pid not in run.new]
-        short = max(0, run.settings.daily.backlog - len(handled - set(run.new)))
-        extra = [pid for pid in waiting if pid in run.new] + older[:short]
         without += get_papers(run.db, extra)
         run.skimmed = set(extra)
     chosen = [item.paper for item in items] + [p for p in kept if p.id in known] + without
     if not chosen:
         # 先記下連不上的論文，累計次數才算得到這次。
+        missed = [("abstract", pid, None, _UNREACHABLE) for pid in unreachable]
         with run.db.tx():
-            missed = [("abstract", pid, None, _UNREACHABLE) for pid in unreachable]
             _record(run.db, run.id, missed)
-        raise RankingError("候選論文都無法取得全文，稍後再執行會重試")
+        raise _NothingLeft("候選論文都無法取得全文，稍後再執行會重試", rows + missed)
     reading = {p.id for p in chosen}
     for index, (stage, pid, score, reason) in enumerate(rows):
         if reason is None and pid not in reading:
@@ -364,7 +311,7 @@ def _deep_stage(
     failed = _failures(run.settings, list(reading), results)
     passed = [p for p in chosen if p.id not in failed]
     if not passed:
-        raise RankingError("沒有論文通過深讀評估")
+        raise _NothingLeft("沒有論文通過深讀評估", rows + _dropped("deep", failed))
     # 先套用以前的複查結果。否則複查後分數偏低的論文會一再佔住複查名額。
     opinions = {}
     if reviewer:
@@ -372,11 +319,11 @@ def _deep_stage(
         opinions = evaluations.load(run.db, "review", reviewer, version, [p.id for p in passed])
     ranking = _rank(run, passed, _averaged(results, opinions))
 
-    new = set(run.new)
     order = ranking.merged(run.id)
-    older = [pid for pid in order if pid not in new]
-    finalists = shortlist(ranking.candidates, older, funnel, funnel.deep_keep)
-    finalists += [pid for pid in order if pid in new][: run.settings.daily.recommend]
+    if run.daily:
+        finalists = order[: run.settings.daily.recommend]
+    else:
+        finalists = shortlist(ranking.candidates, order, funnel, funnel.deep_keep)
     for pid in ranking.candidates:
         if pid not in finalists:
             failed[pid] = "深讀排名未進複查名單"
@@ -387,7 +334,7 @@ def _deep_stage(
             failed[pid] = f"複查後{reason}"
         passed = [p for p in passed if p.id not in failed]
         if not passed:
-            raise RankingError("沒有論文通過複查")
+            raise _NothingLeft("沒有論文通過複查", rows + _dropped("deep", failed))
     ranking = _rank(run, passed, results)
     # 沒排到全文的不記成深讀，否則之後會被當成已經讀過。落選原因改記在摘要階段。
     for index, (stage, pid, score, reason) in enumerate(rows):
@@ -395,6 +342,10 @@ def _deep_stage(
             rows[index] = (stage, pid, score, reason or failed.get(pid))
     deep_rows = [row for row in _rows("deep", ranking, failed) if row[1] not in run.skimmed]
     return ranking, results, deep_rows
+
+
+def _dropped(stage: str, failed: dict[int, str]) -> list[Row]:
+    return [(stage, pid, None, reason) for pid, reason in failed.items()]
 
 
 def _tried_before(run: _Run) -> set[int]:
@@ -451,36 +402,9 @@ def _read_recommended(run: _Run, llm: LLMProvider) -> None:
 def _room(run: _Run) -> int:
     """這次還能新讀幾篇全文。"""
     count = run.settings.funnel.abstract_keep - _read_so_far(run)
-    return min(count, _affordable(run)) if run.daily else count
-
-
-def _affordable(run: _Run) -> int:
-    """依剩餘額度還能讀幾篇全文。"""
-    return _within_quota(run, run.settings.funnel.abstract_keep, _DEEP_COST)
-
-
-def _within_quota(
-    run: _Run, wanted: int, cost: dict[str, float], reserved: dict[str, float] | None = None
-) -> int:
-    """剩餘額度夠做幾篇，至少留一部分給使用者。reserved 是同一天其他工作還要用的額度。
-
-    查不到額度時不縮減，由模型層決定要不要停止。
-    """
-    try:
-        windows = run.llm.quota() if hasattr(run.llm, "quota") else []
-    except LLMError:
-        windows = []
-    for window in windows:
-        name = next((name for name in cost if name in window.name), None)
-        if name is None:
-            continue
-        spare = window.remaining - _LEAVE
-        if "每週" in window.name and window.resets_at:
-            # 平均分給重置前的每一天，避免前幾天就用完。
-            spare /= max(1, (window.resets_at - datetime.now(UTC)).total_seconds() / 86400)
-        spare -= (reserved or {}).get(name, 0)
-        wanted = min(wanted, max(0, int(spare / cost[name] + 1e-9)))
-    return wanted
+    if not run.daily:
+        return count
+    return min(count, within_quota(run.llm, run.settings.funnel.abstract_keep, DEEP_COST))
 
 
 def _reading_queue(
@@ -501,21 +425,16 @@ def _reading_queue(
         if not count or not order:
             return mine, order[:_SPARE]
     if run.daily:
-        # 先讀今天才評估的新論文，再補讀之前沒排到的，並留一個名額給較早發表的。
-        # 摘要就未達門檻的新論文不必讀全文。
+        # 先讀今天才評估的，再補讀之前沒排到的。摘要就未達門檻的不必讀全文。
         minimum = run.settings.daily.min_quality
-        new = [pid for pid in order if pid in run.new and _quality(abstracts[pid]) >= minimum]
+        new = [pid for pid in order if _quality(abstracts[pid]) >= minimum]
         rows = run.db.all(
             "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'abstract' AND run_id <> ?",
             (run.id,),
         )
         seen = {row["paper_id"] for row in rows}
         new.sort(key=lambda pid: pid in seen)
-        older = [pid for pid in order if pid not in run.new]
-        first = max(1, count - 1)
-        queue = new[:first] + older[: count - len(new[:first])]
-        queue += [pid for pid in new[first:] + older if pid not in queue]
-        return mine + queue[:count], queue[count : count + _SPARE]
+        return mine + new[:count], new[count : count + _SPARE]
     explore = min(funnel.abstract_explore, count - 1)
     main = shortlist(candidates, order, funnel, count - explore, scale=2)
     middle = np.median([c.topic_similarity for c in candidates.values()])
@@ -729,14 +648,18 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
         "AND kept = 1 ORDER BY score DESC, paper_id"
     )
     if not (rows := db.all(query, (run.id, stage))):
-        ranked = rank_pool(db, settings, params, candidate_pool(db, settings))
+        pool = run.new if run.daily else candidate_pool(db, settings)
+        ranked = rank_pool(db, settings, params, pool)
         if not ranked:
-            raise RankingError("沒有可推薦的候選論文，請先抓取新論文")
+            return {}
         known = _evaluated(run, "abstract", [r.paper_id for r in ranked])
         # 新舊版本共用同一個名額上限。
         quota = max(1, settings.funnel.prefilter // len(run.versions))
         # 先排除太相似的，不為它們消耗額度，也不佔名額。
         similar = _too_similar(db, settings, [r.paper_id for r in ranked])
+        if run.daily:
+            # 新論文每篇都要評估，評估後才排除，論文庫裡才看得到分析。
+            similar = {pid: reason for pid, reason in similar.items() if pid in known}
         todo = [r for r in ranked if r.paper_id not in known and r.paper_id not in similar]
         dropped = similar | (_daily_cut(run, todo) if run.daily else cut(todo, quota))
         with db.tx():
@@ -749,40 +672,23 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
 
 
 def _new_limit(run: _Run, waiting: int) -> int:
-    """今天評估幾篇新論文。積壓時挪用頂會存量的名額，每天的總篇數不變。"""
-    daily, usual = run.settings.daily, run.settings.funnel.prefilter
-    extra = min(waiting - usual, daily.backlog_evaluate - daily.backlog_minimum)
+    """今天評估幾篇新論文。積壓時（例如會議名單剛公布）增加，但不超過剩餘額度。"""
+    usual = run.settings.funnel.prefilter
+    extra = min(waiting, run.settings.daily.evaluate_most) - usual
     if extra <= 0:
         return usual
-    return usual + _within_quota(run, extra, _ABSTRACT_COST, _reserved(run, usual))
-
-
-def _read_later(run: _Run) -> list[int]:
-    """使用者標成稍後讀、還沒有摘要評估的論文。額度不足時略過。"""
-    rows = run.db.all(
-        "SELECT p.id FROM latest_feedback f JOIN papers p ON p.id = f.paper_id "
-        "WHERE f.reading_state = 'later' AND coalesce(p.abstract, '') <> '' ORDER BY f.id"
-    )
-    ids = [row["id"] for row in rows]
-    known = _evaluated(run, "abstract", ids)
-    waiting = [pid for pid in ids if pid not in known][:_LATER]
-    if not waiting:
-        return []
-    reserved = _reserved(run, run.settings.funnel.prefilter)
-    return waiting[: _within_quota(run, len(waiting), _ABSTRACT_COST, reserved)]
-
-
-def _reserved(run: _Run, new_count: int) -> dict[str, float]:
-    """新論文的摘要與當天的全文要用的額度。"""
+    # 平常的摘要與當天的全文優先。
     deep = run.settings.funnel.abstract_keep
-    return {
-        name: new_count * _ABSTRACT_COST[name] + deep * _DEEP_COST[name] for name in _ABSTRACT_COST
+    reserved = {
+        name: usual * ABSTRACT_COST[name] + deep * DEEP_COST[name] for name in ABSTRACT_COST
     }
+    return usual + within_quota(run.llm, extra, ABSTRACT_COST, reserved)
 
 
 def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
-    """新論文優先評估，超過一天的上限才留到隔天。頂會存量另有名額。"""
-    if "active" not in run.pools:
+    """超過一天上限的新論文留到隔天。"""
+    first = "active" not in run.pools
+    if first:
         # 近幾天發布的由新到舊；更早、還在等待的依初篩分數，過期前先看最相關的。
         rank = {r.paper_id: index for index, r in enumerate(todo)}
         since = datetime.now(UTC).date() - timedelta(days=_JUST_OUT)
@@ -792,91 +698,11 @@ def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
         run.new = latest + sorted(waiting, key=lambda pid: rank.get(pid, len(rank)))
     unread = {r.paper_id for r in todo}
     new = [pid for pid in run.new if pid in unread]
-    if "active" not in run.pools:
+    if first:
         run.new_limit = _new_limit(run, len(new))
     limit = run.new_limit
     run.stats["new_waiting"] = len(new[limit:])
-    older = [r for r in todo if r.paper_id not in run.new]
-    if "active" not in run.pools:
-        # 新舊版本評估同一批存量，差別只在最後排序。
-        borrowed = limit - run.settings.funnel.prefilter
-        wanted = max(0, run.settings.daily.backlog_evaluate - borrowed - len(run.later))
-        run.backlog = _todays_backlog(run, older, min(limit, len(new)), wanted)
-    keep = set(run.backlog)
-    dropped = {r.paper_id: _WAITING for r in older if r.paper_id not in keep}
-    return dropped | {pid: f"今天已評估 {limit} 篇新論文，留到隔天" for pid in new[limit:]}
-
-
-def _resize_backlog(run: _Run) -> None:
-    """續跑時依目前的額度重新決定存量名額。已評估的保留，只調整還沒評估的。"""
-    db, picked = run.db, run.stats["backlog"]["picked"]
-    wanted = run.stats["backlog"].get("wanted", run.settings.daily.backlog_evaluate)
-    known = _evaluated(run, "abstract", picked)
-    done = [pid for pid in picked if pid in known]
-    waiting = db.all(
-        "SELECT DISTINCT paper_id FROM run_candidates WHERE run_id = ? AND reason = ? "
-        "AND stage IN ('prefilter', 'prefilter_candidate')",
-        (run.id, _WAITING),
-    )
-    ids = {row["paper_id"] for row in waiting} | set(picked)
-    # 這段期間在其他流程評估過的不必再選。
-    undone = ids - set(_evaluated(run, "abstract", sorted(ids)))
-    # 只選目前仍可推薦的，例如排除中斷期間使用者已看過的論文。
-    older = sorted(undone & set(candidate_pool(db, run.settings)))
-    ranked = rank_pool(db, run.settings, run.versions["active"].params, older) if older else []
-    kept = db.all(
-        "SELECT paper_id FROM run_candidates WHERE run_id = ? AND stage = 'prefilter' AND kept = 1",
-        (run.id,),
-    )
-    new = {row["paper_id"] for row in kept} & set(run.new)
-    left = len(new) - len(_evaluated(run, "abstract", sorted(new)))
-    chosen = set(_todays_backlog(run, ranked, left, wanted, done))
-    with db.tx():
-        for pid in undone:
-            reason = None if pid in chosen else _WAITING
-            db.execute(
-                "UPDATE run_candidates SET kept = ?, reason = ? WHERE run_id = ? AND paper_id = ? "
-                "AND stage IN ('prefilter', 'prefilter_candidate')",
-                (int(reason is None), reason, run.id, pid),
-            )
-        _save_stats(run)
-
-
-def _todays_backlog(
-    run: _Run, older: list[Ranked], new_count: int, wanted: int, done: Sequence[int] = ()
-) -> list[int]:
-    """頂會存量有自己的名額，只在新論文大量積壓或額度不足時縮減。
-
-    wanted 是額度充足時的名額。done 是這次執行中斷前已評估的存量，算在名額內，不會重做。
-    """
-    settings = run.settings
-    left = max(0, wanted - len(done))
-    # 新論文與全文優先，剩下的額度才給存量。
-    limit = _within_quota(run, left, _ABSTRACT_COST, _reserved(run, new_count))
-    picked: list[int] = []
-    if limit and older:
-        active = run.versions["active"].params
-        liked = active.model_copy(update={"preference": run.taste}) if run.taste else active
-        papers = get_papers(run.db, [r.paper_id for r in older])
-        year = {p.id: p.year or (p.published_at.year if p.published_at else 0) for p in papers}
-        # 新的年份先評估，全部評估完才輪到前一年。
-        for latest in sorted(set(year.values()), reverse=True):
-            plain = [r for r in older if year[r.paper_id] == latest]
-            ranked = rank_pool(run.db, settings, liked, [r.paper_id for r in plain])
-            room = limit - len(picked)
-            picked += pick_backlog(ranked, plain, room, settings.topics.core_terms)
-            if len(picked) >= limit:
-                break
-    picked = [*done, *picked]
-    run.stats["backlog"] = {
-        "total": len(older) + len(done),
-        "picked": picked,
-        "evaluated": len(done),
-        "wanted": wanted,
-        "limit": limit + len(done),
-        "code": "quota" if limit < left else None,
-    }
-    return picked
+    return {pid: f"今天已評估 {limit} 篇新論文，留到隔天" for pid in new[limit:]}
 
 
 def _failures(settings: Settings, paper_ids: list[int], results: Results) -> dict[int, str]:
@@ -914,7 +740,7 @@ def _order(scores: dict[int, float], results: Results, prefilter: dict[int, floa
 def _rows(stage: str, ranking: _Ranking, failed: dict[int, str]) -> list[Row]:
     scores = {**ranking.scores.get("candidate", {}), **ranking.scores["active"]}
     kept: list[Row] = [(stage, pid, scores.get(pid), None) for pid in ranking.candidates]
-    return kept + [(stage, pid, None, reason) for pid, reason in failed.items()]
+    return kept + _dropped(stage, failed)
 
 
 def _record(db: Database, run_id: int, rows: list[Row]) -> None:

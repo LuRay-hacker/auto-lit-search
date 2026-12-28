@@ -37,6 +37,7 @@ class LLMResult(BaseModel):
     seconds: float = 0.0
     input_tokens: int | None = None
     output_tokens: int | None = None
+    effort: str | None = None
 
 
 class LLMProvider(Protocol):
@@ -44,8 +45,8 @@ class LLMProvider(Protocol):
     # 實際使用的模型名稱，會寫入 evaluations.model。
     model: str
 
-    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
-        """回傳符合 schema 的 JSON。失敗時丟出 LLMError 或 QuotaExhausted。"""
+    def complete_json(self, prompt: str, schema: dict[str, Any], *, purpose: str = "") -> LLMResult:
+        """回傳符合 schema 的 JSON。purpose 是步驟名稱，用來決定投入程度。失敗時丟出 LLMError 或 QuotaExhausted。"""
         ...
 
 
@@ -59,7 +60,7 @@ class FakeProvider:
         self.reply = reply
         self.prompts: list[str] = []
 
-    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+    def complete_json(self, prompt: str, schema: dict[str, Any], *, purpose: str = "") -> LLMResult:
         self.prompts.append(prompt)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -75,7 +76,7 @@ def complete_and_log(
     result: LLMResult | None = None
     error: Exception | None = None
     try:
-        result = llm.complete_json(prompt, schema)
+        result = llm.complete_json(prompt, schema, purpose=purpose)
         jsonschema.validate(result.data, schema)
         return result
     except jsonschema.ValidationError as exc:
@@ -87,7 +88,7 @@ def complete_and_log(
     finally:
         db.execute(
             "INSERT INTO llm_calls (provider, model, purpose, ok, seconds, input_tokens, "
-            "output_tokens, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "output_tokens, effort, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 llm.name,
                 result.model if result else llm.model,
@@ -96,6 +97,7 @@ def complete_and_log(
                 time.monotonic() - started,
                 result.input_tokens if result else None,
                 result.output_tokens if result else None,
+                result.effort if result else None,
                 str(error)[:500] if error else None,
             ),
         )

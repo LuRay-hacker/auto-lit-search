@@ -6,9 +6,9 @@ from typing import Literal
 
 import numpy as np
 
-from autolit.core import Database, LLMError, LLMProvider, Preference, Settings
+from autolit.core import Database, LLMError, LLMProvider, Settings
 from autolit.llm import get_llm
-from autolit.ranking import calibration, pipeline
+from autolit.ranking import backlog, calibration, pipeline
 from autolit.ranking.embedding import paper_vectors
 from autolit.ranking.errors import RankingError
 from autolit.ranking.prefilter import baseline_scores
@@ -22,12 +22,10 @@ def recommend(
     depth: Literal["abstract", "deep"] = "abstract",
     limit: int = 10,
     daily: bool = False,
-    taste: Preference | None = None,
 ) -> int:
     """選出推薦論文，回傳 run_id。有未完成的同類流程時續跑，不重複呼叫模型。
 
     daily 使用每日模式的上限。沒有夠好的論文時，可能少推薦或不推薦。
-    taste 是從判斷學到的偏好，只影響每日模式先評估哪些頂會存量。
     """
     reviewer = None
     if depth == "deep" and settings.llm.reviewer:
@@ -43,7 +41,6 @@ def recommend(
         limit=limit,
         reviewer=reviewer,
         daily=daily,
-        taste=taste,
     )
 
 
@@ -57,4 +54,11 @@ def embed_papers(db: Database, settings: Settings, paper_ids: list[int]) -> dict
     return paper_vectors(db, settings, paper_ids)
 
 
-__all__ = ["RankingError", "baseline_scores", "calibration_sample", "embed_papers", "recommend"]
+__all__ = [
+    "RankingError",
+    "backlog",
+    "baseline_scores",
+    "calibration_sample",
+    "embed_papers",
+    "recommend",
+]

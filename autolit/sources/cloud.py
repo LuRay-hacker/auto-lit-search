@@ -200,7 +200,7 @@ def fetch_cloud(
             except SourceError as exc:
                 report.errors[file.name] = str(exc)
                 continue
-            _store(db, lines, report)
+            _store(db, lines, report, file.generated_at.date())
             # 寫入論文後才記錄，中斷時下次會重做這個檔案。
             db.execute("INSERT OR IGNORE INTO imported_files (name) VALUES (?)", (file.name,))
             imported.add(file.name)
@@ -241,11 +241,12 @@ def _lines(http: Http, base_url: str, file: DataFile) -> list[Line]:
         raise SourceError("論文資料的格式不如預期") from exc
 
 
-def _store(db: Database, lines: list[Line], report: FetchReport) -> None:
+def _store(db: Database, lines: list[Line], report: FetchReport, seen: date) -> None:
+    # 以雲端抓到的日期判斷新舊，電腦很久沒開時才不會把新論文當成舊的。
     for source in SOURCES:
         records = [Record(x.paper, x.external_id, x.raw) for x in lines if x.source == source]
         if records:
-            sources._store(db, source, Batch(records), report)
+            sources._store(db, source, Batch(records), report, seen=seen)
             report.by_source[source] = report.by_source.get(source, 0) + len(records)
 
 

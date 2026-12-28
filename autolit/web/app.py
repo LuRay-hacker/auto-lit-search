@@ -431,7 +431,7 @@ def create_app(settings: Settings) -> FastAPI:
                 if key != "rank" or filters.list not in ("picks", "pending")
             },
             tier_names=library.TIERS,
-            pick_score=library.PICK_SCORE,
+            pick_score=settings.backlog.min_quality,
             options=library.options(db),
             result=library.search(db, shown, settings),
             progress=library.progress(db, health["backlog"], health["day"]) if in_old else None,

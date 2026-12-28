@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -15,7 +16,7 @@ from autolit.core import LLMError, LLMResult, QuotaExhausted, Settings
 from autolit.llm.process import looks_like_quota, run
 from autolit.llm.quota import QuotaGuard, QuotaWindow
 
-DEFAULT_MODEL = "gemini-4-carbon-medium"
+DEFAULT_MODEL = "gemini-4-neon"
 # 只用方案內的額度，不扣 Google AI 點數。這個設定只影響本次呼叫，不改使用者的設定。
 NO_CREDITS = json.dumps({"useG1Credits": False})
 # 模型偶爾會想執行指令，無人值守時會被拒絕而沒有結果。不放寬權限，改為要求直接作答並重試一次。
@@ -36,19 +37,21 @@ class AntigravityProvider:
 
     def __init__(self, settings: Settings) -> None:
         self.model = settings.llm.models.get("antigravity") or DEFAULT_MODEL
+        self._effort = settings.llm.effort
         self._timeout = settings.llm.timeout_seconds
         self._exe = find_agy()
         self._quota = QuotaGuard(self.quota)
 
-    def complete_json(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+    def complete_json(self, prompt: str, schema: dict[str, Any], *, purpose: str = "") -> LLMResult:
+        effort = self._effort.get(purpose, "medium")
         try:
-            return self._ask(_NO_TOOLS + prompt, schema)
+            return self._ask(_NO_TOOLS + prompt, schema, effort)
         except LLMError as exc:
             if "auto-denied" not in str(exc):
                 raise
-        return self._ask(_NO_TOOLS + prompt, schema)
+        return self._ask(_NO_TOOLS + prompt, schema, effort)
 
-    def _ask(self, prompt: str, schema: dict[str, Any]) -> LLMResult:
+    def _ask(self, prompt: str, schema: dict[str, Any], effort: str) -> LLMResult:
         self._quota.check()
         started = time.monotonic()
         # 全文提示會超過 Windows 命令列長度上限，所以從標準輸入傳入。
@@ -57,7 +60,8 @@ class AntigravityProvider:
             folder = Path(tmp)
             (folder / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
             args = [
-                str(self._exe), "--mode", "plan", "--sandbox", "--model", self.model,
+                str(self._exe), "--mode", "plan", "--sandbox",
+                "--model", f"{self.model}-{effort}",
                 "--settings", NO_CREDITS,
                 "--input-format", "stream-json", "--output-format", "stream-json",
                 "--json-schema", str(folder / "schema.json"),
@@ -84,7 +88,15 @@ class AntigravityProvider:
             seconds=time.monotonic() - started,
             input_tokens=usage.get("input_tokens"),
             output_tokens=usage.get("output_tokens"),
+            effort=effort,
         )
+
+    def models(self) -> list[str]:
+        """Gemini 系列的名稱，不含投入程度。"""
+        with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:
+            _, out, _ = run([str(self._exe), "models"], cwd=Path(tmp), timeout=30)
+        found = re.findall(r"(?m)^(gemini-[\w.-]+)-(?:low|medium|high)\s", out)
+        return list(dict.fromkeys(found))
 
     def quota(self) -> list[QuotaWindow]:
         with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:
