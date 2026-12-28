@@ -10,6 +10,7 @@
       <p class="tags">
         {% if c.withdrawn %}<span class="tag no">論文已撤回</span>{% endif %}
         {% if c.old %}<span class="tag">舊論文</span>{% endif %}
+        {% if c.rescued %}<span class="tag partial">AI 專家補選</span>{% endif %}
         <span class="tag {{ "" if worth is none else ("yes" if worth else "no") }}">{{ "AI 專家尚未判斷" if worth is none else ("AI 專家：值得讀" if worth else "AI 專家：不值得讀") }}</span>
         <span class="tag {{ "yes" if c.reading else "partial" }}">{{ "依據全文" if c.reading else "只依據摘要" }}</span>
         <span>{{ c.paper.pub_status.label }}{% if c.paper.venue %} · {{ c.paper.venue }}{% endif %}</span>
@@ -21,7 +22,8 @@
     {{ p.meta(c.paper, c.withdrawn) }}
     {{ p.expert(c.expert, c.reading) }}
     <section class="reason">
-      <h3>推薦理由 <span class="slot">{{ "刻意探索" if c.rec.slot == "explore" else c.run.label }}</span></h3>
+      <h3>推薦理由 <span class="slot">{{ "AI 專家補選" if c.rescued else ("刻意探索" if c.rec.slot == "explore" else c.run.label) }}</span></h3>
+      {% if c.rescued %}<p class="scope">系統評分比推薦門檻低一點，但 AI 專家看過摘要後認為值得讀，所以補進來。</p>{% endif %}
       {% if c.late %}<p class="scope">推薦時只看摘要，之後才補讀全文。以下是讀過全文後的分析。</p>{% endif %}
       {% if c.reason %}
       <h4>論文做了什麼</h4><p>{{ c.reason[1] }}</p>
@@ -69,7 +71,7 @@ uv run autolit recommend</pre>
   <div>
     {% if merged %}
     <h1>每日新論文</h1>
-    <p>近 7 天有 {{ cards | length }} 篇新論文達到推薦門檻。{% if moved %}另有 {{ moved }} 篇較早發表的，改放在<a href="/library?list=picks">舊論文庫</a>。{% endif %}</p>
+    <p>近 7 天有 {{ cards | length - rescued }} 篇新論文達到推薦門檻{% if rescued %}，另外 {{ rescued }} 篇由 AI 專家補選{% endif %}。{% if moved %}另有 {{ moved }} 篇較早發表的，改放在<a href="/library?list=picks">舊論文庫</a>。{% endif %}</p>
     {% else %}
     <h1>{{ cards | length }} 篇推薦論文</h1>
     <p>{{ (run.finished_at or run.started_at) | local_time }} · {% if run.depth != "deep" %}依摘要推薦，尚未讀全文{% elif full == cards | length %}都讀過全文{% else %}{{ full }} 篇讀過全文，{{ cards | length - full }} 篇找不到免費全文，只看摘要{% endif %}</p>

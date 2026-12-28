@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from autolit.core import Database, get_paper, withdrawn_papers
 from autolit.core.text import title_key
+from autolit.iterate import expert
 
 METHODS = {
     "current": "目前版本",
@@ -48,6 +49,28 @@ def highlights(db: Database, since: str) -> dict[str, Any]:
         "tracked": len(tracked),
         "alerts": alerts,
         "pending": [item for item in items if item["status"] == "pending"],
+    }
+
+
+def verdicts(db: Database) -> dict[str, Any]:
+    """AI 專家認為每日推薦的新論文值不值得讀，以及補選的成效。"""
+    judged, worth = db.one(
+        "SELECT count(*), coalesce(sum(f.worth_reading), 0) FROM feedback f "
+        "JOIN papers p ON p.id = f.paper_id AND p.backlog = 0 "
+        "WHERE f.id IN (SELECT max(id) FROM feedback WHERE rater = 'expert' GROUP BY paper_id) "
+        "AND f.worth_reading IS NOT NULL "
+        "AND EXISTS (SELECT 1 FROM recommendations r JOIN runs ON runs.id = r.run_id "
+        "WHERE r.paper_id = f.paper_id AND runs.status = 'done' "
+        "AND json_extract(runs.stats, '$.mode') = 'daily') "
+        # 補選的一定是值得讀，算進去會高估。
+        "AND f.paper_id NOT IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(expert.rescued(db))),),
+    )
+    return {
+        "judged": judged,
+        "worth": worth,
+        "rescue": expert.rescue_stats(db),
+        "least": round(expert._RESCUE_RATE * 100),
     }
 
 

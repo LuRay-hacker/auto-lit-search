@@ -224,3 +224,69 @@ def test_day_starts_at_five_like_the_schedule(client, db):
         db.execute("UPDATE runs SET finished_at = ? WHERE id = ?", (when, run_id))
         day = moment.date() - timedelta(days=days_ago - 2)
         assert f"{day.month} 月 {day.day} 日</h2>" in client.get("/").text
+
+
+def rescue(db, paper_id: int, worth: int) -> None:
+    """AI 專家看過一篇分數略低的新論文，值得讀的補進最近一次推薦。"""
+    feedback_id = db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
+        "VALUES (?, 'weekly', 'expert', ?)",
+        (paper_id, worth),
+    ).lastrowid
+    db.execute(
+        "INSERT INTO feedback_models (feedback_id, model, purpose) VALUES (?, 'x', 'rescue')",
+        (feedback_id,),
+    )
+    if worth:
+        db.execute(
+            "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+            "SELECT max(id), ?, 99, 'explore', '補選理由' FROM runs WHERE kind = 'recommend'",
+            (paper_id,),
+        )
+
+
+def test_rescued_papers_are_labelled_and_counted_apart(client, db):
+    seed_demo(db)
+    daily_run(db, [1, 2])
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
+        "VALUES (1, 'weekly', 'expert', 1), (2, 'weekly', 'expert', 0)"
+    )
+    assert "補選" not in client.get("/").text
+    assert "還沒有看過任何一篇" in client.get("/quality").text
+    rescue(db, 3, 1)
+    rescue(db, 4, 0)
+    html = client.get("/").text
+    assert "2 篇新論文達到推薦門檻，另外 1 篇由 AI 專家補選" in html
+    assert "AI 專家認為值得讀 1 篇，另外補選 1 篇" in html
+    card = next(c for c in html.split("<article")[1:] if 'data-paper="3"' in c)
+    assert '<span class="tag partial">AI 專家補選</span>' in card.split("</summary>")[0]
+    assert "所以補進來" in card and "刻意探索" not in html
+    assert html.count('<span class="tag partial">AI 專家補選</span>') == 1
+    quality = client.get("/quality").text
+    assert "判斷過 2 篇，認為值得讀的有 1 篇（50%）" in quality
+    assert "目前看過 2 篇，認為值得讀的有 1 篇（50%）" in quality and "自動停止" not in quality
+
+
+def test_control_papers_added_to_the_list_are_labelled_too(client, db):
+    # 隨機對照抽到而補進推薦的，只記在 runs.stats，slot 不一定是 explore。
+    seed_demo(db)
+    daily_run(db, [1, 2], rescued=[2])
+    html = client.get("/").text
+    card = next(c for c in html.split("<article")[1:] if 'data-paper="2"' in c)
+    assert "AI 專家補選" in card and html.count('<span class="tag partial">AI 專家補選</span>') == 1
+    # 以前刻意探索的不會誤標。
+    old = client.get("/runs/1").text
+    assert old.count("刻意探索") == 2
+
+
+def test_says_when_rescue_has_stopped(client, db, monkeypatch):
+    from autolit.iterate import expert
+
+    seed_demo(db)
+    daily_run(db, [1])
+    monkeypatch.setattr(expert, "_RESCUE_TRIAL", 2)
+    rescue(db, 3, 0)
+    rescue(db, 4, 0)
+    html = client.get("/quality").text
+    assert "補選已自動停止：值得讀的比例低於 10%" in html

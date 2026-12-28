@@ -31,6 +31,7 @@ from autolit.core import (
     withdrawn_papers,
 )
 from autolit.core.day import day_of
+from autolit.iterate import expert
 from autolit.sources import manual
 from autolit.web import feedback, iteration, library, status, zotero
 from autolit.web.ris import to_ris
@@ -180,6 +181,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
     cards, withdrawn = [], withdrawn_papers(db)
     rows = db.all("SELECT * FROM recommendations WHERE run_id = ? ORDER BY position", (run["id"],))
     old = library.old_papers(db, [row["paper_id"] for row in rows])
+    rescued = expert.rescued(db)
     for row in rows:
         paper = get_paper(db, row["paper_id"])
         reading = _reading(db, run, row)
@@ -190,6 +192,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
                 "paper": paper,
                 "withdrawn": paper.id in withdrawn,
                 "old": paper.id in old,
+                "rescued": paper.id in rescued,
                 "run": run,
                 "rec": row,
                 # 新資料是三行：白話說明、論文做了什麼、系統推測。舊資料只有一行。
@@ -210,10 +213,14 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
 
 def _expert_summary(cards: list[dict[str, Any]]) -> str:
     """還沒判斷的要另外說明，避免看起來像是 AI 專家認為不值得讀。"""
-    marks = [card["expert"]["worth_reading"] for card in cards]
+    # 補選的一定是值得讀，算進去會高估推薦的準確度，所以另外列出。
+    marks = [card["expert"]["worth_reading"] for card in cards if not card["rescued"]]
     waiting = marks.count(None)
     text = f"AI 專家認為值得讀 {marks.count(1)} 篇"
-    return f"{text}，{waiting} 篇尚未判斷" if waiting else text
+    if waiting:
+        text += f"，{waiting} 篇尚未判斷"
+    extra = len(cards) - len(marks)
+    return f"{text}，另外補選 {extra} 篇" if extra else text
 
 
 def _groups(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -381,6 +388,7 @@ def create_app(settings: Settings) -> FastAPI:
             others=[r for r in runs if r["count"] and r not in shown],
             full=sum(c["reading"] is not None for c in cards),
             expert=_expert_summary(cards),
+            rescued=sum(card["rescued"] for card in cards),
             moved=sum(section["moved"] for section in sections),
             health=status.overview(db) if run_id is None else None,
             directions=iteration.highlights(
@@ -495,7 +503,13 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/quality", response_class=HTMLResponse)
     def quality(request: Request, db: Db):
-        return page(request, "quality.html", nav="quality", versions=iteration.versions(db))
+        return page(
+            request,
+            "quality.html",
+            nav="quality",
+            versions=iteration.versions(db),
+            verdicts=iteration.verdicts(db),
+        )
 
     @app.get("/quality/evaluation", response_class=HTMLResponse)
     def evaluation(request: Request, db: Db):
