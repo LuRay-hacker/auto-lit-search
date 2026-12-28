@@ -58,7 +58,7 @@
     <details class="fold"><summary>
       <p class="tags">{% if curated %}<span class="tag yes">新穎 {{ "%g" | format(i.novelty) }} · 延伸 {{ "%g" | format(i.extension) }}</span>{% elif i.score is not none %}<span class="tag yes">評分 {{ "%g" | format(i.score) }}</span><span>相關 {{ "%g" | format(i.relevance) }}</span>{% else %}<span>尚未評估</span>{% endif %}<span>{{ i.paper.pub_status.label }}{% if i.paper.venue %} · {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %} · {{ i.paper.published_at or "%s（只知道年份）" % i.paper.year }}{% endif %}</span></p>
       <h3 class="title" lang="en">{{ i.paper.title }}</h3>
-      <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% elif not curated %}<span class="tag">{{ i.standing[0] }}</span>　{{ i.standing[1] }}{% endif %}</p>
+      {% if i.picks or not curated %}<p class="standing">{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% elif not curated %}<span class="tag">{{ i.standing[0] }}</span>　{{ i.standing[1] }}{% endif %}</p>{% endif %}
       {% if i.analysis and i.analysis | length == 3 %}<p>{{ i.analysis[0] }}</p>{% endif %}
       {% set why = i.expert.reason or i.expert.note %}{% if curated and why %}<p class="why">AI 專家：{{ why }}</p>{% endif %}
     </summary>
