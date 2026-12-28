@@ -216,10 +216,23 @@ def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
 
     daily = mode == "daily"
     limit = settings.daily.recommend if daily else settings.funnel.weekly
-    taste = learning.taste(db, settings) if daily else None
-    return ranking.recommend(
+    taste, problem = None, None
+    if daily:
+        try:
+            taste = learning.taste(db, settings)
+        except Exception as exc:
+            # 偏好只決定頂會存量的順序，學不出來時改用不含偏好的排名。
+            log.exception("無法從判斷學出偏好")
+            problem = str(exc)[:500] or type(exc).__name__
+    run_id = ranking.recommend(
         db, settings, model, depth="deep", limit=limit, daily=daily, taste=taste
     )
+    if problem:
+        db.execute(
+            "UPDATE runs SET stats = json_set(stats, '$.taste_error', ?) WHERE id = ?",
+            (problem, run_id),
+        )
+    return run_id
 
 
 def _finished(db: Database, run_id: int, mode: Mode) -> int | None:

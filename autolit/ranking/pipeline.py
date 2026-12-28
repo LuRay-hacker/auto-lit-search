@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -60,6 +61,7 @@ _JUST_OUT = 4
 # 實測每篇約用掉的額度，取較高的估計。
 _DEEP_COST = {"5 小時": 0.03, "每週": 0.005}
 _ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0004}
+_WAITING = "頂會存量分批評估，還沒輪到"
 # 每日模式至少留這麼多額度給使用者自己用。
 _LEAVE = 0.2
 
@@ -254,13 +256,19 @@ def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
     db, settings = run.db, run.settings
+    if run.daily and run.stats.get("backlog"):
+        _resize_backlog(run)
     # 新舊版本各自初篩，只評估一次聯集。
     for name, version in run.versions.items():
         run.pools[name] = _prefilter(run, version.params, name)
     papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
-    results = evaluate_abstracts(db, settings, llm, papers)
-    if backlog := run.stats.get("backlog"):
-        backlog["evaluated"] = sum(pid in results for pid in backlog["picked"])
+    try:
+        results = evaluate_abstracts(db, settings, llm, papers)
+    finally:
+        # 中途失敗時，已完成的評估仍已存檔。立即記下篇數，之後的步驟失敗也不會顯示錯誤的進度。
+        if backlog := run.stats.get("backlog"):
+            backlog["evaluated"] = len(_evaluated(run, "abstract", backlog["picked"]))
+        _save_stats(run)
     run.vectors = paper_vectors(db, settings, [p.id for p in papers])
     failed = _failures(settings, [p.id for p in papers], results)
     passed = [p for p in papers if p.id not in failed]
@@ -691,6 +699,13 @@ def _version(db: Database, version_id: int) -> RankerVersion:
     return RankerVersion(id=row["id"], params=RankerParams(**json.loads(row["params"])))
 
 
+def _save_stats(run: _Run) -> None:
+    run.db.execute(
+        "UPDATE runs SET stats = ? WHERE id = ?",
+        (json.dumps(run.stats, ensure_ascii=False), run.id),
+    )
+
+
 def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
     """回傳留下的論文與分數，依名次排序。續跑時沿用同一批候選。
 
@@ -717,10 +732,7 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
             _record(
                 db, run.id, [(stage, r.paper_id, r.score, dropped.get(r.paper_id)) for r in ranked]
             )
-            db.execute(
-                "UPDATE runs SET stats = ? WHERE id = ?",
-                (json.dumps(run.stats, ensure_ascii=False), run.id),
-            )
+            _save_stats(run)
         rows = db.all(query, (run.id, stage))
     return {row["paper_id"]: row["score"] for row in rows}
 
@@ -744,14 +756,53 @@ def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:
         # 新舊版本評估同一批存量，差別只在最後排序。
         run.backlog = _todays_backlog(run, older, min(limit, len(new)))
     keep = set(run.backlog)
-    dropped = {r.paper_id: "頂會存量分批評估，還沒輪到" for r in older if r.paper_id not in keep}
+    dropped = {r.paper_id: _WAITING for r in older if r.paper_id not in keep}
     return dropped | {pid: f"今天已評估 {limit} 篇新論文，留到隔天" for pid in new[limit:]}
 
 
-def _todays_backlog(run: _Run, older: list[Ranked], new_count: int) -> list[int]:
-    """頂會存量有自己的名額，不受新論文多寡影響，只在額度不足時縮減。"""
+def _resize_backlog(run: _Run) -> None:
+    """續跑時依目前的額度重新決定存量名額。已評估的保留，只調整還沒評估的。"""
+    db, picked = run.db, run.stats["backlog"]["picked"]
+    known = _evaluated(run, "abstract", picked)
+    done = [pid for pid in picked if pid in known]
+    waiting = db.all(
+        "SELECT DISTINCT paper_id FROM run_candidates WHERE run_id = ? AND reason = ? "
+        "AND stage IN ('prefilter', 'prefilter_candidate')",
+        (run.id, _WAITING),
+    )
+    ids = {row["paper_id"] for row in waiting} | set(picked)
+    # 這段期間在其他流程評估過的不必再選。
+    undone = ids - set(_evaluated(run, "abstract", sorted(ids)))
+    # 只選目前仍可推薦的，例如排除中斷期間使用者已看過的論文。
+    older = sorted(undone & set(candidate_pool(db, run.settings)))
+    ranked = rank_pool(db, run.settings, run.versions["active"].params, older) if older else []
+    kept = db.all(
+        "SELECT paper_id FROM run_candidates WHERE run_id = ? AND stage = 'prefilter' AND kept = 1",
+        (run.id,),
+    )
+    new = {row["paper_id"] for row in kept} & set(run.new)
+    left = len(new) - len(_evaluated(run, "abstract", sorted(new)))
+    chosen = set(_todays_backlog(run, ranked, left, done))
+    with db.tx():
+        for pid in undone:
+            reason = None if pid in chosen else _WAITING
+            db.execute(
+                "UPDATE run_candidates SET kept = ?, reason = ? WHERE run_id = ? AND paper_id = ? "
+                "AND stage IN ('prefilter', 'prefilter_candidate')",
+                (int(reason is None), reason, run.id, pid),
+            )
+        _save_stats(run)
+
+
+def _todays_backlog(
+    run: _Run, older: list[Ranked], new_count: int, done: Sequence[int] = ()
+) -> list[int]:
+    """頂會存量有自己的名額，不受新論文多寡影響，只在額度不足時縮減。
+
+    done 是這次執行中斷前已評估的存量，算在名額內，不會重做。
+    """
     settings = run.settings
-    wanted = settings.daily.backlog_evaluate
+    wanted = max(0, settings.daily.backlog_evaluate - len(done))
     # 新論文與全文優先，剩下的額度才給存量。
     reserved = {
         name: new_count * _ABSTRACT_COST[name] + settings.funnel.abstract_keep * _DEEP_COST[name]
@@ -765,11 +816,12 @@ def _todays_backlog(run: _Run, older: list[Ranked], new_count: int) -> list[int]
         liked = active.model_copy(update={"preference": run.taste}) if run.taste else active
         ranked = rank_pool(run.db, settings, liked, ids)
         picked = pick_backlog(ranked, older, limit, settings.topics.core_terms)
+    picked = [*done, *picked]
     run.stats["backlog"] = {
-        "total": len(older),
+        "total": len(older) + len(done),
         "picked": picked,
-        "evaluated": 0,
-        "limit": limit,
+        "evaluated": len(done),
+        "limit": limit + len(done),
         "code": "quota" if limit < wanted else None,
     }
     return picked

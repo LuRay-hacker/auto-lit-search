@@ -807,3 +807,17 @@ def test_notification_problem_is_recorded(settings, flow, monkeypatch):
         assert not notify.after_run(db, settings, "daily")
     step = saved_status(settings)["steps"]["notify"]
     assert step["state"] == "failed" and "已關閉" in step["message"]
+
+
+def test_recommendations_do_not_depend_on_the_learned_preference(settings, flow, monkeypatch):
+    flow["fail"] = False
+
+    def broken(*args):
+        raise ValueError("無法學習")
+
+    monkeypatch.setattr(learning, "taste", broken)
+    run_id = iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
+    assert stats["taste_error"] == "無法學習"
+    assert saved_status(settings)["steps"]["recommend"]["state"] == "ok"

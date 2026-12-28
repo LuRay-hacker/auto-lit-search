@@ -894,6 +894,69 @@ def test_resumed_run_keeps_the_backlog_it_chose(db, settings, monkeypatch, no_fu
     assert run == 1 and backlog["picked"] == chosen and backlog["evaluated"] == 10
 
 
+def with_quota(answer, remaining):
+    llm = FakeProvider(answer)
+    llm.quota = lambda: [QuotaWindow(name="ChatGPT 5 小時", remaining=remaining)]
+    return llm
+
+
+def abstracts_asked(llm):
+    return [p["id"] for x in llm.prompts if '"fulltext"' not in x for p in papers_in(x)]
+
+
+@pytest.mark.parametrize(("before", "after"), [(0.09, 1.0), (1.0, 0.4), (0.4, 1.0), (1.0, 0.09)])
+def test_resumed_backlog_follows_the_current_quota(
+    db, settings, monkeypatch, no_fulltext, before, after
+):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    for i in range(70):
+        add(db, i)
+    new = [preprint(db, i) for i in range(80, 90)]
+    count = itertools.count()
+
+    def limited(prompt):
+        if next(count) >= (2 if before > 0.1 else 0):
+            raise QuotaExhausted("額度用完")
+        return same_score(prompt)
+
+    first = with_quota(limited, before)
+    with pytest.raises(QuotaExhausted):
+        ranking.recommend(db, settings, first, depth="deep", limit=15, daily=True)
+    saved = {row[0] for row in db.all("SELECT paper_id FROM evaluations")}
+    stopped = run_stats(db, 1)["backlog"]
+    assert stopped["evaluated"] == len(saved - set(new))
+
+    second = with_quota(same_score, after)
+    run = ranking.recommend(db, settings, second, depth="deep", limit=15, daily=True)
+    backlog = run_stats(db, run)["backlog"]
+    asked = abstracts_asked(second)
+    assert run == 1 and saved.isdisjoint(asked) and len(asked) == len(set(asked))
+    assert backlog["evaluated"] == backlog["limit"] == len(set(asked) | saved) - len(new)
+    assert backlog["total"] == 70
+    if after == 1.0:
+        assert backlog["evaluated"] == 40 and backlog["code"] is None
+    else:
+        assert stopped["evaluated"] <= backlog["evaluated"] < 40 and backlog["code"] == "quota"
+
+
+def test_backlog_progress_is_kept_when_reading_fails(db, settings, monkeypatch, no_fulltext):
+    monkeypatch.setattr(settings.llm, "reviewer", None)
+    for i in range(50):
+        add(db, i)
+
+    def broken(prompt):
+        if '"fulltext"' in prompt:
+            raise QuotaExhausted("額度用完")
+        return same_score(prompt)
+
+    with pytest.raises(QuotaExhausted):
+        ranking.recommend(db, settings, FakeProvider(broken), depth="deep", daily=True)
+    assert run_stats(db, 1)["backlog"]["evaluated"] == 40
+    llm = FakeProvider(same_score)
+    ranking.recommend(db, settings, llm, depth="deep", daily=True)
+    assert not abstracts_asked(llm) and run_stats(db, 1)["backlog"]["evaluated"] == 40
+
+
 def test_backlog_is_not_filled_by_one_topic():
     def ranked(order):
         return [prefilter.Ranked(pid, 1 / (i + 1), topic) for i, (pid, topic) in enumerate(order)]
