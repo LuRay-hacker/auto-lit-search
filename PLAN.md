@@ -266,6 +266,31 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 
 `evidence` 在 `evaluations` 和 `recommendations` 中格式相同：`[{"quote": "原文引句", "source": "abstract" 或 "fulltext"}]`。引句用 `quote_in_text` 核對。
 
+**執行狀態**：`runs.kind` 為 `daily` 或 `weekly` 的紀錄，在 `runs.stats.status` 放整理過的狀態，供網頁和通知使用。由 `autolit/iterate/status.py` 寫入，每完成一步更新一次，流程失敗時也會寫。網頁只讀這個欄位，不解析 `stats.steps` 的錯誤文字。舊紀錄沒有這個欄位，要能容忍。
+
+```json
+{
+  "version": 1,
+  "updated_at": "2026-12-29T00:10:00Z",
+  "sources": {
+    "arxiv": {"state": "ok", "last_success": "2026-12-29", "code": null, "message": null},
+    "acl:emnlp-2026": {"state": "not_published", "last_success": null, "code": "not_published", "message": "…"}
+  },
+  "steps": {
+    "recommend": {"state": "ok", "code": null, "message": null},
+    "review": {"state": "failed", "code": "quota", "message": "Gemini 每週額度剩 9%…"}
+  },
+  "quota": [{"provider": "codex", "window": "ChatGPT 5 小時", "remaining": 0.84, "resets_at": "2026-12-29T05:00:00Z"}],
+  "backlog": {"remaining": 2013, "evaluated": 40, "limit": 40, "code": null, "days_left": 51}
+}
+```
+
+- `sources` 的鍵是抓取工作名稱（`arxiv`、`openalex`、`jmlr`、`eccv`、`acl:<會議>`、`paperlists:<會議>`）。`state`：`ok`、`failed`、`not_published`（名單尚未公開，不算失敗）、`not_due`（這次沒輪到，每週才抓一次）。`last_success` 是最後成功的日期，從未成功時為 `null`。曾經成功過的來源突然找不到檔案，算 `failed`。
+- `steps` 的鍵依序是 `fetch`（抓取）、`versions`（版本比較）、`recommend`（推薦）、`review`（複查）、`enrich`（補資料）、`expert`（AI 專家）、`follow_up`（研究方向追蹤）、`proposals`（研究提案）、`backup`（備份）。`state`：`ok`、`partial`（部分完成）、`failed`、`skipped`（這次不需要做）、`pending`（還沒做到，或前面的步驟失敗）。功能尚未完成時不會出現那個鍵。
+- `code`：`quota`（額度低於保留線）、`quota_unknown`（讀不到額度，為避免費用而停止）、`network`（連線或來源問題）、`model`（模型失敗或輸出不合格）、`no_candidates`（沒有可推薦的論文）、`storage`（磁碟或檔案問題）、`not_published`、`not_due`、`not_configured`、`internal`（其他錯誤）。`message` 是可以直接顯示的說明，成功時為 `null`。
+- `quota.remaining` 是 0 到 1，在流程結束時讀取；讀不到就沒有那一筆。
+- `backlog` 是頂會存量：`remaining` 還沒評估摘要的篇數、`evaluated` 這次評估幾篇、`limit` 這次的名額、`code` 名額被縮減的原因、`days_left` 依目前名額估計還要幾天（名額為 0 時是 `null`）。流程在算出名額前失敗時，整個 `backlog` 是 `null`。
+
 **研究提案**：`proposals.body` 是 JSON：
 
 - `basis`：`feedback`（使用者標記為值得讀的論文）、`expert`（AI 專家認為值得讀的論文）或 `recommendations`（判斷太少，改用推薦過的論文，介面要說明）。
