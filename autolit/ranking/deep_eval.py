@@ -14,6 +14,7 @@ from autolit.core import (
     Paper,
     QuotaExhausted,
     Settings,
+    activity,
     complete_and_log,
 )
 from autolit.ranking import evaluations
@@ -185,9 +186,11 @@ def evaluate_deep(
     version = deep_version(settings)
     ids = [item.paper.id for item in items]
     done = evaluations.load(db, "deep", llm, version, ids)
+    todo = [item for item in items if item.paper.id not in done]
+    activity.plan(db, "deep", [item.paper.id for item in todo])
     errors = evaluations.run_parallel(
         settings,
-        [item for item in items if item.paper.id not in done],
+        todo,
         lambda conn, item: _read_one(conn, settings, llm, version, item),
     )
     results = evaluations.load(db, "deep", llm, version, ids)
@@ -221,7 +224,9 @@ def _read_one(
     retry_note = ""
     for final in (False, True):
         try:
-            reply = complete_and_log(db, llm, prompt + retry_note, SCHEMA, purpose="deep").data
+            reply = complete_and_log(
+                db, llm, prompt + retry_note, SCHEMA, purpose="deep", papers=[paper.id]
+            ).data
         except QuotaExhausted:
             raise
         except LLMError as exc:
@@ -293,7 +298,9 @@ def review(
         prompt = _REVIEW_PROMPT.format(
             topic=topic_text(settings), papers=json.dumps(data, ensure_ascii=False, indent=1)
         )
-        reply = complete_and_log(conn, llm, prompt, REVIEW_SCHEMA, purpose="review").data
+        reply = complete_and_log(
+            conn, llm, prompt, REVIEW_SCHEMA, purpose="review", papers=batch
+        ).data
         for item in reply["papers"]:
             if batch.pop(item["id"], None) is None:
                 continue
@@ -307,6 +314,7 @@ def review(
             }
             evaluations.store(conn, "review", llm, version, item["id"], result)
 
+    activity.plan(db, "review", [p.id for p in todo])
     groups = [todo[i : i + _REVIEW_BATCH] for i in range(0, len(todo), _REVIEW_BATCH)]
     evaluations.run_parallel(settings, groups, work)
     return evaluations.load(db, "review", llm, version, ids)

@@ -1,0 +1,29 @@
+{% import "_activity.html" as a %}
+{% set s = now.step %}
+<div data-active="{{ "1" if now.active else "" }}">
+{% if s and s.state == "running" %}
+<p class="doing">{{ a.state("running") }} <strong>{{ s.label }}</strong> <small>{{ s.started | clock }} 開始</small></p>
+{% if now.local %}
+<p>{{ a.ai("本地模型", now.local.model) }}</p>
+<p>正在把論文換成數字：第 {{ now.local.done }} / {{ now.local.total }} 篇</p>
+<progress value="{{ now.local.done }}" max="{{ now.local.total }}" aria-label="本地模型的進度"></progress>
+{% elif now.progress %}
+<p>{{ now.progress.label }}：已完成 {{ now.progress.done }} / {{ now.progress.total }} 篇</p>
+<progress value="{{ now.progress.done }}" max="{{ now.progress.total }}" aria-label="{{ now.progress.label }}的進度"></progress>
+{% endif %}
+{% for c in now.working %}
+<section class="working"><p>{{ a.ai(c.ai, c.model) }} <small>{{ c.started | clock }} 起處理這 {{ c.papers | length }} 篇</small></p>
+<ul class="list">{% for p in c["items"][:3] %}<li>{{ a.paper(p) }}</li>{% endfor %}</ul>
+{% if c["items"] | length > 3 %}<details><summary>另外 {{ c["items"] | length - 3 }} 篇</summary><ul class="list">{% for p in c["items"][3:] %}<li>{{ a.paper(p) }}</li>{% endfor %}</ul></details>{% endif %}</section>
+{% else %}
+{% if not now.local %}<p>{{ a.ai("一般程式") }} <small>這時沒有使用 AI</small></p>{% endif %}
+{% endfor %}
+{% elif now.active %}
+<p class="doing">{{ a.state("running") }} <strong>系統正在執行</strong></p><p class="scope">這次執行還沒有留下詳細進度。</p>
+{% elif s %}
+<p class="doing">{{ a.state("interrupted") }} <strong>上次停在「{{ s.label }}」</strong></p>
+<p>{{ s.started | local_time }} 開始後沒有做完，可能是電腦關機或程式被關閉。已完成的都有存檔，系統會在下次檢查時接著做，不用處理。</p>
+{% else %}
+<p class="doing"><strong>目前沒有在執行</strong></p><p class="scope">系統每天自動執行。執行時，這裡會顯示做到哪一步、由誰處理，以及正在看哪些論文。</p>
+{% endif %}
+</div>

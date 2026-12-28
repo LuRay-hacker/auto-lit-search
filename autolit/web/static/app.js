@@ -165,6 +165,28 @@ document.querySelector(".health")?.addEventListener(
   { once: true },
 );
 
+// 執行紀錄的目前進度：頁面看得到時才定時讀取，內容有變才更新畫面。
+const progressBox = document.querySelector("[data-now]");
+if (progressBox) {
+  let timer;
+  const check = async () => {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    const html = await fetch("/activity/now")
+      .then((response) => (response.ok ? response.text() : null))
+      .catch(() => null);
+    const focused = progressBox.contains(document.activeElement);
+    if (html !== null && !focused && html !== progressBox.dataset.last) {
+      progressBox.innerHTML = html;
+      progressBox.dataset.last = html;
+    }
+    const active = progressBox.querySelector("[data-active]")?.dataset.active;
+    timer = setTimeout(check, active ? 4000 : 10000);
+  };
+  document.addEventListener("visibilitychange", check);
+  check();
+}
+
 // 向 Zotero 查詢哪些已經存過，收合的內容等展開時才查。Zotero 沒開就略過，不打擾使用者。
 async function findSaved() {
   for (const button of document.querySelectorAll("[data-zotero]:not([data-checked])")) {

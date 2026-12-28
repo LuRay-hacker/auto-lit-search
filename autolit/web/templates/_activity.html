@@ -1,0 +1,4 @@
+{% macro ai(name, model="") %}<span class="tag{{ "" if name.startswith("一般") else " yes" }}">{{ name }}</span>{% if model %} <small>{{ model }}</small>{% endif %}{% endmacro %}
+{% macro state(value) %}{% set label = {"ok": "完成", "failed": "失敗", "running": "處理中", "interrupted": "中斷"}[value] %}<span class="tag{{ {"failed": " no", "running": " yes", "interrupted": " partial"}.get(value, "") }}">{{ label }}</span>{% endmacro %}
+{% macro paper(item) %}<a href="/activity/papers/{{ item.id }}" lang="en">{{ item.title | plain_title }}</a>{% endmacro %}
+{% macro calls(items) %}<ul class="list calls">{% for c in items %}<li><a href="/activity/calls/{{ c.id }}">{{ c.started | clock }}　{{ c.label }}{% if c.papers %} {{ c.papers | length }} 篇{% endif %}</a><small>{{ c.ai }}（{{ c.model }}）{% if c.seconds is defined %} · {{ c.seconds | duration }}{% endif %}{% if c.state != "ok" %} {{ state(c.state) }}{% endif %}</small></li>{% endfor %}</ul>{% endmacro %}

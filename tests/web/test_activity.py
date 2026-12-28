@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import pytest
+
+from autolit.core import activity as recorder
+from autolit.core import complete_and_log
+from autolit.core.llm import LLMResult
+from autolit.iterate.weekly import exclusive
+from autolit.web import activity
+
+from .conftest import seed_demo
+
+
+class Model:
+    name, model = "codex", "test-model"
+
+    def __init__(self, during=None):
+        self.during = during
+
+    def complete_json(self, prompt, schema, *, purpose):
+        if self.during:
+            self.during()
+        item = {"id": 1, "relevance": 9, "reason_zh": "第一行\n第二行"}
+        return LLMResult(data={"papers": [item]}, provider="codex", model=self.model, seconds=0)
+
+
+def _run(db):
+    return db.execute(
+        "INSERT INTO runs (kind, depth, status, started_at) VALUES ('daily', 'full', 'running', ?)",
+        (datetime.now(UTC).isoformat(),),
+    ).lastrowid
+
+
+def _step(settings, run_id, name, state, code=None):
+    recorder.record(
+        activity.folder(settings), "step", run_id=run_id, name=name, state=state, code=code
+    )
+
+
+def _ask(db, during=None):
+    prompt = '請評估。\n論文：\n[{"id": 1, "title": "<script>x</script>"}]'
+    complete_and_log(db, Model(during), prompt, {}, purpose="abstract", papers=[1, 2])
+
+
+def test_pages_work_without_any_record(client, settings):
+    page = client.get("/activity").text
+    assert "目前沒有在執行" in page and "還沒有執行過" in page
+    # 還沒有執行紀錄時，也看得到交給每個 AI 的指令。
+    assert settings.topics.description.strip().split("\n")[0] in page
+    assert client.get("/activity/runs/1").status_code == 404
+    assert client.get("/activity/papers/1").status_code == 404
+    assert client.get(f"/activity/calls/{'0' * 32}").status_code == 404
+    assert client.get("/activity/calls/..%2f..%2fx").status_code == 404
+
+
+def test_now_shows_step_model_progress_and_papers(client, settings, db):
+    seed_demo(db)
+    run_id = _run(db)
+    seen = []
+    with exclusive(settings):
+        _step(settings, run_id, "recommend", "start")
+        recorder.plan(db, "abstract", [1, 2, 3])
+        _ask(db)
+        _ask(db, lambda: seen.append(client.get("/activity/now").text))
+    [page] = seen
+    for text in ("產生推薦", "處理中", "ChatGPT", "已完成 2 / 3 篇", "Verifying Retrieval"):
+        assert text in page
+
+
+def test_stopped_run_is_interrupted_not_running(client, settings, db):
+    run_id = _run(db)
+    _step(settings, run_id, "recommend", "start")
+    call = recorder.Call(activity.folder(settings), "codex", "m", "abstract", [])
+    call.start()
+    assert "上次停在「產生推薦」" in client.get("/activity/now").text
+    page = client.get(f"/activity/runs/{run_id}").text
+    assert "中斷" in page and "處理中" not in page
+    assert "沒有留下內容" in client.get(f"/activity/calls/{call.id}").text
+
+
+def test_run_lists_unknown_steps_failures_and_calls(client, settings, db):
+    seed_demo(db)
+    run_id = _run(db)
+    _step(settings, run_id, "new_check", "start")
+    _ask(db)
+    _step(settings, run_id, "new_check", "end")
+    _step(settings, run_id, "fetch", "start")
+    _step(settings, run_id, "fetch", "end", "network")
+    stats = {
+        "steps": {"new_check": {"result": {"x": 1}}, "fetch": {"error": "x", "code": "network"}}
+    }
+    db.execute(
+        "UPDATE runs SET status = 'failed', stats = ? WHERE id = ?", (json.dumps(stats), run_id)
+    )
+    page = client.get(f"/activity/runs/{run_id}").text
+    assert "new_check" in page and "失敗" in page and "評估摘要 2 篇" in page
+    assert activity.CODES["network"][0] in page
+    [call_id] = activity.calls(activity.events(settings))
+    page = client.get(f"/activity/calls/{call_id}").text
+    assert "請評估。" in page and "第一行\n第二行" in page and "<script>x" not in page
+
+
+def test_broken_line_does_not_hide_the_next_event(settings):
+    folder = activity.folder(settings)
+    recorder.record(folder, "plan", purpose="a", papers=[1])
+    [path] = folder.glob("*/events.jsonl")
+    with open(path, "ab") as handle:
+        handle.write(b'\n{"at": "2026-')
+    assert len(activity.events(settings)) == 1
+    recorder.record(folder, "plan", purpose="b", papers=[1])
+    assert [e["purpose"] for e in activity.events(settings)] == ["a", "b"]
+
+
+def test_reading_the_lock_never_blocks_the_flow(settings):
+    assert not activity.running(settings)
+    with exclusive(settings):
+        assert activity.running(settings)
+    assert not activity.running(settings)
+    with exclusive(settings):
+        pass
+
+
+def test_paper_journey(client, settings, db):
+    run_id = seed_demo(db)
+    for stage, kept, reason in (("prefilter", 1, None), ("abstract", 0, "分數未達門檻")):
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept, reason) "
+            "VALUES (?, 1, ?, 0.5, ?, ?)",
+            (run_id, stage, kept, reason),
+        )
+    model = settings.embedding.model
+    for pid, vector in ((1, [0.6, 0.8]), (2, [1.0, 0.0])):
+        db.execute(
+            "INSERT INTO embeddings (paper_id, model, vector) VALUES (?, ?, ?)",
+            (pid, model, np.array(vector, dtype=np.float32).tobytes()),
+        )
+    recorder.save_topic(
+        activity.folder(settings),
+        model=model,
+        description="d",
+        terms=["alpha", "beta"],
+        vectors=np.array([[1, 0], [0, 1], [1, 0]], dtype=np.float32),
+    )
+    match = activity.TopicMatch().of(db, settings, 1)
+    # 整體描述 0.6 與最接近的子題 0.8 各占一半。
+    assert match["score"] == pytest.approx(0.7)
+    assert (match["rank"], match["total"], match["term"]) == (2, 2, "alpha")
+    page = client.get("/activity/papers/1").text
+    for text in ("收錄論文", "初步篩選", "分數未達門檻", "列入推薦", "0.70"):
+        assert text in page
+
+
+def test_comparison_of_ranking_methods_is_not_revealed(client, db):
+    run_id = seed_demo(db)
+    for stage in ("prefilter", "prefilter_candidate"):
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept) "
+            "VALUES (?, 1, ?, 0.5, 1)",
+            (run_id, stage),
+        )
+    page = client.get("/activity/papers/1").text
+    assert page.count("初步篩選") == 1
+    assert "candidate" not in page and "中排第" not in page
+
+
+def test_verdict_shows_the_model_that_really_answered(client, db):
+    seed_demo(db)
+    found = db.execute(
+        "INSERT INTO feedback (paper_id, context, worth_reading, novelty, extension, reason, rater)"
+        " VALUES (1, 'weekly', 1, 2, 2, '示範理由', 'expert')"
+    ).lastrowid
+    db.execute("INSERT INTO feedback_models VALUES (?, 'backup-model', 'daily')", (found,))
+    page = client.get("/activity/papers/1").text
+    assert "值得讀" in page and "backup-model" in page and "示範理由" in page
+
+
+def test_call_is_matched_to_the_result_it_produced():
+    at = datetime.now(UTC)
+    call = {"purpose": "deep", "state": "ok", "started": at - timedelta(seconds=30), "seconds": 29}
+    assert activity._call_at([call], "deep", at) is call
+    assert activity._call_at([call], "deep", at + timedelta(hours=1)) is None
+    assert activity._call_at([call], "abstract", at) is None

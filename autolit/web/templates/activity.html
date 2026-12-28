@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% import "_activity.html" as a %}
+{% block title %}執行紀錄{% endblock %}
+{% block main %}
+<div class="heading"><div><h1>執行紀錄</h1><p>看系統現在在做什麼、做過什麼，以及交給每個 AI 的內容。只供查看，不用操作。</p></div></div>
+<div class="columns activity"><div>
+<section class="panel"><h2>現在</h2><div data-now>{% include "_activity_now.html" %}</div></section>
+<section class="panel"><h2>最近的執行</h2>
+{% if runs %}<ul class="list">{% for r in runs[:7] %}{{ row(r) }}{% endfor %}</ul>
+{% if runs | length > 7 %}<details><summary>更早的 {{ runs | length - 7 }} 次</summary><ul class="list">{% for r in runs[7:] %}{{ row(r) }}{% endfor %}</ul></details>{% endif %}
+{% else %}<p class="scope">還沒有執行過。</p>{% endif %}
+</section></div>
+<section class="panel"><h2>每個 AI 收到什麼指令</h2>
+<p class="scope">論文依序經過以下幾關。想看某一篇的過程，請在論文內容最下面點「處理過程」。</p>
+<div class="role"><h3>1. 比對主題 {{ a.ai("本地模型", local.model) }}</h3>
+<p>在你的電腦上執行，不用網路和額度。它收到研究主題和每篇論文的標題、摘要，各換成一串數字。數字越接近，代表主題越接近，那篇就排在越前面。</p>
+<p>它不會寫字，所以沒有對話或評語可以看，也不決定推薦哪些論文。</p>
+<details><summary>交給它的主題</summary><pre>{{ local.input }}</pre><p class="scope">另外也用同樣的方式交給它這些子題：{{ local.terms | join("、") }}</p></details></div>
+{% for i in instructions %}
+<div class="role"><h3>{{ loop.index + 1 }}. {{ i.label }} {{ a.ai(i.ai, i.model or "") }}</h3><p>{{ i.does }}</p>
+<details><summary>完整指令</summary><pre>{{ i.text }}</pre></details></div>
+{% endfor %}
+<div class="role"><h3>{{ instructions | length + 2 }}. 挑選推薦 {{ a.ai("一般程式") }}</h3><p>依分數和門檻決定推薦哪些論文，並記下每篇沒有入選的原因。</p></div>
+<p class="scope">這裡是目前的指令。實際送出的內容和 AI 的回覆，在每次執行的紀錄裡，保留最近 {{ keep_days }} 天，只存在這台電腦。</p>
+</section></div>
+{% endblock %}
+{% macro row(r) %}<li><a href="/activity/runs/{{ r.id }}">{{ r.day.month }} 月 {{ r.day.day }} 日 {{ r.started | clock }}　{{ r.title }}</a> {{ a.state(r.state) }}
+<small>{{ r.summary }}{% if r.failed %}{% if r.summary %}。{% endif %}沒有成功的步驟：{{ r.failed | join("、") }}{% endif %}</small></li>{% endmacro %}

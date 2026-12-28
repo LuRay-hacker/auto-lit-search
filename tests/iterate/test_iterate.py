@@ -318,7 +318,7 @@ def test_one_failed_check_does_not_stop_the_others(db, settings, research, monke
     both = {"checks": [check(0, "not_found"), check(1, "partial")]}
     real, calls = proposals.complete_and_log, []
 
-    def call(db, llm, prompt, schema, *, purpose):
+    def call(db, llm, prompt, schema, *, purpose, papers=()):
         if purpose == "propose_check":
             return LLMResult(data=both, provider="x", model="x", seconds=0)
         if purpose == "propose_verify":
@@ -1084,6 +1084,13 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     ]
     assert got == [None, 10, None, 10, None]
     assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
+    # 只有真的開始評估的三次會留下執行紀錄，沒事做的檢查不記。
+    lines = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (settings.data_dir / "activity").glob("*/events.jsonl")
+    ).splitlines()
+    noted = [e for e in map(json.loads, filter(None, lines)) if e.get("name") == "backlog"]
+    assert [e["state"] for e in noted] == ["start", "end"] * 3
 
 
 def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monkeypatch):

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% import "_activity.html" as a %}
+{% block title %}{{ call.label }}{% endblock %}
+{% block main %}
+<p class="back"><a href="/activity">執行紀錄</a></p>
+<div class="heading"><div><h1>{{ call.label }}</h1><p>{{ call.started | local_time }}{% if call.seconds is defined %} · {{ call.seconds | duration }}{% endif %} {{ a.state(call.state) }}</p><p>{{ a.ai(call.ai, call.model) }}</p></div></div>
+{% if call.why %}<div class="notice"><p>{{ call.why }}</p><details><summary>原始訊息</summary><p>{{ call.error }}</p></details></div>{% endif %}
+<div class="columns activity"><section class="panel"><h2>交給它的內容</h2>
+{% if call.rules %}
+<h3 class="group">指令</h3><pre class="long" tabindex="0" aria-label="指令">{{ call.rules }}</pre>
+{% if call.data %}<details><summary>論文資料（{{ call.data | length }} 字）</summary><pre class="long" tabindex="0" aria-label="論文資料">{{ call.data }}</pre></details>{% endif %}
+<p class="scope">送出時另外附上固定的回覆格式。帳號資訊和你寫的備註會先遮蔽才存成紀錄。</p>
+{% elif call.state == "running" %}<p>完成後才會顯示。</p>
+{% else %}<p>沒有留下內容，可能是處理到一半就中斷，或已超過 {{ keep_days }} 天。</p>{% endif %}
+{% if call["items"] %}<details><summary>這次處理的論文（{{ call["items"] | length }}）</summary><ul class="list">{% for p in call["items"] %}<li>{{ a.paper(p) }}</li>{% endfor %}</ul></details>{% endif %}
+</section>
+<section class="panel"><h2>它的回覆</h2>
+{% for x in call.answers %}<div class="answer">{% if x.paper %}<h3>{{ a.paper(x.paper) }}</h3>{% endif %}<dl>{% for name, text in x.lines %}<div><dt>{{ name }}</dt><dd>{{ text }}</dd></div>{% endfor %}</dl></div>{% else %}<p>{% if call.state == "running" %}還在處理。{% else %}沒有收到可用的回覆。{% endif %}</p>{% endfor %}
+{% if call.raw %}<details><summary>原始格式</summary><pre class="long" tabindex="0" aria-label="原始回覆">{{ call.raw }}</pre></details>{% endif %}
+</section></div>
+{% endblock %}
