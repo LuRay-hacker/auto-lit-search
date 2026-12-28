@@ -104,7 +104,7 @@ uv run autolit recommend</pre>
 {% if section.fetch_failed %}<p class="day-note weak">{{ day_name }}的 arXiv 沒有抓取成功，可能漏掉新論文。{% if section.cards %}以下是先前收錄、現在才評估的新論文。{% endif %}</p>{% endif %}
 {% if section.no_new %}<p class="day-note">{{ day_name }}沒有新的 arXiv 論文，以下是先前收錄、現在才評估的新論文。</p>{% endif %}
 {% if section.date == run.date and run.new_waiting %}<p class="day-note">還有 {{ run.new_waiting }} 篇新論文排在之後幾天評估。</p>{% endif %}
-{% if section.date == run.date and run.review_waiting %}<p class="day-note">還有 {{ run.review_waiting }} 篇達到推薦門檻的論文還沒由第二個模型複查，留到之後幾天。</p>{% endif %}
+{% if section.date == run.date and run.review_waiting %}<p class="day-note">還有 {{ run.review_waiting }} 篇達標的論文留到隔天複查。</p>{% endif %}
 {% endif %}
 {% if section.unreviewed and not (health and health.review_day == section.date) %}<p class="day-note weak">{{ day_name if merged else "這份清單" }}{% if merged %}有推薦{% endif %}沒有經過第二個模型複查，分數只來自第一個模型。</p>{% endif %}
 {% for group in section.groups %}
