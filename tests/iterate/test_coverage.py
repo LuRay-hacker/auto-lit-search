@@ -105,18 +105,71 @@ def test_limit_also_counts_an_interrupted_check(db, settings, week, examples):
     assert coverage.check(db, settings, SINCE, UNTIL)["added"] == 0
 
 
-def test_without_local_model_vectors_are_enough_and_noted(
+def test_without_local_model_fewer_papers_are_added_and_noted(
     db, settings, week, examples, monkeypatch
 ):
     monkeypatch.setattr(coverage, "_ask", lambda *a: None)
     result = coverage.check(db, settings, SINCE, UNTIL)
-    assert "本機模型無法使用" in result["note"]
-    assert result["added"] and all("Evidence" in title for title in added(db))
+    assert "沒有安裝" in result["note"] and "最多補 5 篇" in result["note"]
+    assert 0 < result["added"] <= 5 and all("Evidence" in title for title in added(db))
 
 
-def test_too_few_examples_adds_nothing(db, settings, week):
+def failed_day(db, day, code="model"):
+    db.execute(
+        "INSERT INTO runs (kind, status, stats, started_at) VALUES ('daily', 'done', ?, ?)",
+        (json.dumps({"steps": {"coverage": {"error": "x", "code": code}}}), f"{day}T04:00:00Z"),
+    )
+
+
+def test_failing_local_model_waits_some_days_then_uses_vectors(
+    db, settings, week, examples, monkeypatch
+):
+    def broken(*a):
+        raise coverage.LocalModelError("逾時")
+
+    monkeypatch.setattr(coverage, "_ask", broken)
+    failed_day(db, "2027-01-01")
+    failed_day(db, "2027-01-02")
+    failed_day(db, "2027-01-02")  # 同一天重跑只算一天
+    failed_day(db, "2027-01-03", code="network")
+    with pytest.raises(coverage.LocalModelError):
+        coverage.check(db, settings, SINCE, UNTIL)
+    assert added(db) == []
+    failed_day(db, "2027-01-04")
     result = coverage.check(db, settings, SINCE, UNTIL)
-    assert result["added"] == 0 and "太少" in result["note"]
+    assert result["until"] == "2026-12-07" and 0 < result["added"] <= 5
+    assert "連續幾天" in result["note"]
+    # 完成後重新計算天數，下一週仍先試本機模型。
+    db.execute(
+        "INSERT INTO runs (kind, status, stats) VALUES ('daily', 'done', ?)",
+        (json.dumps({"steps": {"coverage": {"result": result}}}),),
+    )
+    assert coverage._failed_days(db) == 0
+
+
+def test_too_few_examples_is_not_a_finished_check(db, settings, week):
+    result = coverage.check(db, settings, SINCE, UNTIL)
+    assert "太少" in result["note"] and "until" not in result and added(db) == []
+    assert status._partial(settings, "coverage", result)["state"] == "skipped"
+
+
+def test_old_evaluations_still_count_after_changing_the_primary_model(db, settings, week, examples):
+    settings.llm.primary = "ollama"
+    assert coverage.check(db, settings, SINCE, UNTIL)["added"] == 6
+    # 同一篇有新模型的評估時，以新的為準。
+    judge(db, settings, examples[0], 2)
+    good, bad = coverage._examples(db, settings, set())
+    assert examples[0] in bad.ids and examples[0] not in good.ids
+
+
+def test_collected_paper_without_arxiv_number_is_not_added(db, settings, week, examples):
+    title = {"title": "Evidence helper 41", "authors": ["Author 41"]}
+    upsert_paper(db, Paper(**title, acl_id="2026.x.1"), source="acl", external_id="1")
+    upsert_paper(db, Paper(title="Other name", doi="10.1/z"), source="openalex", external_id="W2")
+    week[41].paper.doi = "10.1/z"  # Evidence helper 42
+    result = coverage.check(db, settings, SINCE, UNTIL)
+    assert result["caught"] == 42 and result["added"] == len(added(db)) > 0
+    assert not {"Evidence helper 41", "Evidence helper 42", "Other name"} & set(added(db))
 
 
 def test_empty_answer_from_arxiv_is_a_failure(db, settings, monkeypatch):
@@ -166,29 +219,71 @@ def reply(yes, no):
     return {"logprobs": [{"top_logprobs": tokens}]}
 
 
-def test_local_model_answers_become_scores(settings, monkeypatch):
+@pytest.fixture
+def ollama(monkeypatch):
+    """依序回應的假 Ollama。最後一個會一直重複。"""
     real, seen = httpx.Client, []
 
-    def client(handler):
+    def start(*answers):
+        seen.clear()
+
+        def handler(request):
+            seen.append(json.loads(request.content))
+            answer = answers[min(len(seen), len(answers)) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
         monkeypatch.setattr(
             httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
         )
+        return seen
 
-    def answer(request):
-        seen.append(json.loads(request.content))
-        return httpx.Response(200, json=reply(-0.5, -2.5))
+    return start
 
-    client(answer)
-    papers = [record(1, "missed")]
-    assert coverage._ask(settings, papers).tolist() == [2.0]
+
+PAPERS = [record(1, "missed"), record(2, "missed")]
+
+
+def test_local_model_answers_become_scores(settings, ollama):
+    seen = ollama(httpx.Response(200, json=reply(-0.5, -2.5)))
+    assert coverage._ask(settings, PAPERS).tolist() == [2.0, 2.0]
     assert seen[0]["model"] == settings.coverage.model and seen[0]["options"]["num_predict"] == 1
-    # 缺少模型、或 Ollama 版本不回傳機率時，都改用向量結果。
-    client(lambda request: httpx.Response(404, json={"error": "model not found"}))
-    assert coverage._ask(settings, papers) is None
-    client(lambda request: httpx.Response(200, json={"message": {"content": "yes"}}))
-    assert coverage._ask(settings, papers) is None
+
+
+def test_one_timeout_is_retried(settings, ollama):
+    seen = ollama(httpx.ReadTimeout("slow"), httpx.Response(200, json=reply(-0.5, -2.5)))
+    assert coverage._ask(settings, PAPERS).tolist() == [2.0, 2.0]
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.ReadTimeout("slow"),
+        httpx.Response(500),
+        httpx.Response(200, json={"message": {"content": "yes"}}),
+    ],
+)
+def test_repeated_failure_stops_the_check(settings, ollama, answer):
+    seen = ollama(answer)
+    with pytest.raises(coverage.LocalModelError) as error:
+        coverage._ask(settings, PAPERS)
+    assert len(seen) == 2 and status.reason_code(error.value) == "model"
+
+
+def test_too_slow_model_does_not_block_the_flow(settings, ollama, monkeypatch):
+    ollama(httpx.Response(200, json=reply(-0.5, -2.5)))
+    monkeypatch.setattr(coverage, "_ASK_TOTAL", -1.0)
+    with pytest.raises(coverage.LocalModelError):
+        coverage._ask(settings, PAPERS)
+
+
+def test_missing_model_uses_vectors(settings, ollama):
+    seen = ollama(httpx.Response(404, json={"error": "model not found"}))
+    assert coverage._ask(settings, PAPERS) is None and len(seen) == 1
     settings.coverage.model = None
-    assert coverage._ask(settings, papers) is None
+    assert coverage._ask(settings, PAPERS) is None and len(seen) == 1
 
 
 def test_suggests_common_terms_but_not_broad_ones(settings):
@@ -217,6 +312,7 @@ def test_progress_counts_only_checked_weeks(db, settings, week, examples):
     )
     found = coverage.progress(db, settings)
     assert (found["total_added"], found["judged"], found["relevant"]) == (6, 2, 1)
+    assert found["waiting"] == 4
     assert found["caught_relevant"] == len(examples)
 
 
@@ -237,3 +333,28 @@ def test_paper_keeps_its_mark_after_merging(db, settings):
     kept, _ = upsert_paper(db, both, source="openalex", external_id="W1")
     assert (kept, get_paper(db, second)) == (first, None)
     assert db.one("SELECT paper_id FROM coverage_papers")["paper_id"] == first
+
+
+def test_status_counts_only_when_a_check_or_the_flow_finishes(db, settings, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        coverage, "progress", lambda *a: calls.append(1) or {"until": "2026-12-07", "n": len(calls)}
+    )
+
+    def run(steps):
+        return db.execute(
+            "INSERT INTO runs (kind, status, stats) VALUES ('daily', 'running', ?)",
+            (json.dumps({"steps": steps}),),
+        ).lastrowid
+
+    def shown(run_id, **options):
+        status.update(db, settings, run_id, **options)
+        row = db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))
+        return json.loads(row["stats"])["status"]["coverage"]
+
+    first = run({"coverage": {"result": {"until": "2026-12-07"}}})
+    assert shown(first)["n"] == 1 and shown(first)["n"] == 1
+    assert shown(first, final=True)["n"] == 2
+    # 下一次流程還沒做到時，先沿用上次的數字。
+    second = run({"coverage": {"error": "x", "code": "model"}})
+    assert shown(second)["n"] == 2 and len(calls) == 2

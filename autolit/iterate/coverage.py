@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -21,7 +23,11 @@ from sklearn.model_selection import StratifiedKFold
 
 from autolit import sources
 from autolit.core import Database, Settings
+from autolit.core.day import day_of
+from autolit.core.text import author_key, title_key
 from autolit.ranking.embedding import embed, topic_similarity
+from autolit.ranking.errors import RankingError
+from autolit.ranking.prefilter import WAIT
 from autolit.sources.base import Record, TopicFilter
 
 log = logging.getLogger("autolit.coverage")
@@ -39,6 +45,12 @@ _NEIGHBOURS = 20
 SHORTLIST = 300
 # 至少要比這個比例的已收錄論文更像切題論文才補。論文少的那一週就會補得比上限少。
 _BETTER_THAN = 0.2
+# 只用向量時離題的較多，補少一點。
+_VECTOR_LIMIT = 5
+# 本機模型連續這麼多天都失敗後，改用向量，免得永遠停在同一週。
+_MODEL_DAYS = 3
+# 單篇最多等幾秒、整批最多幾秒。顯示卡被其他程式占用時會很慢，不能一直卡住後面的步驟。
+_ASK_TIMEOUT, _ASK_TOTAL = 120.0, 1800.0
 _BATCH = 32
 _SEED = 20261228
 _REPEATS = 3
@@ -67,6 +79,19 @@ _FUNCTION_WORDS = frozenset(
 )
 
 
+# 論文最近一次的摘要評估。換過主要分析模型時，還沒重新評估的沿用舊模型的結果。
+_JUDGED = """(
+    SELECT id FROM evaluations WHERE paper_id = p.id AND stage = 'abstract'
+    ORDER BY provider = :primary DESC, id DESC LIMIT 1
+)"""
+
+
+class LocalModelError(RankingError):
+    """本機模型已安裝，但沒有正常回答。這一週不算檢查過，隔天重做。"""
+
+    code = "model"
+
+
 def window(db: Database, today: date) -> tuple[date, date] | None:
     """這次要檢查的日期範圍。還沒滿一週時回傳 None。"""
     until = today - _LAG
@@ -92,10 +117,9 @@ def check(db: Database, settings: Settings, since: date, until: date) -> dict[st
     if not records:
         # 這些分類一週約三千篇，沒有論文代表來源有問題，不能當成檢查過。
         raise sources.SourceError("arXiv 沒有回傳這一週的論文")
-    known = {row[0] for row in db.all("SELECT arxiv_id FROM papers WHERE arxiv_id IS NOT NULL")}
+    collected = _collected(db)
     caught = np.array(
-        [r.external_id in known or on_topic(r.paper.title, r.paper.abstract) for r in records],
-        dtype=bool,
+        [collected(r) or on_topic(r.paper.title, r.paper.abstract) for r in records], dtype=bool
     )
     result = {
         "since": since.isoformat(),
@@ -106,39 +130,87 @@ def check(db: Database, settings: Settings, since: date, until: date) -> dict[st
         "suggestions": [],
     }
     good, bad = _examples(db, settings, {r.external_id for r in records})
-    if caught.sum() < MIN_CAUGHT or not good.ids:
-        return result | {"note": "可比對的論文太少，這次沒有補進"}
+    if len(good.ids) < _NEIGHBOURS:
+        # 不回傳 until，這一週就不算檢查過，累積足夠的評估後再做。
+        return {"note": "已評估的切題論文還太少，無法比對，之後再檢查"}
+    if caught.sum() < MIN_CAUGHT:
+        return result | {"note": "這一週收錄的論文太少，無法比對，沒有補進"}
     vectors = _embed(settings, records)
     scores = _scores(settings, vectors, caught, good, bad)
     # 以已收錄論文的分數當標準，換向量模型或例子變多時不必重新調整。
     order = np.argsort(-scores, kind="stable")
     short = np.sort(np.concatenate([np.flatnonzero(caught), order[~caught[order]][:SHORTLIST]]))
-    answers = _ask(settings, [records[i] for i in short])
+    limit = settings.coverage.limit
+    try:
+        answers = _ask(settings, [records[i] for i in short])
+        reason = "沒有安裝或沒有設定本機模型"
+    except LocalModelError:
+        if _failed_days(db) < _MODEL_DAYS:
+            raise
+        answers, reason = None, "本機模型連續幾天沒有正常回答"
     if answers is None:
-        result["note"] = "本機模型無法使用，這次只用向量比對，補進的論文可能比較不準"
+        limit = min(limit, _VECTOR_LIMIT)
+        result["note"] = f"{reason}，這次只用向量比對，比較不準，所以最多補 {limit} 篇"
     else:
         judged = _standard(scores[short]) + _standard(answers)
         scores = np.full(len(records), -np.inf)
         scores[short] = judged
     close = scores >= np.quantile(scores[caught], _BETTER_THAN)
     # 上次補進後才中斷的，名額要扣掉，重跑時才不會多補。
-    room = settings.coverage.limit - _added(db, since, until)
+    room = limit - _added(db, since, until)
     allowed = [int(i) for i in np.argsort(-scores, kind="stable") if close[i] and not caught[i]]
     found = [
         (i, good.ids[int((good.vectors @ vectors[i]).argmax())]) for i in allowed[: max(0, room)]
     ]
     with db.tx():
-        ids = sources.add_missed(db, [records[i] for i, _ in found])
-        for paper_id, (i, near) in zip(ids, found, strict=True):
+        added = sources.add_missed(db, [records[i] for i, _ in found])
+        for (paper_id, new), (i, near) in zip(added, found, strict=True):
+            if not new:
+                continue
             db.execute(
                 "INSERT OR IGNORE INTO coverage_papers (paper_id, near_id, score) VALUES (?, ?, ?)",
                 (paper_id, near, round(float(scores[i]), 3)),
             )
     missed = [(r, bool(c)) for r, c, k in zip(records, close, caught, strict=True) if not k]
     return result | {
-        "added": len(found),
+        "added": sum(new for _, new in added),
         "suggestions": suggest(_confirmed(db, settings), missed, on_topic),
     }
+
+
+def _collected(db: Database) -> Callable[[Record], bool]:
+    """已經在資料庫的論文，包括從會議名單收錄、還沒有 arXiv 編號的。"""
+    rows = db.all("SELECT arxiv_id, doi, title_key, first_author_key FROM papers")
+    numbers = {row["arxiv_id"] for row in rows}
+    dois = {row["doi"] for row in rows if row["doi"]}
+    titles = {
+        (row["title_key"], row["first_author_key"])
+        for row in rows
+        if not row["arxiv_id"] and row["first_author_key"]
+    }
+
+    def collected(record: Record) -> bool:
+        paper = record.paper
+        first = author_key(paper.authors[0]) if paper.authors else ""
+        return (
+            record.external_id in numbers
+            or paper.doi in dois
+            or (title_key(paper.title), first) in titles
+        )
+
+    return collected
+
+
+def _failed_days(db: Database) -> int:
+    """上次檢查完成後，本機模型有幾天沒有正常回答。"""
+    rows = db.all(
+        "SELECT started_at FROM runs WHERE kind IN ('daily', 'weekly') "
+        "AND json_extract(stats, '$.steps.coverage.code') = ? AND id > coalesce(("
+        "  SELECT max(id) FROM runs WHERE kind IN ('daily', 'weekly') "
+        "  AND json_extract(stats, '$.steps.coverage.result.until') IS NOT NULL), 0)",
+        (LocalModelError.code,),
+    )
+    return len({day_of(datetime.fromisoformat(row["started_at"])) for row in rows})
 
 
 @dataclass
@@ -148,18 +220,16 @@ class _Examples:
 
 
 def _examples(db: Database, settings: Settings, skip: set[str]) -> tuple[_Examples, _Examples]:
-    """主分析模型評過的論文中，切題與離題的例子。skip 是這次要檢查的論文。
+    """評過的論文中，切題與離題的例子。skip 是這次要檢查的論文。
 
     補進的論文只當離題的例子，不當切題的例子，範圍才不會一次比一次寬。
     """
     rows = db.all(
         "SELECT p.id, p.arxiv_id, e.result, v.vector, "
         "p.id IN (SELECT paper_id FROM coverage_papers) AS added "
-        "FROM papers p JOIN evaluations e ON e.id = ("
-        "  SELECT max(id) FROM evaluations "
-        "  WHERE paper_id = p.id AND stage = 'abstract' AND provider = ?) "
-        "JOIN embeddings v ON v.paper_id = p.id AND v.model = ? ORDER BY e.id DESC",
-        (settings.llm.primary, settings.embedding.model),
+        f"FROM papers p JOIN evaluations e ON e.id = {_JUDGED} "
+        "JOIN embeddings v ON v.paper_id = p.id AND v.model = :model ORDER BY e.id DESC",
+        {"primary": settings.llm.primary, "model": settings.embedding.model},
     )
     groups: tuple[list, list] = ([], [])
     for row in rows:
@@ -223,36 +293,47 @@ def _standard(values: np.ndarray) -> np.ndarray:
 
 
 def _ask(settings: Settings, records: list[Record]) -> np.ndarray | None:
-    """本機模型認為每篇切題的程度。沒有設定、缺少模型或中途失敗時回傳 None，改用向量結果。"""
-    model = settings.coverage.model
-    if not model:
+    """本機模型認為每篇切題的程度。沒有設定或沒有安裝模型時回傳 None，改用向量結果。"""
+    if not settings.coverage.model:
         return None
     url = settings.embedding.base_url.rstrip("/") + "/api/chat"
-    out = []
-    try:
-        with httpx.Client(timeout=120) as client:
-            for record in records:
-                question = _QUESTION.format(
-                    title=record.paper.title, abstract=record.paper.abstract
-                )
-                body = {
-                    "model": model,
-                    "messages": [{"role": "user", "content": question}],
-                    "stream": False,
-                    "think": False,
-                    "logprobs": True,
-                    "top_logprobs": 10,
-                    # 做完就釋放顯示卡記憶體，不影響使用者。
-                    "keep_alive": "30s",
-                    "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1},
-                }
-                response = client.post(url, json=body)
-                response.raise_for_status()
-                out.append(_margin(response.json()["logprobs"][0]["top_logprobs"]))
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-        log.warning("本機模型無法判斷漏抓的論文：%s", exc)
-        return None
+    stop, out = time.monotonic() + _ASK_TOTAL, []
+    with httpx.Client(timeout=_ASK_TIMEOUT) as client:
+        for record in records:
+            if time.monotonic() > stop:
+                raise LocalModelError("本機模型太慢，沒有在時間內看完，明天再試")
+            answer = _ask_one(client, url, settings.coverage.model, record)
+            if answer is None:
+                return None
+            out.append(answer)
     return np.array(out)
+
+
+def _ask_one(client: httpx.Client, url: str, model: str, record: Record) -> float | None:
+    """問一篇。偶爾逾時或回答不完整時重試一次，沒有安裝模型時回傳 None。"""
+    question = _QUESTION.format(title=record.paper.title, abstract=record.paper.abstract)
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": question}],
+        "stream": False,
+        "think": False,
+        "logprobs": True,
+        "top_logprobs": 10,
+        # 做完就釋放顯示卡記憶體，不影響使用者。
+        "keep_alive": "30s",
+        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 1},
+    }
+    for retry in (False, True):
+        try:
+            response = client.post(url, json=body)
+            if response.status_code == httpx.codes.NOT_FOUND:
+                return None
+            response.raise_for_status()
+            return _margin(response.json()["logprobs"][0]["top_logprobs"])
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            log.warning("本機模型沒有正常回答：%r", exc)
+            if retry:
+                raise LocalModelError(f"本機模型沒有正常回答：{type(exc).__name__}") from exc
 
 
 def _margin(tokens: list[dict[str, Any]]) -> float:
@@ -277,11 +358,9 @@ def _confirmed(db: Database, settings: Settings) -> list[str]:
     """補進後，主分析模型確認切題的論文文字。"""
     rows = db.all(
         "SELECT p.title, p.abstract FROM coverage_papers c JOIN papers p ON p.id = c.paper_id "
-        "JOIN evaluations e ON e.id = ("
-        "  SELECT max(id) FROM evaluations "
-        "  WHERE paper_id = p.id AND stage = 'abstract' AND provider = ?) "
-        "WHERE json_extract(e.result, '$.relevance') >= ?",
-        (settings.llm.primary, _GOOD),
+        f"JOIN evaluations e ON e.id = {_JUDGED} "
+        "WHERE json_extract(e.result, '$.relevance') >= :good",
+        {"primary": settings.llm.primary, "good": _GOOD},
     )
     return [f"{row['title']}\n{row['abstract']}" for row in rows]
 
@@ -331,27 +410,37 @@ def progress(db: Database, settings: Settings) -> dict[str, Any] | None:
     if not rows:
         return None
     results = [json.loads(row["result"]) for row in rows]
-    # 只比較檢查過的期間。補進的與關鍵字收到的都以同一個模型的相關度判斷是否切題。
+    # 關鍵字收到的只算檢查過的期間，才能和補進的比較。
+    days = {
+        str(date.fromisoformat(r["since"]) + timedelta(days=i))
+        for r in results
+        for i in range((date.fromisoformat(r["until"]) - date.fromisoformat(r["since"])).days + 1)
+    }
     counts = {True: [0, 0, 0], False: [0, 0, 0]}
+    waiting, still = 0, f"{datetime.now(UTC) - WAIT:%Y-%m-%dT%H:%M:%SZ}"
     for row in db.all(
-        "SELECT p.id IN (SELECT paper_id FROM coverage_papers) AS added, ("
-        "  SELECT json_extract(result, '$.relevance') FROM evaluations "
-        "  WHERE paper_id = p.id AND stage = 'abstract' AND provider = :primary "
-        "  ORDER BY id DESC LIMIT 1) AS relevance "
-        "FROM papers p WHERE arxiv_id IS NOT NULL AND ("
-        "  p.id IN (SELECT paper_id FROM coverage_papers) "
-        "  OR EXISTS (SELECT 1 FROM json_each(:weeks) w WHERE p.published_at "
-        "    BETWEEN json_extract(w.value, '$.since') AND json_extract(w.value, '$.until')))",
-        {"primary": settings.llm.primary, "weeks": json.dumps(results)},
+        "SELECT p.published_at, c.added_at, "
+        "json_extract(e.result, '$.relevance') AS relevance FROM papers p "
+        "LEFT JOIN coverage_papers c ON c.paper_id = p.id "
+        f"LEFT JOIN evaluations e ON e.id = {_JUDGED} "
+        "WHERE c.paper_id IS NOT NULL "
+        "OR p.arxiv_id IS NOT NULL AND p.published_at BETWEEN :first AND :last",
+        {"primary": settings.llm.primary, "first": min(days), "last": max(days)},
     ):
-        group = counts[bool(row["added"])]
+        added = row["added_at"] is not None
+        if not added and row["published_at"] not in days:
+            continue
+        group = counts[added]
         group[0] += 1
         if row["relevance"] is not None:
             group[1] += 1
             group[2] += row["relevance"] >= settings.funnel.min_relevance
+        elif added and row["added_at"] >= still:
+            waiting += 1
     return results[-1] | {
         "checks": len(results),
         "total_added": counts[True][0],
+        "waiting": waiting,
         "judged": counts[True][1],
         "relevant": counts[True][2],
         "caught_judged": counts[False][1],

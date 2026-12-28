@@ -60,13 +60,36 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
         "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
         "backlog": _backlog(db, settings, steps.get("backlog") or {}),
-        "coverage": coverage.progress(db, settings),
+        "coverage": _coverage(db, settings, steps, old.get("coverage"), run_id, final=final),
         "models": _models(settings) if final else old.get("models", []),
     }
     db.execute(
         "UPDATE runs SET stats = json_set(stats, '$.status', json(?)) WHERE id = ?",
         (json.dumps(status, ensure_ascii=False), run_id),
     )
+
+
+def _coverage(
+    db: Database,
+    settings: Settings,
+    steps: dict[str, Any],
+    old: dict[str, Any] | None,
+    run_id: int,
+    *,
+    final: bool,
+) -> dict[str, Any] | None:
+    """漏抓檢查的累計結果。論文越多算得越久，只在檢查完成與流程結束時重算。"""
+    result = (steps.get("coverage") or {}).get("result") or {}
+    if final or result.get("until") and result["until"] != (old or {}).get("until"):
+        return coverage.progress(db, settings)
+    if old:
+        return old
+    row = db.one(
+        "SELECT json_extract(stats, '$.status.coverage') AS found FROM runs "
+        "WHERE kind IN ('daily', 'weekly') AND id < ? ORDER BY id DESC LIMIT 1",
+        (run_id,),
+    )
+    return json.loads(row["found"]) if row and row["found"] else None
 
 
 def _recommend_stats(db: Database, steps: dict[str, Any], run_id: int) -> dict[str, Any]:
@@ -142,6 +165,8 @@ def _partial(settings: Settings, name: str, result: Any) -> dict[str, Any] | Non
         if problems:
             names = "、".join(problems)
             return _entry("partial", "network", f"{len(problems)} 個來源沒有完成：{names}")
+    if name == "coverage" and not result.get("until"):
+        return _entry("skipped", "not_due", result.get("note"))
     if name == "enrich" and result.get("withdrawn_error"):
         message = f"沒有核對推薦過的論文是否撤回：{result['withdrawn_error']}"
         return _entry("partial", "network", message)

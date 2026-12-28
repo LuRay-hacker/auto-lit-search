@@ -86,7 +86,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                         db, settings, llm.get_llm(settings, "reviewer"), recommended
                     ),
                 )
-            # 放在推薦之後，連線或計算有問題時都不影響今天的推薦。補進的論文隔天評估。
+            # 放在推薦之後，連線或計算有問題時都不影響今天的推薦。
+            # 補進的論文和其他新論文一起排隊，輪到時才評估。
             if span := coverage.due(db, settings):
                 step("coverage", lambda: coverage.check(db, settings, *span))
             if follow_up.tracked(db):

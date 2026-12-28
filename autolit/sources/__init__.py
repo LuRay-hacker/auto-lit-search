@@ -225,12 +225,13 @@ def submitted(settings: Settings, since: date, until: date) -> list[Record]:
         return arxiv.submitted(http, settings, since, until)
 
 
-def add_missed(db: Database, records: list[Record]) -> list[int]:
-    """收錄漏抓檢查找到的 arXiv 論文，依序回傳編號。"""
-    return [
-        upsert_paper(db, r.paper, source="arxiv", external_id=r.external_id, raw=r.raw)[0]
+def add_missed(db: Database, records: list[Record]) -> list[tuple[int, bool]]:
+    """收錄漏抓檢查找到的 arXiv 論文，依序回傳編號，以及是不是原本沒有的。"""
+    saved = [
+        upsert_paper(db, r.paper, source="arxiv", external_id=r.external_id, raw=r.raw)
         for r in records
     ]
+    return [(paper_id, outcome == "inserted") for paper_id, outcome in saved]
 
 
 def _enrich(db: Database, settings: Settings, http: Http, paper_ids: list[int]) -> int:
