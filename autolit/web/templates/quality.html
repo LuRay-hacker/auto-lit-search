@@ -8,7 +8,7 @@
 <li class="version">
   <div><strong>第 {{ v.id }} 版</strong>　{{ v.note }}
     <small>{{ {"active": "使用中", "candidate": "和目前版本比較中", "retired": "未使用"}[v.status] }} · {{ v.created_at | local_time }}</small>
-    {% if v.progress %}<small>已累積 {{ v.progress }} 次比較，還沒有結論。只計入你本人的標記。達到次數後，系統會依檢定結果決定是否切換。</small>{% endif %}
+    {% if v.progress %}<small>已累積 {{ v.progress }} 次比較，還沒有結論。以 AI 專家的判斷計算；你有標記的論文以你的為準。達到次數後，系統會依檢定結果決定是否切換。</small>{% endif %}
   </div>
   {% if v.status == "retired" %}<button type="button" data-activate="{{ v.id }}">改用這一版</button>{% endif %}
 </li>

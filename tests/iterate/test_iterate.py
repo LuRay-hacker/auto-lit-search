@@ -19,7 +19,7 @@ from autolit.core import (
     upsert_paper,
 )
 from autolit.core.llm import FakeProvider
-from autolit.iterate import learning, proposals, versions, weekly
+from autolit.iterate import expert, learning, proposals, versions, weekly
 from autolit.sources import SourceError, cloud
 
 ABSTRACT = "Our method fails when the retrieved passages contradict each other in long documents."
@@ -129,10 +129,10 @@ def test_random_labels_do_not_look_learnable(db, settings, labelled):
 def test_expert_labels_are_disclosed_and_give_way_to_the_user(db, settings, labelled):
     db.execute("UPDATE feedback SET rater = 'expert'")
     assert iterate.evaluate(db, settings)["raters"] == {"expert": 50}
-    assert "專家代評" in versions.advance(db, settings)
+    assert "AI 專家" in versions.advance(db, settings)
     first = ranker_version(db, "candidate")
     assert first.params.preference.raters == {"expert": 50}
-    # 專家的標記不計入線上比較。
+    # 沒有使用者標記時，線上比較用專家的判斷。
     run = db.execute(
         "INSERT INTO runs (kind, status, stats) VALUES ('recommend', 'done', ?)",
         (json.dumps({"candidate_version_id": first.id}),),
@@ -142,7 +142,10 @@ def test_expert_labels_are_disclosed_and_give_way_to_the_user(db, settings, labe
         "ranker_version_id) VALUES (?, ?, 1, 'ranked', 'x', ?)",
         (run, labelled[0], first.id),
     )
-    assert iterate.comparison(db, first.id)["comparisons"] == 0
+    result = iterate.comparison(db, first.id)
+    assert (result["comparisons"], result["candidate_wins"]) == (1, 0)
+    label(db, labelled[0], 1)  # 使用者有意見時改用使用者的。
+    assert iterate.comparison(db, first.id)["candidate_wins"] == 1
 
     for i, pid in enumerate(labelled):
         label(db, pid, i % 2)
@@ -540,3 +543,65 @@ def test_repeated_failures_stop_for_the_day_but_quota_does_not(settings, flow, m
     with open_db(settings) as db:
         later(db)
         assert iterate.due(db, settings, "daily")
+
+
+def expert_reply(prompt):
+    papers = json.loads(prompt[prompt.rindex("\n[") :])
+    return {
+        "papers": [
+            {
+                "id": p["id"],
+                "on_topic": p["id"] % 5 != 0,
+                "novelty": 2,
+                "extension": p["id"] % 2,
+                "reason_zh": "理由\n說明",
+            }
+            for p in papers
+        ]
+    }
+
+
+def test_expert_judges_new_recommendations_without_the_user(db, settings):
+    ids = add_papers(db, 24)
+    run = db.execute("INSERT INTO runs (kind, status) VALUES ('recommend', 'done')").lastrowid
+    for i, pid in enumerate(ids[:12]):
+        db.execute(
+            "INSERT INTO recommendations (run_id, paper_id, position, slot, reason_zh) "
+            "VALUES (?, ?, ?, 'ranked', '系統理由')",
+            (run, pid, i + 1),
+        )
+    for pid in ids:
+        db.execute(
+            "INSERT INTO run_candidates (run_id, paper_id, stage, score, kept) "
+            "VALUES (?, ?, 'abstract', 0.9, 1)",
+            (run, pid),
+        )
+    model = FakeProvider(expert_reply)
+    result = iterate.judge_new(db, settings, model, run)
+    # 推薦的全部判斷，另有五篇對照；提示中看不到系統的理由與分數。
+    assert result["judged"] == result["asked"] == 17 and len(model.prompts) == 2
+    assert all("系統理由" not in p and "0.9" not in p for p in model.prompts)
+    rows = db.all("SELECT * FROM feedback WHERE rater = 'expert' AND context = 'weekly'")
+    assert {r["paper_id"] for r in rows} >= set(ids[:12])
+    for r in rows:
+        assert r["worth_reading"] == int(r["paper_id"] % 5 != 0 and r["paper_id"] % 2 == 1)
+        assert r["reason"] == "理由 說明"
+    # 判斷過的推薦不再重複消耗額度。
+    again = FakeProvider(expert_reply)
+    iterate.judge_new(db, settings, again, run)
+    asked = {p["id"] for x in again.prompts for p in json.loads(x[x.rindex("\n[") :])}
+    assert asked.isdisjoint(ids[:12])
+
+
+def test_expert_failure_does_not_lose_the_recommendations(settings, flow, monkeypatch):
+    flow["fail"] = False
+
+    def broken(*args):
+        raise QuotaExhausted("Gemini 額度用完")
+
+    monkeypatch.setattr(expert, "judge_new", broken)
+    iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        row = db.one("SELECT status, stats FROM runs WHERE kind = 'daily'")
+        assert row["status"] == "done"
+        assert "額度用完" in json.loads(row["stats"])["steps"]["expert"]["error"]

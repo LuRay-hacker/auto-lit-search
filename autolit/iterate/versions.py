@@ -26,7 +26,10 @@ def activate(db: Database, version_id: int) -> None:
 
 
 def comparison(db: Database, candidate_id: int) -> dict[str, Any]:
-    """統計候選版本的勝負。只計入兩版選擇不同、且使用者本人已標記的論文。"""
+    """統計候選版本的勝負。只計入兩版選擇不同、且已有判斷的論文。
+
+    判斷來自 AI 專家；使用者自己標記過的以使用者為準。
+    """
     rows = db.all(
         """
         SELECT r.ranker_version_id = :candidate AS from_candidate, f.worth_reading
@@ -35,7 +38,7 @@ def comparison(db: Database, candidate_id: int) -> dict[str, Any]:
         JOIN latest_feedback f ON f.paper_id = r.paper_id
         WHERE json_extract(runs.stats, '$.candidate_version_id') = :candidate
           AND r.slot = 'ranked' AND r.ranker_version_id IS NOT NULL
-          AND f.worth_reading IS NOT NULL AND f.rater = 'user'
+          AND f.worth_reading IS NOT NULL
         ORDER BY r.run_id, r.position LIMIT :limit
         """,
         {"candidate": candidate_id, "limit": COMPARISONS},
@@ -71,7 +74,7 @@ def advance(db: Database, settings: Settings) -> str:
 
 
 def _outdated(db: Database, params: RankerParams) -> bool:
-    """候選只學過專家代評，而使用者本人的標記已經夠多時，改從使用者的標記重新學習。"""
+    """候選只學過 AI 專家的判斷，而使用者本人的標記已經夠多時，改從使用者的標記重新學習。"""
     learned = params.preference.raters if params.preference else {}
     return (
         "expert" in learned and "user" not in learned and learning.enough(learning.user_labels(db))
@@ -138,5 +141,5 @@ def _learned_from(raters: dict[str, int]) -> str:
     if "expert" not in raters:
         return "依你的標記更新個人偏好"
     if "user" not in raters:
-        return "依專家代評調整排序"
-    return "依你的標記與專家代評調整排序"
+        return "依 AI 專家的判斷調整排序"
+    return "依你的標記與 AI 專家的判斷調整排序"

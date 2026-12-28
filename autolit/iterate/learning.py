@@ -26,7 +26,10 @@ _REPEATS = 10
 
 
 def load_labels(db: Database) -> dict[int, int]:
-    """明確標記過的論文，使用者的標記優先於專家代評。沒有標記不算負評。"""
+    """明確標記過的論文，沒有標記不算負評。
+
+    以 AI 專家的判斷為主，使用者自己標記過的以使用者為準。
+    """
     rows = db.all(
         "SELECT paper_id, worth_reading FROM latest_feedback WHERE worth_reading IS NOT NULL"
     )

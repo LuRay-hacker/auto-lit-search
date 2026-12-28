@@ -1,6 +1,6 @@
 # auto-lit-search
 
-在自己電腦上執行的 AI 論文搜索與推薦系統：每天找論文、讀全文、附理由推薦，並依你的標記改進。
+在自己電腦上執行的 AI 論文搜索與推薦系統：每天找論文、讀全文、附理由推薦，並依 AI 專家的判斷改進。
 
 - [系統規劃與進度](PLAN.md)
 - [專案規範](CLAUDE.md)
@@ -52,7 +52,7 @@
 產生推薦時 Ollama 要保持開啟，自動執行時也一樣。
 
 1. 執行 `uv run autolit weekly`，抓取論文並產生第一份推薦，約 15 到 20 分鐘。
-2. 雙擊 `start.cmd` 開啟網頁，標記「值得讀」或「不值得讀」。
+2. 雙擊 `start.cmd` 開啟網頁看推薦。每篇都有 AI 專家的判斷，你不需要標記；想表達自己的意見時再點，會以你的為準。
 3. 執行 `uv run autolit schedule on --mode daily`，之後每天開機登入就會自動分析並推薦，不必固定時間。
 
 關閉 `start.cmd` 開啟的視窗，網頁就會停止，不影響自動推薦。
@@ -67,7 +67,8 @@
 | `uv run autolit schedule on --mode daily` | 開啟每日自動執行；`--mode weekly` 改為每週 |
 | `uv run autolit schedule status` | 查看自動執行的模式與下次檢查時間 |
 | `uv run autolit schedule off` | 關閉自動執行 |
-| `uv run autolit evaluate` | 用標記回測推薦準度 |
+| `uv run autolit evaluate` | 用 AI 專家的判斷（和你的標記，若有）回測推薦準度 |
+| `uv run autolit judge` | 讓 AI 專家補判斷近期推薦的論文，每日流程會自動執行 |
 | `uv run autolit propose` | 產生研究方向提案 |
 | `uv run autolit restore 1` | 切回指定的排序版本，編號在「推薦成效」頁 |
 | `uv run autolit doctor` | 檢查模型工具與剩餘額度 |

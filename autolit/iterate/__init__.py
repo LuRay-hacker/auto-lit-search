@@ -1,6 +1,7 @@
 """M5 迭代：偏好學習、回測、版本比較、研究提案與每週流程。"""
 
 from autolit.iterate.blindtest import compare_models
+from autolit.iterate.expert import judge_new
 from autolit.iterate.learning import evaluate
 from autolit.iterate.proposals import propose_directions
 from autolit.iterate.versions import activate, comparison
@@ -14,6 +15,7 @@ __all__ = [
     "due",
     "exclusive",
     "evaluate",
+    "judge_new",
     "ready",
     "propose_directions",
     "run_weekly",
