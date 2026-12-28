@@ -210,35 +210,81 @@ def shown(client, query: str) -> list[int]:
     return [int(i) for i in re.findall(r'<article class="paper" data-paper="(\d+)"', html)]
 
 
+def expert(db, paper_id: int, worth: int, rater: str = "expert") -> None:
+    db.execute(
+        "INSERT INTO feedback (paper_id, context, rater, worth_reading) VALUES (?, 'weekly', ?, ?)",
+        (paper_id, rater, worth),
+    )
+
+
 def test_old_and_new_papers_are_separate(client, db, settings):
     seed_demo(db)
     for paper_id in range(1, 8):
         make_old(db, paper_id)
-    evaluate(db, settings, 1, relevance=7, novelty=8)
-    evaluate(db, settings, 2, relevance=9, novelty=8)
-    evaluate(db, settings, 3, relevance=6, novelty=9)
-    evaluate(db, settings, 4, relevance=9, novelty=6)  # 14 分，未達門檻
-    evaluate(db, settings, 5, relevance=9, novelty=9)
-    evaluate(db, settings, 6, relevance=9, novelty=9, grounded=False)
-    evaluate(db, settings, 8, relevance=9, novelty=9)  # 新論文
-    client.post("/api/papers/5/feedback", json={"context": "weekly", "reading_state": "read"})
-    assert shown(client, "list=picks") == [3, 2, 1]
+    for paper_id in (1, 2, 8):
+        evaluate(db, settings, paper_id, relevance=9, novelty=10)
+        expert(db, paper_id, 1)
     assert sorted(shown(client, "list=old")) == list(range(1, 8))
     assert sorted(shown(client, "list=new")) == [8, 9, 10]
+    assert sorted(shown(client, "list=picks")) == [1, 2]
     html = client.get("/library?list=picks").text
-    assert "已評估 6 / 7 篇" in html and "還剩 1 篇" in html and "評分 17" in html
+    assert "已評估 2 / 7 篇" in html and "還剩 5 篇" in html
     assert "下次自動執行後才能估算" in html
     db.execute(
         "INSERT INTO runs (kind, status, started_at, stats) VALUES ('daily', 'done', "
         """'2026-12-29T01:00:00Z', '{"status": {"backlog": {"remaining": 1, "days_left": 3}}}')"""
     )
     assert "預計 2027 年 1 月 1 日左右完成" in client.get("/library?list=old").text
-    # AI 專家認為不值得讀的不列入精選。
-    db.execute(
-        "INSERT INTO feedback (paper_id, context, rater, worth_reading) "
-        "VALUES (3, 'weekly', 'expert', 0)"
-    )
-    assert shown(client, "list=picks") == [2, 1]
+
+
+def test_picks_need_a_high_score_and_the_expert(client, db, settings):
+    seed_demo(db)
+    for paper_id in range(1, 10):
+        make_old(db, paper_id, f"2026-0{paper_id}-01")
+    scores = {1: (10, 8), 2: (9, 9), 3: (10, 9), 4: (9, 9), 5: (9, 9), 6: (9, 8), 7: (9, 9)}
+    for paper_id, (novelty, extension) in scores.items():
+        topic = "memory" if paper_id == 2 else "retrieval"
+        evaluate(db, settings, paper_id, 9, novelty, extension=extension, topic=topic)
+    for paper_id, worth in {1: 1, 2: 1, 3: 1, 4: 0, 6: 1, 7: 1}.items():
+        expert(db, paper_id, worth)
+    client.post("/api/papers/7/feedback", json={"context": "weekly", "reading_state": "read"})
+    # 先分層級，再依主題；不值得讀、未達 18 分和已讀的不列入。
+    assert shown(client, "list=picks") == [3, 2, 1]
+    assert shown(client, "list=picks&sort=old") == [2, 3, 1]
+    assert shown(client, "list=picks&sort=rank") == [3, 2, 1]
+    html = client.get("/library?list=picks").text
+    assert "優先看（2 篇）" in html and "值得看（1 篇）" in html
+    assert html.index("優先看（") < html.index(">檢索</h3>") < html.index(">記憶</h3>")
+    assert "差 1 分不代表優劣" in html and 'value="rank"' not in html
+    # 專家還沒判斷的另外列出，判斷後才移到精選。
+    assert shown(client, "list=pending") == [5]
+    assert "還不算精選" in client.get("/library?list=pending").text
+    expert(db, 5, 1)
+    assert shown(client, "list=pending") == [] and 5 in shown(client, "list=picks")
+    # 使用者自己的判斷優先；未達門檻的仍在所有舊論文。
+    expert(db, 4, 1, "user")
+    assert 4 in shown(client, "list=picks")
+    assert 6 in shown(client, "list=old") and 'value="rank"' in client.get("/library?list=old").text
+
+
+def test_picks_show_at_most_a_hundred_first(client, db, settings, monkeypatch):
+    from autolit.web import library
+
+    seed_demo(db)
+    monkeypatch.setattr(library, "PICKS_SIZE", 2)
+    for paper_id in (1, 2, 3):
+        make_old(db, paper_id)
+        evaluate(db, settings, paper_id, 9, 9, extension=9 if paper_id == 1 else 10)
+        expert(db, paper_id, 1)
+    assert len(shown(client, "list=picks")) == 2 and len(shown(client, "list=picks&page=2")) == 1
+    assert "優先看（3 篇）" in client.get("/library?list=picks&page=2").text
+
+
+def test_topic_names_match_the_evaluation():
+    from autolit.ranking import abstract_eval
+    from autolit.web import library
+
+    assert set(library.TOPICS) == set(abstract_eval.TOPICS)
 
 
 def test_sorting(client, db, settings):

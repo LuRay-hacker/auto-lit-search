@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_paper.html" as p %}
-{% block title %}{{ "舊論文庫" if f.list in ("picks", "old") else ("新論文" if f.list == "new" else "論文庫") }}{% endblock %}
+{% block title %}{{ "舊論文庫" if f.list in ("picks", "pending", "old") else ("新論文" if f.list == "new" else "論文庫") }}{% endblock %}
 {% block main %}
 <div class="heading"><div><h1>{{ "舊論文庫" if progress else ("新論文" if f.list == "new" else "論文庫") }}</h1><p>{% if progress %}收錄時已發表超過 30 天的論文。評估完成後，每天只需要看新論文。{% elif f.list == "new" %}收錄時發表未滿 30 天，或剛公布的會議論文，包括沒有推薦的和原因。{% else %}系統收錄的 {{ options.total }} 篇論文，包括沒有推薦的和原因。{% endif %}</p></div></div>
 {% if progress %}
@@ -13,7 +13,7 @@
 {% set own = [("later", "稍後讀（%d）" % options.later), ("read", "已讀（%d）" % options.read), ("", "全部論文")] %}
 <nav class="tabs" aria-label="清單">
   {% if f.list == "new" %}<a href="/">每日推薦</a>{% endif %}
-  {% for value, label in ([("new", "所有新論文")] if f.list == "new" else [("picks", "舊論文精選"), ("old", "所有舊論文")]) + own %}<a href="/library{% if value %}?list={{ value }}{% endif %}"{% if f.list == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
+  {% for value, label in ([("new", "所有新論文")] if f.list == "new" else [("picks", "舊論文精選"), ("pending", "等待 AI 專家確認"), ("old", "所有舊論文")]) + own %}<a href="/library{% if value %}?list={{ value }}{% endif %}"{% if f.list == value %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}
 </nav>
 <form class="filters" action="/library" role="search">
   {% if f.list %}<input type="hidden" name="list" value="{{ f.list }}">{% endif %}{% if f.loose %}<input type="hidden" name="loose" value="1">{% endif %}
@@ -29,26 +29,31 @@
   <label>是否推薦過<select name="recommended"><option value="">不限</option><option value="yes"{% if f.recommended == "yes" %} selected{% endif %}>推薦過</option><option value="no"{% if f.recommended == "no" %} selected{% endif %}>沒推薦過</option></select></label>
   <button>套用</button></div></details>
 </form>
-{% if result.earliest %}<p class="notice info">你選的範圍從 {{ f.since }} 開始，但{{ "這一區" if f.list in ("picks", "old", "new") else "" }}目前收錄的論文最早發表於 {{ result.earliest }}。更早的還沒有收錄，不代表那段時間沒有論文。</p>{% endif %}
+{% if result.earliest %}<p class="notice info">你選的範圍從 {{ f.since }} 開始，但{{ "這一區" if f.list in ("picks", "pending", "old", "new") else "" }}目前收錄的論文最早發表於 {{ result.earliest }}。更早的還沒有收錄，不代表那段時間沒有論文。</p>{% endif %}
 {% if result.unsure %}<p class="scope">另有 {{ result.unsure }} 篇只知道發表年份，無法確定是否在這段日期內，所以沒有列出。<a href="{{ link(loose="1") }}">一起顯示</a></p>
 {% elif f.loose and (f.since or f.until) %}<p class="scope">包含只知道發表年份、不確定是否在這段日期內的論文。<a href="{{ link(loose="") }}">不要顯示</a></p>{% endif %}
 {% if result["items"] %}
-<p class="scope">{% if f.sort == "rank" %}依模型看摘要後的評分排列（新穎加延伸空間，滿分 20），同分時先列主題較相關的。還沒評估的排在最後。
+{% if f.list in ("picks", "pending") %}<p class="notice info">{% if f.list == "picks" %}精選要通過兩關：摘要評分 {{ pick_score }} 分以上（新穎加延伸空間，滿分 20），而且 AI 專家判斷值得讀。{% else %}這些論文的摘要評分在 {{ pick_score }} 分以上，但 AI 專家還沒判斷，所以還不算精選。專家認為值得讀的，之後會移到精選。{% endif %}<strong>兩者都只依摘要判斷，分數差 1 分不代表優劣。</strong></p>{% endif %}
+<p class="scope">{% if f.sort == "topic" %}依主題分組，同主題的新論文在前。
+{%- elif f.sort == "rank" %}依模型看摘要後的評分排列（新穎加延伸空間，滿分 20），同分時先列主題較相關的。分數差 1 分不代表優劣。還沒評估的排在最後。
 {%- elif result.by_words %}依和搜尋詞的相符程度排列，標題比摘要重要。
 {%- elif f.sort == "match" %}依和研究主題的相關程度排列（模型看摘要後評分，滿分 10）。還沒評估的排在最後。
-{%- else %}依發表日期排列。部分會議只公布年月，以該月 1 日計算；只知道年份的排在那一年的最後。{% endif %}{% if f.list == "picks" %}精選只列出評分達到推薦門檻的，不含已讀和判斷為不值得讀的。{% endif %}</p>
+{%- else %}依發表日期排列。部分會議只公布年月，以該月 1 日計算；只知道年份的排在那一年的最後。{% endif %}{% if f.list == "picks" %}已讀的不列入。{% endif %}</p>
 <p class="scope">找到 {{ result.total }} 篇{% if result.pages > 1 %}，第 {{ result.page }} / {{ result.pages }} 頁{% endif %}</p>
+{% set curated = f.list in ("picks", "pending") %}
+{% macro cards(items, start) %}
 <div class="cards">
-{% for i in result["items"] %}
+{% for i in items %}
 <article class="paper" data-paper="{{ i.paper.id }}" data-endpoint="/api/papers/{{ i.paper.id }}/feedback" data-context="weekly">
-  <div class="number" aria-hidden="true">{{ (result.page - 1) * 50 + loop.index }}</div>
+  <div class="number" aria-hidden="true">{% if not curated %}{{ start + loop.index }}{% endif %}</div>
   <div class="body">
     {{ p.reading(i.state) }}
     <details class="fold"><summary>
-      <p class="tags">{% if i.score is not none %}<span class="tag yes">評分 {{ "%g" | format(i.score) }}</span><span>相關 {{ "%g" | format(i.relevance) }}</span>{% else %}<span>尚未評估</span>{% endif %}<span>{{ i.paper.pub_status.label }}{% if i.paper.venue %} · {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %} · {{ i.paper.published_at or "%s（只知道年份）" % i.paper.year }}{% endif %}</span></p>
+      <p class="tags">{% if curated %}<span class="tag yes">新穎 {{ "%g" | format(i.novelty) }} · 延伸 {{ "%g" | format(i.extension) }}</span>{% elif i.score is not none %}<span class="tag yes">評分 {{ "%g" | format(i.score) }}</span><span>相關 {{ "%g" | format(i.relevance) }}</span>{% else %}<span>尚未評估</span>{% endif %}<span>{{ i.paper.pub_status.label }}{% if i.paper.venue %} · {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %} · {{ i.paper.published_at or "%s（只知道年份）" % i.paper.year }}{% endif %}</span></p>
       <h3 class="title" lang="en">{{ i.paper.title }}</h3>
-      <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% else %}<span class="tag">沒有推薦</span>　{{ i.why_not }}{% endif %}</p>
+      <p>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% elif not curated %}<span class="tag">沒有推薦</span>　{{ i.why_not }}{% endif %}</p>
       {% if i.analysis and i.analysis | length == 3 %}<p>{{ i.analysis[0] }}</p>{% endif %}
+      {% set why = i.expert.reason or i.expert.note %}{% if curated and why %}<p class="why">AI 專家：{{ why }}</p>{% endif %}
     </summary>
     {{ p.meta(i.paper, i.withdrawn) }}
     {{ p.expert(i.expert) }}
@@ -71,8 +76,20 @@
 </article>
 {% endfor %}
 </div>
+{% endmacro %}
+{% macro topics(items, start) %}
+{% if f.sort == "topic" %}
+{% set ns = namespace(n=start) %}
+{% for topic, group in items | groupby_order("topic") %}<h3 class="group">{{ topic or "尚未評估" }}</h3>{{ cards(group, ns.n) }}{% set ns.n = ns.n + group | length %}{% endfor %}
+{% else %}{{ cards(items, start) }}{% endif %}
+{% endmacro %}
+{% set first = (result.page - 1) * result.size %}
+{% if f.list == "picks" %}
+{% set ns = namespace(n=first) %}
+{% for tier, group in result["items"] | groupby_order("tier") %}<h2 class="tier">{{ tier_names[tier][0] }}（{{ result.tiers[tier] }} 篇）<small>{{ tier_names[tier][1] }}</small></h2>{{ topics(group, ns.n) }}{% set ns.n = ns.n + group | length %}{% endfor %}
+{% else %}{{ topics(result["items"], first) }}{% endif %}
 {% if result.pages > 1 %}<div class="pager">{% if result.page > 1 %}<a href="{{ link(page=result.page - 1) }}">上一頁</a>{% else %}<span></span>{% endif %}{% if result.page < result.pages %}<a href="{{ link(page=result.page + 1) }}">下一頁</a>{% endif %}</div>{% endif %}
 {% else %}
-<p class="none">{% if f.list in ("later", "read") and not filtered %}這份清單還沒有論文。在推薦或論文庫的論文旁點「{{ "稍後讀" if f.list == "later" else "已讀" }}」就會出現在這裡，不點也沒關係。{% elif f.list == "picks" and not filtered %}還沒有達到門檻的舊論文，評估後會出現在這裡。{% else %}沒有符合條件的論文。{% if f.list %}<a href="{{ link(list="") }}">改在全部論文中找</a>{% endif %}{% endif %}</p>
+<p class="none">{% if f.list in ("later", "read") and not filtered %}這份清單還沒有論文。在推薦或論文庫的論文旁點「{{ "稍後讀" if f.list == "later" else "已讀" }}」就會出現在這裡，不點也沒關係。{% elif f.list == "picks" and not filtered %}目前沒有通過兩關的舊論文。AI 專家判斷後會出現在這裡，<a href="/library?list=pending">等待確認的在這裡</a>。{% elif f.list == "pending" and not filtered %}目前沒有等待確認的論文。{% else %}沒有符合條件的論文。{% if f.list %}<a href="{{ link(list="") }}">改在全部論文中找</a>{% endif %}{% endif %}</p>
 {% endif %}
 {% endblock %}

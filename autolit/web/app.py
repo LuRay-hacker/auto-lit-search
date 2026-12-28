@@ -6,6 +6,8 @@ import json
 import subprocess
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlencode, urlsplit
@@ -292,6 +294,10 @@ def create_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["local_time"] = _local_time
+    # 內建的 groupby 會重新排序，這裡保留原本的順序。
+    templates.env.filters["groupby_order"] = lambda items, key: [
+        (value, list(group)) for value, group in groupby(items, key=itemgetter(key))
+    ]
     # 啟動時就載入全部畫面檔。否則更新程式後，執行中的舊程式會讀到新畫面而出錯。
     templates.env.auto_reload = False
     for name in templates.env.list_templates():
@@ -403,7 +409,7 @@ def create_app(settings: Settings) -> FastAPI:
             filters = library.Filters.model_validate(dict(request.query_params))
         except ValidationError as exc:
             raise HTTPException(404, "篩選條件不正確") from exc
-        in_old = filters.list in ("picks", "old")
+        in_old = filters.list in ("picks", "pending", "old")
         health = status.overview(db) if in_old else {}
         chosen = {k: v for k, v in filters.model_dump().items() if v and k != "page"}
         if filters.range:
@@ -419,7 +425,13 @@ def create_app(settings: Settings) -> FastAPI:
             f=shown,
             auto_sort=not filters.sort,
             ranges=library.RANGES,
-            sorts=library.SORTS,
+            sorts={
+                key: label
+                for key, label in library.SORTS.items()
+                if key != "rank" or filters.list not in ("picks", "pending")
+            },
+            tier_names=library.TIERS,
+            pick_score=library.PICK_SCORE,
             options=library.options(db),
             result=library.search(db, shown, settings),
             progress=library.progress(db, health["backlog"], health["day"]) if in_old else None,

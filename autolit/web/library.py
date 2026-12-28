@@ -16,6 +16,30 @@ from autolit.core.day import day_of
 from autolit.web import feedback
 
 PAGE_SIZE = 50
+# 舊論文精選：摘要評分（新穎加延伸空間，滿分 20）的門檻，還要 AI 專家判斷值得讀。
+PICK_SCORE = 18
+PICKS_SIZE = 100
+# 新穎與延伸空間都達到這個分數才是「優先看」，其中一項較低的是「值得看」。
+FIRST_EACH = 9
+TIERS = {
+    1: ("優先看", f"新穎和延伸空間都有 {FIRST_EACH} 分以上（滿分各 10 分）"),
+    2: ("值得看", f"總分達標，但其中一項未滿 {FIRST_EACH} 分"),
+}
+# 摘要評估標記的主題，依此順序分組。
+TOPICS = {
+    "retrieval": "檢索",
+    "reranking": "重新排序",
+    "rag_generation": "檢索增強生成",
+    "agentic_search": "代理式搜尋",
+    "long_context": "長文本",
+    "memory": "記憶",
+    "knowledge_graph": "知識圖譜",
+    "evaluation": "評估",
+    "security": "安全與隱私",
+    "multimodal": "多模態",
+    "application": "應用",
+    "other": "其他主題",
+}
 # 發表日期的快速選項。
 RANGES = {
     "1m": ("近一個月", 1),
@@ -29,6 +53,7 @@ SORTS = {
     "old": "發表時間（舊到新）",
     "rank": "推薦順序",
     "match": "相關性",
+    "topic": "主題",
 }
 STAGES = {"prefilter": "初篩", "abstract": "摘要評估", "deep": "全文分析", "select": "最後挑選"}
 # 使用者自己的最新閱讀狀態。
@@ -53,8 +78,8 @@ class Filters(BaseModel):
     range: Literal["", "all", "1m", "3m", "6m", "1y", "3y"] = ""
     # 只知道年份、無法確定是否在日期範圍內的論文也列出。
     loose: Literal["", "1"] = ""
-    sort: Literal["", "new", "old", "rank", "match"] = ""
-    list: Literal["", "picks", "old", "new", "later", "read"] = ""
+    sort: Literal["", "new", "old", "rank", "match", "topic"] = ""
+    list: Literal["", "picks", "pending", "old", "new", "later", "read"] = ""
     page: int = 1
 
     @field_validator("since", "until")
@@ -72,10 +97,10 @@ class Filters(BaseModel):
             # 日期和快速選項相同時，畫面標示那個選項。
             same = [k for k, (_, n) in RANGES.items() if _months_before(today, n) == self.since]
             change = {"range": same[0]} if same else {}
-        if not self.sort:
-            change["sort"] = (
-                "match" if self.q.strip() else ("rank" if self.list == "picks" else "new")
-            )
+        curated = self.list in ("picks", "pending")
+        # 精選只分層級，不把差 1 分當成名次。
+        if not self.sort or (curated and self.sort == "rank"):
+            change["sort"] = "match" if self.q.strip() else ("topic" if curated else "new")
         return self.model_copy(update=change)
 
 
@@ -137,7 +162,7 @@ def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
     if filters.recommended:
         exists = "EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id)"
         clauses.append(exists if filters.recommended == "yes" else f"NOT {exists}")
-    if filters.list in ("picks", "old"):
+    if filters.list in ("picks", "pending", "old"):
         clauses.append("p.backlog = 1")
     elif filters.list == "new":
         clauses.append("p.backlog = 0")
@@ -155,14 +180,26 @@ _EVALUATED = """
 """
 _SCORE = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
 _RELEVANCE = "json_extract(e.result, '$.relevance')"
-# 舊論文精選：評分達到推薦門檻。已撤回、已讀和判斷為不值得讀的不列入。
-_PICKS = f"""
-    json_extract(e.result, '$.grounded') AND {_SCORE} >= :min_quality
+# 精選與等待確認共用的條件。已撤回和已讀的不列入。
+_CURATED = f"""
+    json_extract(e.result, '$.grounded') AND {_SCORE} >= {PICK_SCORE}
     AND {_RELEVANCE} >= :min_relevance
     AND p.id NOT IN (SELECT value FROM json_each(:withdrawn))
     AND p.id NOT IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = 'read')
-    AND p.id NOT IN (SELECT paper_id FROM latest_feedback WHERE worth_reading = 0)
 """
+# 使用者自己有判斷時，以使用者為準。
+_JUDGED = {
+    "picks": "p.id IN (SELECT paper_id FROM latest_feedback WHERE worth_reading = 1)",
+    "pending": "p.id NOT IN (SELECT paper_id FROM latest_feedback WHERE worth_reading IS NOT NULL)",
+}
+_TIER = (
+    f"iif(min(json_extract(e.result, '$.novelty'), json_extract(e.result, '$.extension')) "
+    f">= {FIRST_EACH}, 1, 2)"
+)
+_TOPIC = (
+    f"coalesce((SELECT key FROM json_each('{json.dumps(list(TOPICS))}') "
+    "WHERE value = json_extract(e.result, '$.topic')), 99)"
+)
 # 只知道年份的，排在那一年的最後。
 _NEWEST = "coalesce(p.published_at, p.year || '-00') DESC, p.id DESC"
 
@@ -171,6 +208,8 @@ def _order(filters: Filters, has_words: bool) -> str:
     """還沒評估的論文沒有分數，一律排在後面。"""
     if filters.sort == "old":
         return "coalesce(p.published_at, p.year || '-99'), p.id"
+    if filters.sort == "topic":
+        return f"e.id IS NULL, {_TOPIC}, {_NEWEST}"
     if filters.sort == "rank":
         return f"{_SCORE} DESC NULLS LAST, {_RELEVANCE} DESC, {_NEWEST}"
     if filters.sort == "match" and has_words:
@@ -190,12 +229,11 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
 
     def where(change: dict[str, str] | None = None) -> tuple[str, dict[str, Any]]:
         clause, values = _where(filters.model_copy(update=change or {}))
-        if filters.list == "picks":
-            clause += f" AND {_PICKS}"
+        if filters.list in _JUDGED:
+            clause += f" AND {_CURATED} AND {_JUDGED[filters.list]}"
         return clause, {
             **values,
             "primary": settings.llm.primary,
-            "min_quality": settings.daily.min_quality,
             "min_relevance": settings.funnel.min_relevance,
             "withdrawn": json.dumps(sorted(withdrawn)),
         }
@@ -206,14 +244,25 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
 
     clause, values = where()
     total = count()
-    pages = max(1, -(-total // PAGE_SIZE))
+    size = PICKS_SIZE if filters.list in _JUDGED else PAGE_SIZE
+    pages = max(1, -(-total // size))
     page = min(max(filters.page, 1), pages)
     by_words = filters.sort == "match" and bool(values.get("fts"))
+    order = _order(filters, by_words)
+    tiers = {}
+    if filters.list == "picks":
+        order = f"{_TIER}, {order}"
+        counts = db.all(
+            f"SELECT {_TIER} AS tier, count(*) AS n FROM {_EVALUATED} WHERE {clause} GROUP BY 1",
+            values,
+        )
+        tiers = {row["tier"]: row["n"] for row in counts}
     rows = db.all(
-        f"SELECT p.id, {_SCORE} AS score, {_RELEVANCE} AS relevance, e.result "
-        f"FROM {_EVALUATED} WHERE {clause} ORDER BY {_order(filters, by_words)} "
+        "SELECT p.id, json_extract(e.result, '$.novelty') AS novelty, "
+        f"json_extract(e.result, '$.extension') AS extension, {_SCORE} AS score, {_RELEVANCE} AS relevance, {_TIER} AS tier, e.result "
+        f"FROM {_EVALUATED} WHERE {clause} ORDER BY {order} "
         "LIMIT :limit OFFSET :offset",
-        {**values, "limit": PAGE_SIZE, "offset": (page - 1) * PAGE_SIZE},
+        {**values, "limit": size, "offset": (page - 1) * size},
     )
     dated = bool(filters.since or filters.until)
     earliest = None
@@ -227,7 +276,9 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
         "total": total,
         "page": page,
         "pages": pages,
+        "size": size,
         "by_words": by_words,
+        "tiers": tiers,
         # 只知道年份、因為無法確定而沒有列出的篇數。
         "unsure": count({"loose": "1"}) - total if dated and not filters.loose else 0,
         "earliest": earliest if earliest and filters.since < earliest else None,
@@ -277,7 +328,13 @@ def _item(db: Database, row: Any, withdrawn: bool) -> dict[str, Any]:
         # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
         "analysis": json.loads(row["result"])["reason_zh"].split("\n") if row["result"] else None,
         "score": row["score"],
+        "novelty": row["novelty"],
+        "extension": row["extension"],
         "relevance": row["relevance"],
+        "tier": row["tier"] if row["result"] else None,
+        "topic": TOPICS.get(json.loads(row["result"]).get("topic"), TOPICS["other"])
+        if row["result"]
+        else None,
         "withdrawn": withdrawn,
         "state": own,
         "expert": expert,
