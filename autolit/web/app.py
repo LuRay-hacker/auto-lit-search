@@ -59,6 +59,13 @@ def _clock(value: str | datetime) -> str:
     return f"{_local(value):%H:%M}"
 
 
+def _clock_after(value: str | datetime, start: str | datetime) -> str:
+    """和開始不同天時加上日期，跨過午夜才不會誤會。"""
+    moment = _local(value)
+    same = moment.date() == _local(start).date()
+    return _clock(value) if same else f"{moment.month} 月 {moment.day} 日 {_clock(value)}"
+
+
 def _duration(seconds: float) -> str:
     if seconds < 1:
         return "不到 1 秒"
@@ -325,6 +332,7 @@ def create_app(settings: Settings) -> FastAPI:
     templates.env.filters["local_time"] = _local_time
     templates.env.filters["plain_title"] = plain_title
     templates.env.filters["clock"] = _clock
+    templates.env.filters["clock_after"] = _clock_after
     templates.env.filters["duration"] = _duration
     # 內建的 groupby 會重新排序，這裡保留原本的順序。
     templates.env.filters["groupby_order"] = lambda items, key: [

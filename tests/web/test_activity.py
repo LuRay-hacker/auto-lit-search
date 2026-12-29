@@ -274,7 +274,7 @@ def test_backlog_total_when_records_start_midway(client, settings, db):
     run_id = _backlog_day(db)
     _batch(settings, db, run_id, [5])
     page = _shows_total(client, run_id)
-    assert "部分批次沒有留下詳細紀錄" in page
+    assert "其中 4 篇沒有詳細紀錄" in page
     # 沒有紀錄的步驟仍照流程順序排在前面。
     assert page.index("<span>抓取論文</span>") < page.index("<span>評估舊論文</span>")
 
@@ -295,7 +295,7 @@ def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
     for papers in ([1, 2, 3], [4, 5, 6], []):
         _batch(settings, db, run_id, papers)
     page = _shows_total(client, run_id)
-    assert "2 批" in page and "部分批次沒有留下" not in page
+    assert "2 批" in page and "沒有詳細紀錄" not in page
 
 
 def test_backlog_total_follows_the_existing_rule(settings, db):
@@ -314,3 +314,73 @@ def test_steps_without_a_record_keep_the_flow_order(client, settings, db):
     _step(settings, run_id, "expert", "end")
     found = activity.run_detail(db, settings, run_id)["steps"]
     assert [step["name"] for step in found] == list(names)
+
+
+def _many_batches(settings, db, monkeypatch, count):
+    """從 23:00 起每 5 分鐘一批，跨過午夜。第 2 批失敗，第 3 批沒有詳細紀錄，最後兩批同一分鐘。"""
+    seed_demo(db)
+    start = datetime(2026, 12, 20, 23, 0).astimezone()
+    stamp = lambda at: f"{at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"  # noqa: E731
+    run_id = db.execute(
+        "INSERT INTO runs (kind, depth, status, started_at, finished_at) "
+        "VALUES ('daily', 'full', 'done', ?, ?)",
+        (stamp(start - timedelta(hours=2)), stamp(start - timedelta(hours=1))),
+    ).lastrowid
+    clock = {}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["at"].astimezone(tz) if tz else clock["at"].replace(tzinfo=None)
+
+    monkeypatch.setattr(recorder, "datetime", Clock)
+    for index in range(count):
+        at = start + timedelta(minutes=5 * index)
+        if index == count - 1:
+            at -= timedelta(minutes=5) - timedelta(seconds=30)
+        clock["at"] = at
+        _step(settings, run_id, "backlog", "start")
+        if index != 2:
+            call = recorder.Call(activity.folder(settings), "codex", "m", "abstract", [index + 1])
+            call.start()
+            error = "x" if index == 1 else None
+            call.end(db, prompt="p", reply={}, error=error, seconds=1, model="m")
+        clock["at"] = at + timedelta(seconds=20)
+        if index != 1:
+            pid = index + 1
+            db.execute(
+                "INSERT OR IGNORE INTO papers (id, title, title_key, pub_status) VALUES (?, ?, ?, 'published')",
+                (pid, f"t{pid}", f"t{pid}"),
+            )
+            make_old(db, pid)
+            db.execute(
+                "INSERT INTO evaluations "
+                "(paper_id, stage, provider, model, prompt_version, result, created_at) "
+                "VALUES (?, 'abstract', 'codex', 'm', 'v', '{}', ?)",
+                (pid, stamp(clock["at"])),
+            )
+        _step(settings, run_id, "backlog", "end", "timeout" if index == 1 else None)
+    return run_id
+
+
+def test_few_batches_say_what_each_one_did(client, settings, db, monkeypatch):
+    run_id = _many_batches(settings, db, monkeypatch, 5)
+    page = client.get(f"/activity/runs/{run_id}").text
+    assert "後來已接著做" in page and "沒有完成的論文" in page
+    assert page.count("沒有詳細紀錄") == 1
+    assert "（第 4 批）" in page and "（第 5 批）" in page and "（第 1 批）" not in page
+    assert "23:00 到 24:00" not in page
+
+
+def test_many_batches_are_grouped_by_hour(client, settings, db, monkeypatch):
+    run_id = _many_batches(settings, db, monkeypatch, 16)
+    [step] = activity.run_detail(db, settings, run_id)["steps"]
+    assert [(len(h["batches"]), h["text"]) for h in step["hours"]] == [
+        (12, "評估 11 篇"),
+        (4, "評估 4 篇"),
+    ]
+    assert step["hours"][0]["bad"] == [("failed", "1 批失敗，後來已接著做")]
+    page = client.get(f"/activity/runs/{run_id}").text
+    # 跨過午夜的時間都寫出日期。
+    assert "23:00 到 12 月 21 日 00:10" in page
+    assert "12 月 21 日 00:00 到 01:00" in page

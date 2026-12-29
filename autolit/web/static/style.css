@@ -353,6 +353,11 @@ pre.long { max-height: 320px; overflow-y: auto; }
 .timeline .scope { margin-top: 0; }
 .timeline details { margin-top: 4px; }
 .timeline .batch { margin: 0; border-top: 1px solid var(--line); }
+.batch > div { padding-left: 16px; }
+.batch.plain { padding: 10px 0; font-size: 14px; font-weight: 500; line-height: 24px; }
+.batch.plain p { font-weight: 400; }
+.batch .line { column-gap: 12px; font-variant-numeric: tabular-nums; }
+.batch .line > small { font-weight: 400; }
 .scores { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .figure { margin-right: 8px; font-size: 28px; font-variant-numeric: tabular-nums; }
 .activity .panel > .answer { margin-top: 0; }

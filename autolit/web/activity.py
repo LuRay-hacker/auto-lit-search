@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,10 @@ PURPOSES = {
     "propose_check": "替研究方向找反證",
     "propose_verify": "讀全文查核研究方向",
 }
+# 呼叫清單會接著寫篇數，用短一點的名稱。
+SHORT = {"expert": "AI 專家判斷"}
+# 一天的批次超過這個數量時，按小時分組。
+MAX_BATCH_ROWS = 12
 RUNS = {"daily": "每日流程", "weekly": "每週流程"}
 SOURCES = {
     "arxiv": "arXiv", "openalex": "OpenAlex", "acl": "ACL Anthology", "paperlists": "會議論文名單",
@@ -137,6 +142,8 @@ def calls(found: Iterable[dict[str, Any]], active: bool = False) -> dict[str, di
             "model": event["model"],
             "purpose": event["purpose"],
             "label": PURPOSES.get(event["purpose"], event["purpose"]),
+            "short": SHORT.get(event["purpose"])
+            or PURPOSES.get(event["purpose"], event["purpose"]),
             "papers": event["papers"],
         }
         if event["state"] == "end":
@@ -407,17 +414,20 @@ def _merge_batches(
     every = [s for s in found if s["name"] == "backlog"]
     if not every:
         return found, []
+    results = _backlog_results(db, run)
+    noted = _share_results(every, results)
     # 額度還沒恢復時，每次檢查都沒有事做，不必列出。
-    batches = [s for s in every if s["calls"] or s["state"] != "ok"] or every[-1:]
+    batches = [s for s in every if s["calls"] or s["results"] or s["state"] != "ok"] or every[-1:]
     last = batches[-1]
-    done, _ = _backlog_done(db, run)
-    noted = {
-        pid
-        for s in batches
-        for call in s["calls"]
-        if call["state"] == "ok" and call["purpose"] == "abstract"
-        for pid in call["papers"]
-    }
+    minutes = Counter(_minute(s["started"]) for s in batches)
+    for index, step in enumerate(batches):
+        later = batches[index + 1 :]
+        step |= {
+            "number": index + 1 if minutes[_minute(step["started"])] > 1 else None,
+            "text": _backlog_words(step["results"]),
+            "resumed": step["state"] in ("failed", "interrupted")
+            and any(s["results"] for s in later),
+        }
     merged = last | {
         "started": batches[0]["started"],
         "seconds": last["seconds"] if len(batches) == 1 else None,
@@ -426,7 +436,8 @@ def _merge_batches(
         "calls": [call for s in batches for call in s["calls"]],
         "local": any(s["local"] for s in batches),
         "batches": batches,
-        "partial": len(noted) < done,
+        "hours": _by_hour(batches) if len(batches) > MAX_BATCH_ROWS else None,
+        "unnoted": len({pid for name, pid, _ in results if name == "abstract"} - noted),
         # 每日流程結束後，電腦空檔時接著做的也記在同一次執行。
         "later": bool(run["finished_at"] and last["started"] >= _moment(run["finished_at"])),
     }
@@ -436,10 +447,64 @@ def _merge_batches(
     return [s for s in found if s["name"] != "backlog"], [merged]
 
 
-def _backlog_done(db: Database, run: Any) -> tuple[int, int]:
-    """這次執行看完幾篇舊論文、AI 專家判斷幾篇，包含流程結束後分批接著看的。
+def _minute(moment: datetime) -> str:
+    return f"{moment.astimezone():%Y-%m-%d %H:%M}"
 
-    從資料庫已存的結果計算，紀錄檔不完整或已刪除也不影響。條件和 backlog.evaluated_on 相同，
+
+def _share_results(batches: list[dict[str, Any]], results: list[tuple[str, int, datetime]]) -> set:
+    """把資料庫裡的結果分給產生它的那一批，回傳分到的摘要論文。"""
+    for step in batches:
+        step["results"] = set()
+        step["asked"] = {(c["purpose"], pid) for c in step["calls"] for pid in c["papers"]}
+    noted = set()
+    for name, pid, at in results:
+        # 資料庫的時間只到秒，紀錄到毫秒。
+        during = [
+            s
+            for s in batches
+            if s["started"].replace(microsecond=0) <= at and (not s["ended"] or at <= s["ended"])
+        ]
+        # 有呼叫紀錄的批次只算交給它的論文，沒有的才用時間判斷。
+        owners = [s for s in during if (name, pid) in s["asked"]]
+        owners = owners or [s for s in during if not s["calls"]]
+        if owners:
+            owners[-1]["results"].add((name, pid))
+            if name == "abstract":
+                noted.add(pid)
+    return noted
+
+
+def _by_hour(batches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """批次很多時按小時分組，沒有批次的小時不列。"""
+    out = []
+    for start, group in groupby(
+        batches, key=lambda s: s["started"].astimezone().replace(minute=0, second=0, microsecond=0)
+    ):
+        items = list(group)
+        bad = []
+        for state, label in (("failed", "失敗"), ("interrupted", "中斷")):
+            if found := [s for s in items if s["state"] == state]:
+                resumed = all(s["resumed"] for s in found)
+                bad.append(
+                    (state, f"{len(found)} 批{label}" + ("，後來已接著做" if resumed else ""))
+                )
+        out.append(
+            {
+                "started": start,
+                "ended": start + timedelta(hours=1),
+                "text": _backlog_words({pair for s in items for pair in s["results"]}),
+                "batches": items,
+                "bad": bad,
+                "running": any(s["state"] == "running" for s in items),
+            }
+        )
+    return out
+
+
+def _backlog_results(db: Database, run: Any) -> list[tuple[str, int, datetime]]:
+    """這次執行存下的舊論文結果，包含流程結束後分批接著看的：用途、論文、時間。
+
+    從資料庫計算，紀錄檔不完整或已刪除也不影響。條件和 backlog.evaluated_on 相同，
     但不限定模型，換模型後以前的篇數才不會變成 0。同一天執行過不只一次時，各算各的。
     """
     started = _moment(run["started_at"])
@@ -450,24 +515,40 @@ def _backlog_done(db: Database, run: Any) -> tuple[int, int]:
     if following:
         ends.append(_moment(following))
     window = [f"{at:%Y-%m-%dT%H:%M:%SZ}" for at in (started, min(ends))]
-    papers = db.one(
-        "SELECT count(DISTINCT e.paper_id) FROM evaluations e JOIN papers p ON p.id = e.paper_id "
-        "WHERE e.stage = 'abstract' AND p.backlog = 1 AND e.created_at >= ? AND e.created_at < ?",
-        window,
-    )[0]
-    judged = db.one(
-        "SELECT count(DISTINCT f.paper_id) FROM feedback f "
+    rows = db.all(
+        "SELECT 'abstract' AS name, e.paper_id, e.created_at FROM evaluations e "
+        "JOIN papers p ON p.id = e.paper_id "
+        "WHERE e.stage = 'abstract' AND p.backlog = 1 AND e.created_at >= ? AND e.created_at < ? "
+        "UNION ALL SELECT 'expert', f.paper_id, f.created_at FROM feedback f "
         "JOIN feedback_models m ON m.feedback_id = f.id "
         "WHERE m.purpose = 'backlog' AND f.created_at >= ? AND f.created_at < ?",
-        window,
-    )[0]
-    return papers, judged
+        (*window, *window),
+    )
+    return [(row["name"], row["paper_id"], _moment(row["created_at"])) for row in rows]
+
+
+def _backlog_done(db: Database, run: Any) -> tuple[int, int]:
+    """這次執行看完幾篇舊論文、AI 專家判斷幾篇。"""
+    found = {(name, pid) for name, pid, _ in _backlog_results(db, run)}
+    judged = sum(name == "expert" for name, _ in found)
+    return len(found) - judged, judged
 
 
 def _backlog_text(db: Database, run: Any) -> str:
     papers, judged = _backlog_done(db, run)
     text = f"評估 {papers} 篇舊論文"
     return f"{text}，AI 專家判斷 {judged} 篇" if judged else text
+
+
+def _backlog_words(results: set[tuple[str, int]]) -> str:
+    """一批或一小時的實際結果。"""
+    judged = sum(name == "expert" for name, _ in results)
+    words = [
+        f"{label} {n} 篇"
+        for label, n in (("評估", len(results) - judged), ("AI 專家判斷", judged))
+        if n
+    ]
+    return "，".join(words) or "沒有完成的論文"
 
 
 def _tally(step: dict[str, Any]) -> str:
