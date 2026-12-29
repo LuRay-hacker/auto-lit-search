@@ -5,8 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from autolit.core import LLMError, QuotaUnknown
+from autolit.core import LLMError, QuotaExhausted, QuotaUnknown
 from autolit.llm import codex, update
+from autolit.llm.quota import QuotaWindow
 
 NOW = datetime(2027, 3, 1, tzinfo=UTC)
 
@@ -31,7 +32,11 @@ def tools(settings, monkeypatch):
             raise state["problem"]
 
     put(root, "0.180.0")
-    monkeypatch.setattr(update, "_latest", lambda now: state.get("latest", "0.181.0"))
+    monkeypatch.setattr(
+        update,
+        "_latest",
+        lambda now, skip=(), **k: None if (v := state.get("latest", "0.181.0")) in skip else v,
+    )
     monkeypatch.setattr(update, "_install", install)
     monkeypatch.setattr(update, "_verify", verify)
     monkeypatch.setattr(update, "_enough_quota", lambda settings: state.get("quota", True))
@@ -134,3 +139,44 @@ def test_waits_a_few_days_before_using_a_release(monkeypatch):
     }
     monkeypatch.setattr(update, "_npm", lambda *a, **k: json.dumps(times))
     assert update._latest(NOW) == "0.181.0"
+
+
+def test_repair_runs_once_a_day_and_never_downloads_a_bad_version_twice(db, settings, tools):
+    # 剛檢查過也不必等滿 7 天。
+    tools["latest"] = "0.180.0"
+    update.codex_update(db, settings, now=NOW)
+    tools["latest"], tools["problem"] = "0.181.0", LLMError("壞了")
+    assert update.repair(db, settings, now=NOW)["rejected"] == "0.181.0"
+    assert update.repair(db, settings, now=NOW + timedelta(minutes=30)) is None
+    assert not update.repair(db, settings, now=NOW + timedelta(days=1))["updated"]
+    assert tools["installed"] == ["0.181.0"] and in_use(settings) == "0.180.0"
+    tools["latest"], tools["problem"] = "0.182.0", None
+    assert update.repair(db, settings, now=NOW + timedelta(days=2))["updated"]
+
+
+def test_new_version_waits_when_it_reads_that_quota_is_gone(db, settings, tools):
+    tools["problem"] = QuotaExhausted("ChatGPT 每週額度剩 9%")
+    assert update.repair(db, settings, now=NOW)["waiting"]
+    tools["problem"] = None
+    assert update.repair(db, settings, now=NOW + timedelta(days=1))["updated"]
+    assert tools["installed"] == ["0.181.0"]  # 沒有重新下載
+
+
+@pytest.mark.parametrize(
+    ("outcome", "enough"),
+    [
+        ([QuotaWindow(name="x", remaining=0.5)], True),
+        ([QuotaWindow(name="x", remaining=0.1)], False),
+        (QuotaExhausted("額度已用完"), False),
+        (LLMError("讀不到"), True),
+    ],
+)
+def test_unreadable_quota_is_not_the_same_as_none(settings, monkeypatch, outcome, enough):
+    def quota(self):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(codex, "find_codex", lambda settings: settings.data_dir)
+    monkeypatch.setattr(codex.CodexProvider, "quota", quota)
+    assert update._enough_quota(settings) is enough
