@@ -641,10 +641,7 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
 
     def with_stats(db, *args, **kwargs):
         run = recommend(db, *args, **kwargs)
-        stats = {
-            "recommended": 0,
-        }
-        db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run))
+        db.execute("""UPDATE runs SET stats = '{"recommended": 0}' WHERE id = ?""", (run,))
         return run
 
     monkeypatch.setattr(ranking, "recommend", with_stats)
@@ -662,7 +659,7 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     assert status["backlog"] == {
         "remaining": 0, "evaluated": 0, "limit": 0, "code": None, "days_left": 0, "finish_on": None,
     }  # fmt: skip
-    assert [m["fallback"] for m in status["models"]] == [False, False]
+    assert [m["fallback"] for m in status["models"]] == [False, True]
 
 
 def test_unpublished_list_stays_marked_between_weekly_fetches(settings, flow, monkeypatch):
@@ -1385,3 +1382,74 @@ def test_old_settings_with_reviewer_still_work(tmp_path):
 
     (tmp_path / "config.local.yaml").write_text("llm:\n  reviewer: null\n", encoding="utf-8")
     assert load_settings(tmp_path).llm.expert is None
+
+
+class Named(FakeProvider):
+    def __init__(self, name, model):
+        super().__init__({})
+        self.name, self.model = name, model
+
+
+@pytest.fixture
+def experts(settings, monkeypatch):
+    settings.llm.expert = "antigravity"
+    settings.llm.models["antigravity"] = "neon"
+    settings.llm.expert_backups = ["antigravity/hydrogen", "ollama/local"]
+    monkeypatch.setattr(llm, "get_llm", lambda *a: Named("antigravity", "neon"))
+    monkeypatch.setattr(llm, "build", lambda s, name, model: Named(name, model))
+
+
+def called(db, now, model, days_ago, error=None, provider="antigravity"):
+    db.execute(
+        "INSERT INTO llm_calls (provider, model, purpose, ok, seconds, error, created_at) "
+        "VALUES (?, ?, 'expert', ?, 1, ?, ?)",
+        (provider, model, int(error is None), error,
+         f"{now - timedelta(days=days_ago):%Y-%m-%dT%H:%M:%SZ}"),
+    )  # fmt: skip
+
+
+def test_expert_changes_only_when_the_usual_one_stays_broken(db, settings, experts):
+    now = datetime(2027, 6, 30, tzinfo=UTC)
+
+    def chosen(at=now):
+        return expert.choose(db, settings, now=at).model
+
+    assert chosen() == "neon"
+    called(db, now, "neon", 5)
+    called(db, now, "neon", 1.5, "登入過期")
+    called(db, now, "neon", 0, "登入過期")
+    assert chosen() == "neon"  # 還不到兩天，可能只是暫時的
+    called(db, now, "neon", -1, "登入過期")
+    later = now + timedelta(days=1)
+    assert chosen(later) == "hydrogen"
+    # 每隔幾天再試一次原本的，成功後就換回來。
+    assert chosen(later + timedelta(days=8)) == "neon"
+    called(db, now, "hydrogen", -1, "登入過期")
+    called(db, now, "hydrogen", -4, "登入過期")
+    assert chosen(now + timedelta(days=4)) == "local"
+    called(db, now, "neon", -4)
+    assert chosen(now + timedelta(days=4)) == "neon"
+
+
+def test_expert_waits_for_quota_to_come_back(db, settings, experts):
+    now = datetime(2027, 6, 30, tzinfo=UTC)
+    for days_ago in range(7, -1, -1):
+        called(db, now, "neon", days_ago, "Gemini 每週額度剩 19%")
+    assert expert.choose(db, settings, now=now).model == "neon"
+
+
+def test_expert_works_without_the_usual_program(db, settings, experts, monkeypatch):
+    def gone(*args):
+        raise LLMError("找不到 Antigravity CLI")
+
+    monkeypatch.setattr(llm, "get_llm", gone)
+    assert expert.choose(db, settings).model == "hydrogen"
+    settings.llm.expert_backups = []
+    with pytest.raises(LLMError, match="找不到"):
+        expert.choose(db, settings)
+
+
+def test_backup_expert_does_not_judge_old_verdicts_again(settings, experts):
+    assert not expert._is_backup(settings, Named("antigravity", "neon"))
+    assert expert._is_backup(settings, Named("antigravity", "hydrogen"))
+    assert expert._is_backup(settings, Named("ollama", "local"))

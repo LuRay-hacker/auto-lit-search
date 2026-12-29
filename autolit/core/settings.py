@@ -84,8 +84,10 @@ class LLM(_Section):
     fallback: str | None = None
     timeout_seconds: int = Field(gt=0)
     models: dict[str, str | None] = Field(default_factory=dict)
-    # 主要模型停用或不在方案內時改用的模型。
-    backup_models: dict[str, str] = Field(default_factory=dict)
+    # 主要模型停用或不在方案內時，依序改用的模型。
+    backup_models: dict[str, list[str]] = Field(default_factory=dict)
+    # AI 專家連續多天不能用時，依序改用的「來源/模型」。
+    expert_backups: list[str] = Field(default_factory=list)
     # 已經看過的模型。清單出現其他模型時會提醒使用者，不自動更換。
     known_models: dict[str, list[str]] = Field(default_factory=dict)
     # 各步驟的投入程度。沒有列出的步驟用 medium。

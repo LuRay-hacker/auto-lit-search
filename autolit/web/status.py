@@ -50,10 +50,17 @@ CODES = {
     ),
     "quota_unknown": (
         "讀不到剩餘的 AI 額度，為了避免產生費用而停止。",
-        "請確認 ChatGPT 與 Gemini 的命令列工具仍在登入狀態。",
+        "通常會自己恢復。連續兩天都這樣時，多半是登入過期，請照使用說明重新登入。",
+    ),
+    "login": (
+        "ChatGPT 的命令列工具沒有登入，或登入已過期。",
+        "請照使用說明（docs/使用說明.md）的「重新登入」操作，之後會自動接著做。",
     ),
     "network": ("連不上資料來源或服務。", "請確認網路正常。網路沒問題的話不用處理，下次會再試。"),
-    "model": ("AI 模型沒有回應，或回答不符合要求。", "先不用處理。連續幾天都這樣時再檢查。"),
+    "model": (
+        "AI 模型沒有回應，或回答不符合要求。",
+        "先不用處理。連續幾天都這樣時，請執行 uv run autolit doctor 檢查登入與額度。",
+    ),
     "no_candidates": ("沒有可以推薦的論文。", "不用處理。"),
     "storage": ("讀寫檔案失敗。", "請確認磁碟還有空間，而且資料夾沒有被其他程式占用。"),
     "notifications_off": (
@@ -61,7 +68,10 @@ CODES = {
         "想收到通知時，請到 Windows「設定 > 系統 > 通知」開啟「論文推薦」。",
     ),
     "not_configured": ("這項功能還沒設定。", "不需要這項功能時不用處理。"),
-    "internal": ("程式發生沒有預期到的錯誤。", "請把原始訊息貼給 Claude 處理。"),
+    "internal": (
+        "程式發生沒有預期到的錯誤。",
+        "先等下一次自動重試。連續幾天都這樣時，把原始訊息貼給 ChatGPT 或 Claude 詢問。",
+    ),
 }
 _LABELS = {"arxiv": "arXiv", "openalex": "OpenAlex", "jmlr": "JMLR", "eccv": "ECCV"}
 _FLOWS = "kind IN ('daily', 'weekly')"
@@ -80,7 +90,7 @@ def _source_label(name: str) -> str:
     return f"{head.upper()} {conference[len(head) :].strip()}".strip()
 
 
-_PROVIDERS = {"codex": "ChatGPT", "antigravity": "Gemini"}
+_PROVIDERS = {"codex": "ChatGPT", "antigravity": "Gemini", "ollama": "本機模型"}
 _ROLES = {"primary": "主要分析", "expert": "AI 專家", "reviewer": "複查與 AI 專家"}
 
 
@@ -91,6 +101,13 @@ def _models(models: list[dict[str, Any]]) -> dict[str, Any]:
         name = _PROVIDERS.get(m["provider"], m["provider"])
         if m["fallback"]:
             hints.append("正在使用備用模型")
+            if m["role"] == "expert":
+                notes.append(
+                    f"AI 專家原本使用的 {m['configured']} 目前不能用，可能是登入過期、"
+                    f"Gemini 訂閱已結束或模型已停用。系統已自動改用免費的 {m['model']}。推薦照常產生，"
+                    "只有「值不值得讀」的判斷可能稍有不同。不用處理，恢復後會自動換回來。"
+                )
+                continue
             notes.append(
                 f"{name} 原本設定的 {m['configured']} 目前不能用，系統已自動改用 {m['model']}，"
                 "評分標準可能和之前稍有不同。不用處理，原本的模型恢復後會自動換回來。"
@@ -99,7 +116,7 @@ def _models(models: list[dict[str, Any]]) -> dict[str, Any]:
             hints.append("有新模型可用")
             notes.append(
                 f"{name} 有新模型可用：{'、'.join(m['new_models'])}。系統不會自動更換，"
-                "以免評分標準改變。想換的話，請告訴 Claude 先比較再更換。"
+                "以免評分標準改變。不想更換的話不用處理。"
             )
     return {
         "models": [{"role": _ROLES.get(m["role"], m["role"]), "model": m["model"]} for m in models],

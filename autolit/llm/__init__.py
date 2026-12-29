@@ -34,11 +34,20 @@ def get_llm(settings: Settings, role: Literal["primary", "expert", "fallback"]) 
         raise LLMError(f"不支援的模型來源：{name}（可用：{'、'.join(PROVIDERS)}）")
     provider = PROVIDERS[name](settings)
     names = available(provider)
-    backup = settings.llm.backup_models.get(name)
-    if names and provider.model not in names and backup in names:
-        log.warning("%s 目前不能用，改用 %s", provider.model, backup)
-        provider.model = backup
+    if names and provider.model not in names:
+        # 備用的也都停用時，用清單中的第一個（官方建議的模型），不讓系統停擺。
+        backups = [m for m in settings.llm.backup_models.get(name, []) if m in names]
+        chosen = (backups or names)[0]
+        log.warning("%s 目前不能用，改用 %s", provider.model, chosen)
+        provider.model = chosen
     return provider
+
+
+def build(settings: Settings, name: str, model: str) -> LLMProvider:
+    """指定來源與模型，不看各角色的設定。"""
+    models = {**settings.llm.models, name: model}
+    changed = settings.llm.model_copy(update={"models": models})
+    return PROVIDERS[name](settings.model_copy(update={"llm": changed}))
 
 
 def available(provider: LLMProvider) -> list[str]:

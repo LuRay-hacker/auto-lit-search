@@ -112,10 +112,14 @@ llm:
     codex: gpt-6.3-astra
     antigravity: gemini-4-neon
     ollama: null
-  # 主要模型停用或不在方案內時改用。兩個 Gemini 模型共用同一份額度，額度用完時換模型也沒有用。
+  # 主要模型停用或不在方案內時，依序改用。都沒有時用官方清單的第一個。
+  # Hydrogen 在免費方案也能用，50 篇校準論文的判斷有 92% 和 Neon 相同（Carbon 是 80%），所以排在前面。
   backup_models:
-    codex: gpt-6.2-astra
-    antigravity: gemini-4-carbon
+    codex: [gpt-6.2-astra]
+    antigravity: [gemini-4-hydrogen, gemini-4-carbon]
+  # AI 專家連續多天不能用（例如 Gemini 訂閱結束）時，依序改用，恢復後自動換回。
+  # 最後一個是本機模型，不需要帳號，但只有 70% 和 Neon 相同，不得已才用。
+  expert_backups: [antigravity/gemini-4-hydrogen, "ollama/gemma4:12b"]
   # 2026-12-28 時兩個 CLI 列出的模型。出現其他模型時，狀態會提醒，不自動更換，避免評分標準改變。
   known_models:
     codex: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,

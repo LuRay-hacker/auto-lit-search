@@ -120,7 +120,7 @@ def test_models_in_use(client, db):
     html = client.get("/").text
     summary = html.split("系統狀態：")[1].split("</summary>")[0]
     assert "有新模型可用" in summary and "正在使用備用模型" in summary
-    assert "gemini-a 目前不能用" in html and "改用 gemini-b" in html and "gpt-b" in html
+    assert "gemini-a 目前不能用" in html and "免費的 gemini-b" in html and "gpt-b" in html
     # 只是提醒，不算問題。
     assert '<div class="notice"' not in html and "個問題" not in html
 

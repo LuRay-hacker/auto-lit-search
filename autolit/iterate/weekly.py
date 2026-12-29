@@ -69,6 +69,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 _note_status(db, settings, run_id)
             return steps[name].get("result")
 
+        if settings.llm.primary == "codex":
+            _undo_update(db, settings)
         try:
             step("fetch", lambda: _fetch(db, settings, mode))
             step("versions", lambda: versions.advance(db, settings))
@@ -85,7 +87,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 step(
                     "expert",
                     lambda: expert.judge_new(
-                        db, settings, llm.get_llm(settings, "expert"), recommended
+                        db, settings, expert.choose(db, settings), recommended
                     ),
                 )
             if follow_up.tracked(db):
@@ -126,6 +128,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         )
         # 完成後才備份，備份裡的紀錄才會是已完成。
         step("backup", lambda: backup.daily(settings.db_path).path.name)
+        if settings.llm.primary == "codex" and (news := _update_tools(db, settings)):
+            step("tools", lambda: news)
         _note_status(db, settings, run_id, final=True)
         return recommended
 
@@ -216,13 +220,34 @@ def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
     if settings.llm.expert and backlog.to_judge(db, settings):
         try:
             result["expert"] = expert.judge_backlog(
-                db, settings, llm.get_llm(settings, "expert"), least=least
+                db, settings, expert.choose(db, settings), least=least
             )
         except LLMError as exc:
             # 專家暫時無法判斷時，下次再補，不影響摘要評估。
             log.warning("舊論文的專家判斷失敗：%s", exc)
             result["expert"] = {"error": str(exc)[:200], "code": exc.code}
     return result
+
+
+def _update_tools(db: Database, settings: Settings) -> dict[str, Any] | None:
+    """更新失敗時繼續用原本的版本，不影響流程。"""
+    from autolit.llm.update import codex_update
+
+    try:
+        return codex_update(db, settings)
+    except Exception as exc:
+        log.warning("無法檢查 Codex CLI 的新版：%s", exc)
+        return None
+
+
+def _undo_update(db: Database, settings: Settings) -> None:
+    from autolit.llm.update import undo_if_broken
+
+    try:
+        if undone := undo_if_broken(db, settings):
+            log.warning("Codex CLI %s 不能用，已換回 %s", undone["undone"], undone["version"])
+    except Exception:
+        log.exception("無法檢查 Codex CLI 的更新")
 
 
 def _note_status(db: Database, settings: Settings, run_id: int, *, final: bool = False) -> None:

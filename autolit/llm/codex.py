@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from autolit.core import LLMError, LLMResult, QuotaExhausted, Settings
+from autolit.core import LLMError, LLMResult, NotLoggedIn, QuotaExhausted, Settings
 from autolit.llm.process import clean_env, kill_tree, looks_like_quota, run
 from autolit.llm.quota import QuotaGuard, QuotaWindow, from_timestamp
 
@@ -20,11 +20,42 @@ INSTALL_HINT = "npm install --prefix data/tools @openai/codex@0.180.0"
 DEFAULT_MODEL = "gpt-6.3-astra"
 
 
+def load_state(settings: Settings) -> dict[str, Any]:
+    """自動更新的紀錄：目前用哪個資料夾、上次檢查的時間等。沒有紀錄時用最初安裝的版本。"""
+    try:
+        return json.loads(_state_file(settings).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(settings: Settings, state: dict[str, Any]) -> None:
+    path = _state_file(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    draft.replace(path)
+
+
+def _state_file(settings: Settings) -> Path:
+    return settings.data_dir / "tools" / "codex-update.json"
+
+
+def executable(folder: Path) -> Path | None:
+    """npm 安裝資料夾裡的執行檔。直接使用它，經過 .cmd 會多一層程序，中文路徑也較容易出錯。"""
+    vendor = folder / "node_modules" / "@openai"
+    # 有些版本把各平台的執行檔裝在主套件底下。
+    for pattern in ("codex-*/vendor/*/bin/codex*", "codex/**/vendor/*/bin/codex*"):
+        for path in sorted(vendor.glob(pattern)):
+            if path.stem == "codex" and path.is_file():
+                return path
+    return None
+
+
 def find_codex(settings: Settings) -> Path:
-    # 直接使用執行檔。經過 npm 的 .cmd 會多一層程序，中文路徑也較容易出錯。
-    tools = settings.data_dir / "tools" / "node_modules" / "@openai"
-    for path in sorted(tools.glob("codex-*/vendor/*/bin/codex*")):
-        if path.stem == "codex":
+    tools = settings.data_dir / "tools"
+    updated = load_state(settings).get("folder")
+    for folder in ([tools / updated] if updated else []) + [tools]:
+        if path := executable(folder):
             return path
     if found := shutil.which("codex.exe" if sys.platform == "win32" else "codex"):
         return Path(found)
@@ -34,11 +65,11 @@ def find_codex(settings: Settings) -> Path:
 class CodexProvider:
     name = "codex"
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, exe: Path | None = None) -> None:
         self.model = settings.llm.models.get("codex") or DEFAULT_MODEL
         self._effort = settings.llm.effort
         self._timeout = settings.llm.timeout_seconds
-        self._exe = find_codex(settings)
+        self._exe = exe or find_codex(settings)
         self._quota = QuotaGuard(self.quota)
         self._account_ok = False
 
@@ -86,7 +117,7 @@ class CodexProvider:
             return
         account = _rpc(self._exe, "account/read", {"refreshToken": False}).get("account") or {}
         if account.get("type") != "chatgpt":
-            raise LLMError("Codex 不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
+            raise NotLoggedIn("Codex 沒有登入，或不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
         self._account_ok = True
 
     def models(self) -> list[str]:

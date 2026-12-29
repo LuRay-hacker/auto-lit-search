@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from autolit.core import (
@@ -96,6 +96,58 @@ def judge(
     return {item["id"]: item for item in reply["papers"] if item["id"] in wanted}
 
 
+# 同一個模型連續失敗這麼多天才改用備用的。額度用完會自己恢復，要等更久。
+_BROKEN, _DRAINED = timedelta(days=2), timedelta(days=8)
+# 改用備用模型後，每隔這麼久再試一次原本的。
+_PROBE = timedelta(days=7)
+
+
+def choose(db: Database, settings: Settings, *, now: datetime | None = None) -> LLMProvider:
+    """這次由哪個模型當專家。原本的只是暫時不能用時照樣回傳它，之後再補判斷。"""
+    from autolit import llm
+
+    options = [lambda: llm.get_llm(settings, "expert")]
+    for item in settings.llm.expert_backups:
+        name, model = item.split("/", 1)
+        options.append(lambda name=name, model=model: llm.build(settings, name, model))
+    first: LLMProvider | None = None
+    problem: LLMError | None = None
+    for option in options:
+        try:
+            provider = option()
+        except LLMError as exc:
+            problem = problem or exc
+            continue
+        first = first or provider
+        if not _broken(db, provider, now or datetime.now(UTC)):
+            return provider
+    if first is None:
+        raise problem or LLMError("沒有可用的 AI 專家")
+    return first
+
+
+def _broken(db: Database, provider: LLMProvider, now: datetime) -> bool:
+    """這個模型最近一次成功之後，是不是已經連續失敗好幾天。"""
+    rows = db.all(
+        "SELECT error, created_at FROM llm_calls WHERE purpose = 'expert' AND provider = :name "
+        "AND model = :model AND ok = 0 AND id > coalesce((SELECT max(id) FROM llm_calls "
+        "WHERE purpose = 'expert' AND provider = :name AND model = :model AND ok = 1), 0) "
+        "ORDER BY id",
+        {"name": provider.name, "model": provider.model},
+    )
+    if not rows:
+        return False
+    first, last = (datetime.fromisoformat(row["created_at"]) for row in (rows[0], rows[-1]))
+    drained = all("額度剩" in (row["error"] or "") for row in rows)
+    return last - first >= (_DRAINED if drained else _BROKEN) and now - last < _PROBE
+
+
+def _is_backup(settings: Settings, provider: LLMProvider) -> bool:
+    if f"{provider.name}/{provider.model}" in settings.llm.expert_backups:
+        return True
+    return provider.model != (settings.llm.models.get(provider.name) or provider.model)
+
+
 def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -> dict[str, Any]:
     """判斷近期推薦、專家還沒看過的論文，以及少量對照。每批各自存檔，重跑不會重複。"""
     recommended = _recommended(db)
@@ -110,7 +162,7 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     if rescue_stats(db)["active"]:
         rescue = [pid for pid in near if pid not in ids][: min(_RESCUE, room - len(lucky))]
     ids += rescue
-    if llm.model == (settings.llm.models.get(llm.name) or llm.model):
+    if not _is_backup(settings, llm):
         # 不同模型的寬嚴不同。換模型後分幾天重新判斷以前的論文，偏好才不會混用兩套標準。
         # 暫時改用備用模型時不做，避免來回重判。
         old = [pid for pid in _outdated(db, llm.model) if pid not in ids]

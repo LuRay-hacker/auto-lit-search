@@ -30,6 +30,12 @@ class QuotaUnknown(QuotaExhausted):
     code = "quota_unknown"
 
 
+class NotLoggedIn(LLMError):
+    """沒有登入，或登入方式會產生費用。要由使用者重新登入。"""
+
+    code = "login"
+
+
 class LLMResult(BaseModel):
     data: dict[str, Any]
     provider: str

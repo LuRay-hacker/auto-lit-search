@@ -34,11 +34,11 @@
    & (Get-ChildItem data/tools -Recurse -Filter codex.exe | Select-Object -First 1).FullName login
    ```
 
-4. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。這是複查用的，不安裝也能推薦，但要在 `data/config.local.yaml` 寫入：
+4. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。它擔任 AI 專家，判斷推薦的論文值不值得讀。不安裝也能推薦，但要在 `data/config.local.yaml` 寫入：
 
    ```yaml
    llm:
-     reviewer: null
+     expert: null
    ```
 
 5. 確認兩個模型都已登入、還有額度：
@@ -46,6 +46,8 @@
    ```powershell
    uv run autolit doctor
    ```
+
+日常操作、重新登入與常見問題請看[使用說明](docs/使用說明.md)。
 
 ## 第一次使用
 

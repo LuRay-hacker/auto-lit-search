@@ -819,7 +819,7 @@ def test_piled_up_new_papers_are_cleared_faster(db, settings, monkeypatch, no_fu
     for i in range(150):
         preprint(db, i, days=20)
     # 額度只夠一部分時，扣掉保留給使用者、全文與平常 30 篇之後，再多評估 15 篇。
-    for remaining, count in ((0.44, 45), (1.0, 60), (0.3, 30)):
+    for remaining, count in ((0.418, 45), (1.0, 60), (0.3, 30)):
         llm = with_quota(same_score, remaining)
         ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
         assert len(abstracts_asked(llm)) == count
@@ -900,7 +900,7 @@ def windows(five_hours, week, days):
 
 
 @pytest.mark.parametrize(
-    ("five_hours", "week", "count"), [(1, 0.99, 50), (0.24, 0.99, 20), (1, 0.21, 0), (0.2, 0.99, 0)]
+    ("five_hours", "week", "count"), [(1, 0.99, 50), (0.23, 0.99, 20), (1, 0.21, 0), (0.2, 0.99, 0)]
 )
 def test_backlog_leaves_quota_for_the_user(db, settings, five_hours, week, count):
     for i in range(60):
@@ -930,16 +930,16 @@ def test_fast_backlog_uses_everything_but_the_share_of_new_papers(settings):
         llm.quota = lambda: fast_windows(now, five_hours, week, hours, days)
         return budget.fast_share(settings, llm, 5000, now)
 
-    # 每週留 10% 和之後 7 天的新論文：60 篇摘要與 5 篇全文，一天 4.75%。
-    assert share(1, 0.96)["week"] == int((0.96 - 0.1 - 7 * 0.0475) / 0.0005 + 1e-9)
-    assert share(1, 0.96)["count"] == 450  # 5 小時額度只留 10%
+    # 每週留 10% 和之後 7 天的新論文：60 篇摘要、5 篇全文與追蹤，一天 4.2%。
+    assert share(1, 0.96)["week"] == int((0.96 - 0.1 - 7 * 0.042) / 0.00025 + 1e-9)
+    assert share(1, 0.96)["count"] == 600  # 5 小時額度只留 10%
     # 最後一天沒有新論文要留，可以用到只剩 10%。
-    assert share(1, 0.3, days=0.5)["week"] == 400
-    assert share(1, 0.43)["week"] == 0
+    assert share(1, 0.3, days=0.5)["week"] == 800
+    assert share(1, 0.39)["week"] == 0
     # 清晨 5 點前不會重置的 5 小時額度，要留給明天的新論文。
     night = noon + timedelta(hours=14)
-    assert share(1, 0.9, now=night, hours=2)["count"] == 450
-    assert share(1, 0.9, now=night, hours=4)["count"] == 315
+    assert share(1, 0.9, now=night, hours=2)["count"] == 600
+    assert share(1, 0.9, now=night, hours=4)["count"] == 420
     finish = share(1, 0.96)["finish"]
     assert noon + timedelta(days=7) < finish < noon + timedelta(days=60)
 
@@ -953,15 +953,15 @@ def test_fast_backlog_never_blocks_new_papers(settings):
     for hour in range(0, 7 * 24, 5):
         now = start + timedelta(hours=hour)
         if hour and now.hour in range(5, 10):
-            assert week - 0.1 >= 0.0475 - 1e-9
-            week -= 0.0475
+            assert week - 0.1 >= 0.042 - 1e-9
+            week -= 0.042
         llm.quota = lambda now=now, week=week: fast_windows(
             now, 1, week, 5, (reset - now).total_seconds() / 86400
         )
         count = budget.fast_share(settings, llm, 9000, now)["count"]
-        week -= count * 0.0005
+        week -= count * 0.00025
         old += count
-    assert old > 1000 and 0.1 <= week < 0.16
+    assert old > 2000 and 0.1 - 1e-9 <= week < 0.16
 
 
 def test_fast_backlog_reports_when_it_will_finish(db, settings):

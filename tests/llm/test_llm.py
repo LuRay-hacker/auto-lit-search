@@ -5,7 +5,9 @@ import sys
 
 import pytest
 
+from autolit import llm
 from autolit.core import LLMError, QuotaExhausted, complete_and_log
+from autolit.core.llm import FakeProvider
 from autolit.llm import antigravity, codex, get_llm
 from autolit.llm.process import clean_env, run
 from autolit.llm.quota import QuotaGuard, QuotaWindow
@@ -105,8 +107,9 @@ def test_unknown_quota_stops_to_avoid_charges():
 def test_codex_refuses_pay_per_use_login(codex_llm, monkeypatch, account):
     monkeypatch.setattr(codex, "_rpc", lambda *a, **k: {"account": account})
     monkeypatch.setattr(codex, "run", lambda *a, **k: pytest.fail("不該呼叫模型"))
-    with pytest.raises(LLMError, match="避免產生費用"):
+    with pytest.raises(LLMError, match="避免產生費用") as caught:
         codex_llm.complete_json("p", SCHEMA)
+    assert caught.value.code == "login"
 
 
 def test_antigravity_never_uses_credits(agy_llm, monkeypatch):
@@ -196,3 +199,24 @@ def test_codex_incomplete_quota_stops(settings, monkeypatch, tmp_path, reply, co
             QuotaGuard(llm.quota).check()
     else:
         assert len(llm.quota()) == count
+
+
+def test_retired_models_are_replaced(settings, monkeypatch):
+    class Listed(FakeProvider):
+        name = "listed"
+
+        def __init__(self, settings):
+            super().__init__({})
+            self.model = settings.llm.models["listed"]
+
+        def models(self):
+            return ["newest", "second"]
+
+    monkeypatch.setitem(llm.PROVIDERS, "listed", Listed)
+    settings.llm.primary, settings.llm.models["listed"] = "listed", "retired"
+    # 備用的也停用時，用官方清單的第一個。
+    settings.llm.backup_models["listed"] = ["also-retired"]
+    assert get_llm(settings, "primary").model == "newest"
+    settings.llm.backup_models["listed"] = ["also-retired", "second"]
+    assert get_llm(settings, "primary").model == "second"
+    assert llm.build(settings, "listed", "chosen").model == "chosen"

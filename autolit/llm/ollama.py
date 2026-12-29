@@ -29,6 +29,8 @@ class OllamaProvider:
             "messages": [{"role": "user", "content": prompt}],
             "format": schema,
             "stream": False,
+            # 實測先思考再回答較接近 AI 專家的判斷。
+            "think": True,
             "options": {"temperature": 0, "num_ctx": 32768},
         }
         try:

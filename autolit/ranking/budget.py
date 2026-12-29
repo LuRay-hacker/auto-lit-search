@@ -14,9 +14,10 @@ from autolit.llm.quota import MIN_REMAINING
 LEAVE = 0.2
 # 整個系統一週最多用掉多少。超過時放慢舊論文，不影響新論文。
 WEEKLY_CAP = 0.5
-# 實測每篇約用掉的額度，取較高的估計。2026-12-28：47 篇摘要用掉每週 2%，12 篇全文 3%。
-DEEP_COST = {"5 小時": 0.03, "每週": 0.0035}
-ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0005}
+# 實測每篇約用掉的額度，取較高的估計。2026-12-29：200 篇摘要約用掉每週 3% 到 4%、5 小時 24%，
+# 5 篇全文約用掉每週 2%、5 小時 11%。
+DEEP_COST = {"5 小時": 0.03, "每週": 0.0045}
+ABSTRACT_COST = {"5 小時": 0.0015, "每週": 0.00025}
 EXPERT_COST = {"5 小時": 0.001, "每週": 0.0003}
 # 全速時每天請專家判斷的舊論文上限。實際篇數仍依 Gemini 的剩餘額度縮減。
 FAST_JUDGE = 150
@@ -57,7 +58,7 @@ def within_quota(
 def new_papers_daily(settings: Settings) -> float:
     """每天的新論文最多用掉多少每週額度。"""
     daily = settings.daily
-    return daily.evaluate * ABSTRACT_COST["每週"] + daily.deep * DEEP_COST["每週"]
+    return daily.evaluate * ABSTRACT_COST["每週"] + _others(daily) * DEEP_COST["每週"]
 
 
 def leave(db: Database, settings: Settings, provider: str) -> float:
@@ -122,7 +123,12 @@ def _fast_finish(settings: Settings, weekly: Any, week: int, remaining: int) -> 
 def _new_papers(window: str, settings: Settings) -> float:
     """新論文積壓時，一天最多用掉多少額度。"""
     daily = settings.daily
-    return daily.evaluate_most * ABSTRACT_COST[window] + daily.deep * DEEP_COST[window]
+    return daily.evaluate_most * ABSTRACT_COST[window] + _others(daily) * DEEP_COST[window]
+
+
+def _others(daily: Any) -> int:
+    # 除了讀全文，每天還有一次追蹤（follow_up），用量和讀一篇全文差不多。
+    return daily.deep + 1
 
 
 def old_papers_today(

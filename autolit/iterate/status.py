@@ -56,7 +56,7 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
         "steps": _steps(settings, steps, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
         "backlog": _backlog(db, settings, steps.get("backlog") or {}),
-        "models": _models(settings) if final else old.get("models", []),
+        "models": _models(db, settings) if final else old.get("models", []),
     }
     db.execute(
         "UPDATE runs SET stats = json_set(stats, '$.status', json(?)) WHERE id = ?",
@@ -214,17 +214,24 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
     return out
 
 
-def _models(settings: Settings) -> list[dict[str, Any]]:
+def _models(db: Database, settings: Settings) -> list[dict[str, Any]]:
     """各角色目前使用的模型、是不是備用的，以及有沒有還沒看過的新模型。"""
     from autolit import llm
+    from autolit.iterate import expert
 
     out = []
     for role in ("primary", "expert"):
-        if getattr(settings.llm, role):
-            try:
-                out.append({"role": role} | llm.model_status(settings, llm.get_llm(settings, role)))
-            except LLMError:
-                continue
+        if not (name := getattr(settings.llm, role)):
+            continue
+        try:
+            used = expert.choose(db, settings) if role == "expert" else llm.get_llm(settings, role)
+        except LLMError:
+            continue
+        entry = {"role": role} | llm.model_status(settings, used)
+        if role == "expert" and used.name != name:
+            # 換成其他來源的備用模型。
+            entry |= {"configured": settings.llm.models.get(name) or name, "fallback": True}
+        out.append(entry)
     return out
 
 
