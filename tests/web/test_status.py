@@ -100,7 +100,7 @@ def test_healthy_status(client, db):
     html = client.get("/").text
     assert '<div class="notice"' not in html and "上次成功" in html
     assert "ChatGPT 5 小時：剩 84%" in html and "這次不需要" in html
-    assert "2013 篇" in html and "比平常少：AI 額度快用完" in html and "None" not in html
+    assert "2013 篇" in html and "比平常少：AI 額度已用到停止線" in html and "None" not in html
 
 
 def test_coverage_check_is_explained(client, db):

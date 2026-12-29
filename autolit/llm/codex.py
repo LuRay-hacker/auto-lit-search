@@ -14,7 +14,7 @@ from typing import Any
 
 from autolit.core import LLMError, LLMResult, NotLoggedIn, QuotaExhausted, Settings
 from autolit.llm.process import clean_env, kill_tree, looks_like_quota, run
-from autolit.llm.quota import QuotaGuard, QuotaWindow, from_timestamp
+from autolit.llm.quota import MIN_REMAINING, QuotaGuard, QuotaWindow, from_timestamp
 
 INSTALL_HINT = "npm install --prefix data/tools @openai/codex@0.180.0"
 DEFAULT_MODEL = "gpt-6.3-astra"
@@ -95,8 +95,10 @@ class CodexProvider:
         usage, failure = _parse_events(out)
         if code != 0 or failure or not text.strip():
             message = failure or err.strip()[-300:] or "沒有回傳內容"
-            kind = QuotaExhausted if looks_like_quota(message) else LLMError
-            raise kind(f"Codex 呼叫失敗：{message[:300]}")
+            # 額度可以用到 0，所以呼叫途中就可能用完。訊息認不出來時，再查一次額度確認。
+            if looks_like_quota(message) or self._ran_out():
+                raise QuotaExhausted(f"ChatGPT 額度已用完：{message[:300]}")
+            raise LLMError(f"Codex 呼叫失敗：{message[:300]}")
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -110,6 +112,12 @@ class CodexProvider:
             output_tokens=usage.get("output_tokens"),
             effort=effort,
         )
+
+    def _ran_out(self) -> bool:
+        try:
+            return any(window.remaining <= window.stop for window in self.quota())
+        except LLMError as exc:
+            return exc.code == "quota"
 
     def _check_account(self) -> None:
         """只接受 ChatGPT 訂閱登入。用 API 金鑰登入時會按量計費，必須拒絕。"""
@@ -140,8 +148,9 @@ class CodexProvider:
     def _read_quota(self) -> list[QuotaWindow]:
         reply = _rpc(self._exe, "account/rateLimits/read")
         limits = reply.get("rateLimits") or {}
-        if reply.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType"):
-            raise QuotaExhausted("ChatGPT 方案內的額度已用完")
+        # 官方明確表示帳號沒有付費點數可扣，用完就只會被拒絕，才可以用到 0。
+        credits = limits.get("credits") or {}
+        no_credits = credits.get("hasCredits") is False and not credits.get("unlimited")
         windows = []
         for key, name in (("primary", "ChatGPT 5 小時"), ("secondary", "ChatGPT 每週")):
             if window := limits.get(key):
@@ -150,12 +159,17 @@ class CodexProvider:
                         name=name,
                         remaining=max(0.0, 1 - window["usedPercent"] / 100),
                         resets_at=from_timestamp(window.get("resetsAt")),
+                        stop=0.0 if no_credits else MIN_REMAINING,
                     )
                 )
+        if reply.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType"):
+            if not windows:
+                raise QuotaExhausted("ChatGPT 方案內的額度已用完")
+            # 照樣回傳兩個時段，才知道何時恢復。官方說用完了，就以剩最少的當作 0。
+            min(windows, key=lambda window: window.remaining).remaining = 0.0
         # 兩個時段都可能是空值。少一個時，只有官方明確表示方案內仍可用、
         # 而且帳號沒有付費點數可扣，才繼續。
-        no_credits = (limits.get("credits") or {}).get("hasCredits") is False
-        if len(windows) < 2 and not (reply.get("ordinaryUsageAllowed") is True and no_credits):
+        elif len(windows) < 2 and not (reply.get("ordinaryUsageAllowed") is True and no_credits):
             raise LLMError("ChatGPT 回傳的額度不完整")
         return windows
 

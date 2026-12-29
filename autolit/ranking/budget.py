@@ -8,7 +8,6 @@ from typing import Any
 
 from autolit.core import Database, LLMError, LLMProvider, Settings
 from autolit.core.day import day_start
-from autolit.llm.quota import MIN_REMAINING
 
 # 至少留這麼多額度給使用者。
 LEAVE = 0.2
@@ -34,7 +33,8 @@ def within_quota(
     reserved: dict[str, float] | None = None,
     leave: float = LEAVE,
 ) -> int:
-    """剩餘額度夠做幾篇。reserved 是同一天其他工作還要用的額度，leave 是至少要留下的。
+    """剩餘額度夠做幾篇。reserved 是同一天其他工作還要用的額度，leave 是至少要留下的，
+    不會低於停止線。
 
     查不到額度時不縮減，由模型層決定要不要停止。
     """
@@ -46,7 +46,7 @@ def within_quota(
         name = next((name for name in cost if name in window.name), None)
         if name is None:
             continue
-        spare = window.remaining - leave
+        spare = window.remaining - max(leave, window.stop)
         if "每週" in window.name and window.resets_at:
             # 平均分給重置前的每一天，避免前幾天就用完。
             spare /= max(1, (window.resets_at - datetime.now(UTC)).total_seconds() / 86400)
@@ -74,7 +74,7 @@ def leave(db: Database, settings: Settings, provider: str) -> float:
         "AND e.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days'))",
         (provider,),
     )[0]
-    return MIN_REMAINING if recent else LEAVE
+    return 0.0 if recent else LEAVE
 
 
 def fast_share(
@@ -99,20 +99,20 @@ def fast_share(
         return None
     tomorrow = day_start(now) + timedelta(days=1)
     later = max(0, math.ceil((weekly.resets_at - tomorrow).total_seconds() / 86400))
-    spare = weekly.remaining - MIN_REMAINING - later * _new_papers("每週", settings)
+    spare = weekly.remaining - weekly.stop - later * _new_papers("每週", settings)
     week = max(0, int(spare / ABSTRACT_COST["每週"] + 1e-9))
     count = week
     if short is not None:
         keep = _new_papers("5 小時", settings) if short.resets_at > tomorrow else 0.0
-        spare = short.remaining - MIN_REMAINING - keep
+        spare = short.remaining - short.stop - keep
         count = min(count, max(0, int(spare / ABSTRACT_COST["5 小時"] + 1e-9)))
     return {"count": count, "week": week, "finish": _fast_finish(settings, weekly, week, remaining)}
 
 
 def _fast_finish(settings: Settings, weekly: Any, week: int, remaining: int) -> datetime:
     """這次重置前看不完的，之後每週都用同樣的方式接著看。每天最多看滿三個 5 小時時段。"""
-    daily = 3 * (1 - MIN_REMAINING) / ABSTRACT_COST["5 小時"]
-    full = 1 - MIN_REMAINING - 7 * _new_papers("每週", settings)
+    daily = 3 * (1 - weekly.stop) / ABSTRACT_COST["5 小時"]
+    full = 1 - weekly.stop - 7 * _new_papers("每週", settings)
     each = max(1.0, full / ABSTRACT_COST["每週"])
     if remaining <= week:
         return datetime.now(UTC) + timedelta(days=remaining / daily)

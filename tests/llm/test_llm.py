@@ -220,3 +220,54 @@ def test_retired_models_are_replaced(settings, monkeypatch):
     settings.llm.backup_models["listed"] = ["also-retired", "second"]
     assert get_llm(settings, "primary").model == "second"
     assert llm.build(settings, "listed", "chosen").model == "chosen"
+
+
+@pytest.mark.parametrize(
+    ("credits", "stop"),
+    [(NO_CREDITS, 0), ({"hasCredits": True}, 0.1), ({}, 0.1), (None, 0.1),
+     ({"hasCredits": False, "unlimited": True}, 0.1)],
+)  # fmt: skip
+def test_quota_is_used_up_only_when_there_are_no_credits(
+    settings, tmp_path, monkeypatch, credits, stop
+):
+    monkeypatch.setattr(codex, "find_codex", lambda _: tmp_path / "codex")
+    llm, used = codex.CodexProvider(settings), {"usedPercent": 95}
+    reply = {"rateLimits": {"primary": used, "secondary": used, "credits": credits}}
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: reply)
+    guard = QuotaGuard(llm.quota)
+    assert {w.stop for w in llm.quota()} == {stop}
+    if stop:
+        with pytest.raises(QuotaExhausted):
+            guard.check()
+    else:
+        guard.check()
+        used["usedPercent"] = 100
+        with pytest.raises(QuotaExhausted):
+            QuotaGuard(llm.quota).check()
+
+
+def test_reached_limit_still_tells_when_it_resets(settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "find_codex", lambda _: tmp_path / "codex")
+    llm = codex.CodexProvider(settings)
+    late = {"usedPercent": 99, "resetsAt": 1798555571}
+    limits = {"primary": late, "secondary": WINDOW, "credits": NO_CREDITS}
+    reply = {"rateLimits": limits | {"rateLimitReachedType": "rate_limit_reached"}}
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: reply)
+    short, weekly = llm.quota()
+    assert short.remaining == 0 and short.resets_at and weekly.remaining == 0.8
+
+
+@pytest.mark.parametrize(
+    ("message", "left", "code"),
+    [("You've hit your usage limit.", 0.5, "quota"), ("odd", 0, "quota"), ("odd", 0.5, "model")],
+)
+def test_running_out_during_a_call(codex_llm, monkeypatch, message, left, code):
+    failed = json.dumps({"type": "turn.failed", "error": {"message": message}})
+    monkeypatch.setattr(codex, "_rpc", lambda *a, **k: {"account": {"type": "chatgpt"}})
+    monkeypatch.setattr(codex, "run", lambda *a, **k: (1, failed, ""))
+    monkeypatch.setattr(
+        codex_llm, "quota", lambda: [QuotaWindow(name="x", remaining=left, stop=0.0)]
+    )
+    with pytest.raises(LLMError) as caught:
+        codex_llm.complete_json("p", SCHEMA)
+    assert caught.value.code == code

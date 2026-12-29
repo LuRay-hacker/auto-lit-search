@@ -23,7 +23,7 @@ LINK = "autolit"
 # 還沒完成時先等自動重試，過了這段時間才通知。
 _PATIENCE = timedelta(hours=3)
 _REASONS = {
-    "quota": "AI 額度快用完，先保留給你使用",
+    "quota": "AI 額度用完了，恢復後會自動接著做",
     "quota_unknown": "讀不到 AI 額度，為避免產生費用而停止",
     "network": "連不上網路或資料來源",
     "model": "AI 模型沒有正常回應",

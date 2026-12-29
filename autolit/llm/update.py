@@ -21,7 +21,6 @@ from autolit.core import Database, LLMError, QuotaExhausted, Settings, complete_
 from autolit.core.day import day_of
 from autolit.llm import codex
 from autolit.llm.process import clean_env, looks_like_quota
-from autolit.llm.quota import MIN_REMAINING
 
 log = logging.getLogger("autolit.llm")
 PACKAGE = "@openai/codex"
@@ -173,7 +172,7 @@ def _enough_quota(settings: Settings) -> bool:
         # 讀不到不代表用完，可能正是舊版壞了。由新版自己測試。
         return True
     # 比停止線多留一點，測試途中才不會剛好用到停止線。
-    return all(window.remaining > MIN_REMAINING + 0.02 for window in windows)
+    return all(window.remaining > window.stop + 0.02 for window in windows)
 
 
 def _not_its_fault(message: str) -> bool:

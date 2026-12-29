@@ -1,4 +1,4 @@
-"""訂閱額度。用量達上限前就停止，避免動用付費點數。無法確認額度時也停止。"""
+"""訂閱額度。用量達停止線就停止，避免動用付費點數。無法確認額度時也停止。"""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ class QuotaWindow(BaseModel):
     name: str
     remaining: float  # 0 到 1
     resets_at: datetime | None = None
+    # 剩多少就停止。確定帳號沒有付費點數可扣時，可以設成 0，用完為止。
+    stop: float = MIN_REMAINING
 
 
 class QuotaGuard:
@@ -34,7 +36,7 @@ class QuotaGuard:
             self._windows = self._read_twice()
             self._checked = time.monotonic()
         for window in self._windows:
-            if window.remaining <= MIN_REMAINING:
+            if window.remaining <= window.stop:
                 when = ""
                 if window.resets_at:
                     when = f"，預計 {window.resets_at.astimezone():%m/%d %H:%M} 恢復"

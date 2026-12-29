@@ -1010,7 +1010,7 @@ def test_new_papers_still_get_full_text_while_going_fast(db, settings):
     ranking.backlog.evaluate(db, settings, FakeProvider(same_score), None)
     old_paper(db, 1)
     ranking.backlog.evaluate(db, settings, FakeProvider(same_score), None)
-    assert budget.leave(db, settings, "fake") == 0.1
+    assert budget.leave(db, settings, "fake") == 0.0
     assert budget.leave(db, settings, "antigravity") == budget.LEAVE
 
 
@@ -1264,8 +1264,9 @@ def test_changing_topic_words_keeps_existing_evaluations(settings):
     assert not set(versions()) & set(before)
 
 
+@pytest.mark.parametrize("stop", [0.0, 0.1])
 @pytest.mark.parametrize("own", [0, 0.03, 0.05, 0.1])
-def test_three_weeks_at_full_speed_with_the_measured_costs(settings, own):
+def test_three_weeks_at_full_speed_with_the_measured_costs(settings, own, stop):
     """用實測用量走三週。own 是使用者自己每天用掉的每週額度，沒有扣進估計。"""
     settings.backlog.fast = True
     now = datetime(2026, 12, 30, 8).astimezone()
@@ -1289,17 +1290,19 @@ def test_three_weeks_at_full_speed_with_the_measured_costs(settings, own):
             if short_reset and now >= short_reset:
                 short, short_reset = 1.0, None
             spend(own / 64, 1, 6)
-            while waiting and min(week, short) > 0.1:
+            while waiting and min(week, short) > stop:
                 waiting -= 1
                 spend(1, 0.00029, 0.0019)
-            while unread and min(week, short) > 0.1:
+            while unread and min(week, short) > stop:
                 unread -= 1
                 spend(1, 0.0045, 0.022)
             if old and not waiting and not unread:
                 ends = short_reset or now + timedelta(hours=5)
                 llm.quota = lambda left=(short, week), at=(ends, reset): [
-                    QuotaWindow(name="ChatGPT 5 小時", remaining=left[0], resets_at=at[0]),
-                    QuotaWindow(name="ChatGPT 每週", remaining=left[1], resets_at=at[1]),
+                    QuotaWindow(
+                        name="ChatGPT 5 小時", remaining=left[0], resets_at=at[0], stop=stop
+                    ),
+                    QuotaWindow(name="ChatGPT 每週", remaining=left[1], resets_at=at[1], stop=stop),
                 ]
                 count = min(old, 150, budget.fast_share(settings, llm, old, now)["count"])
                 old -= count
@@ -1308,3 +1311,37 @@ def test_three_weeks_at_full_speed_with_the_measured_costs(settings, own):
     # 使用者沒在用時，每天的新論文都做得完。用得多時順延，之後會補完，不會越積越多。
     assert old == waiting == 0
     assert max(late) == 0 if own == 0 else max(late) <= 96
+
+
+def test_old_papers_use_the_last_percent_and_pause_without_losing_anything(db, settings):
+    """兩種額度都用到 0。途中用完時保留已評好的，論文不記成失敗，恢復後從中斷處接著做。"""
+    settings.backlog.fast = True
+    for i in range(50):
+        old_paper(db, i)
+    left = {"calls": 2}
+
+    def answer(prompt):
+        if not left["calls"]:
+            raise QuotaExhausted("ChatGPT 額度已用完：usage limit")
+        left["calls"] -= 1
+        return same_score(prompt)
+
+    llm = FakeProvider(answer)
+
+    def full(five_hours, week):
+        found = fast_windows(datetime.now(UTC), five_hours, week, 1, 0.1)
+        return [w.model_copy(update={"stop": 0.0}) for w in found]
+
+    llm.quota = lambda: full(0.1, 0.1)
+    assert budget.fast_share(settings, llm, 50)["count"] == 50  # 以前剩 10% 就停
+    first = ranking.backlog.evaluate(db, settings, llm)
+    assert 0 < first["evaluated"] < 50 and first["code"] is None
+    assert not db.one("SELECT count(*) FROM evaluation_failures")[0]
+    llm.quota = lambda: full(0, 0.1)
+    paused = ranking.backlog.evaluate(db, settings, llm)
+    assert paused["evaluated"] == 0 and paused["code"] is None and paused["finish_on"]
+    left["calls"], llm.quota = 99, lambda: full(1, 0.1)
+    assert ranking.backlog.evaluate(db, settings, llm)["evaluated"] == 50 - first["evaluated"]
+    llm.quota = lambda: full(1, 0)
+    old_paper(db, 99)
+    assert ranking.backlog.evaluate(db, settings, llm)["code"] == "quota"

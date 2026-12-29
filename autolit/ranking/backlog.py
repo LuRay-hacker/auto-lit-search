@@ -98,7 +98,9 @@ def evaluate(
         evaluate_abstracts(db, settings, llm, get_papers(db, chosen), unanswered=unanswered)
     except QuotaExhausted as exc:
         # 已完成的都有存檔，其餘等額度恢復。
-        code, problem = exc.code, exc
+        problem = exc
+        if not fast or exc.code != "quota":
+            code = exc.code
     except LLMError as exc:
         problem = exc
     missing = set(chosen) & set(waiting(db, llm.name))
