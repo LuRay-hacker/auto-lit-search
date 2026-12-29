@@ -1086,6 +1086,24 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
 
 
+def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monkeypatch):
+    flow["fail"] = False
+    settings.backlog.fast = True
+    monkeypatch.setattr(weekly, "ready", lambda settings: True)
+    counts = [50, 50, 50, 0, 50, 0]
+    monkeypatch.setattr(
+        backlog,
+        "evaluate",
+        lambda *a: {"evaluated": counts.pop(0), "limit": 0, "finish_on": "2099-01-05"},
+    )
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [1])
+    assert iterate.continue_backlog(settings) is None  # 今天還沒推薦
+    iterate.run_weekly(settings, "daily")
+    assert iterate.continue_backlog(settings) == 100  # 額度用完就停
+    assert saved_status(settings)["backlog"]["finish_on"] == "2099-01-05"
+    assert iterate.continue_backlog(settings) == 50  # 恢復後接著做
+
+
 def test_backlog_stops_for_the_day_when_its_share_is_used(settings, flow, monkeypatch):
     flow["fail"] = False
     monkeypatch.setattr(weekly, "ready", lambda settings: True)

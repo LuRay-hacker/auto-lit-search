@@ -29,6 +29,8 @@ _MAX_FAILURES = 3
 _RECHECK_QUOTA = 0.3
 # 每隔多久評估一批舊論文。
 _BACKLOG_EVERY = timedelta(minutes=55)
+# 全速看舊論文時，每次排程檢查就連續做這麼久，下一次檢查再接著做。
+_FAST_SECONDS = 600
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -134,7 +136,25 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
 
     分散在一天裡做，不會一次用掉 5 小時的額度。回傳這次評估幾篇，沒有要做的事時回傳 None。
     """
-    now = now or datetime.now(UTC)
+    if settings.backlog.fast:
+        return _fast_backlog(settings)
+    return _backlog_batch(settings, now or datetime.now(UTC))
+
+
+def _fast_backlog(settings: Settings) -> int | None:
+    """連續做好幾批，直到時間到、額度暫時用完或沒有舊論文。每批都會存檔並放開執行鎖。"""
+    started, total = time.monotonic(), None
+    while time.monotonic() - started < _FAST_SECONDS:
+        done = _backlog_batch(settings, datetime.now(UTC))
+        if done is None:
+            break
+        total = (total or 0) + done
+        if not done:
+            break
+    return total
+
+
+def _backlog_batch(settings: Settings, now: datetime) -> int | None:
     with open_db(settings) as db:
         if _backlog_run(db, settings, now) is None or not ready(settings):
             return None
@@ -169,12 +189,13 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
     if day_of(datetime.fromisoformat(row["started_at"])) != day_of(now):
         return None
     step = json.loads(row["stats"]).get("steps", {}).get("backlog") or {}
-    if now - datetime.fromisoformat(step.get("at") or row["finished_at"]) < _BACKLOG_EVERY:
+    last = datetime.fromisoformat(step.get("at") or row["finished_at"])
+    if not settings.backlog.fast and now - last < _BACKLOG_EVERY:
         return None
-    # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。
+    # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。全速時額度一恢復就要接著做，所以每次都查。
     limit = (step.get("result") or {}).get("limit", settings.backlog.daily)
     provider = settings.llm.primary
-    if backlog.evaluated_on(db, provider, day_of(now)) >= limit:
+    if not settings.backlog.fast and backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
     return row["id"] if backlog.waiting(db, provider) else None
 

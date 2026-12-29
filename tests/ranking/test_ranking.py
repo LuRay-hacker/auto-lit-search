@@ -1078,6 +1078,87 @@ def test_backlog_leaves_quota_for_the_user(db, settings, five_hours, week, count
     assert result["code"] == (None if count == 50 else "quota")
 
 
+def fast_windows(now, five_hours, week, hours, days):
+    return [
+        QuotaWindow(
+            name="ChatGPT 5 小時", remaining=five_hours, resets_at=now + timedelta(hours=hours)
+        ),
+        QuotaWindow(name="ChatGPT 每週", remaining=week, resets_at=now + timedelta(days=days)),
+    ]
+
+
+def test_fast_backlog_uses_everything_but_the_share_of_new_papers(settings):
+    settings.backlog.fast = True
+    noon = datetime(2026, 12, 29, 12).astimezone()
+    llm = FakeProvider({})
+
+    def share(five_hours, week, *, now=noon, hours=4, days=6.9):
+        llm.quota = lambda: fast_windows(now, five_hours, week, hours, days)
+        return budget.fast_share(settings, llm, 5000, now)
+
+    # 每週留 10% 和之後 7 天的新論文：60 篇摘要與 5 篇全文，一天 4.75%。
+    assert share(1, 0.96)["week"] == int((0.96 - 0.1 - 7 * 0.0475) / 0.0005 + 1e-9)
+    assert share(1, 0.96)["count"] == 450  # 5 小時額度只留 10%
+    # 最後一天沒有新論文要留，可以用到只剩 10%。
+    assert share(1, 0.3, days=0.5)["week"] == 400
+    assert share(1, 0.43)["week"] == 0
+    # 清晨 5 點前不會重置的 5 小時額度，要留給明天的新論文。
+    night = noon + timedelta(hours=14)
+    assert share(1, 0.9, now=night, hours=2)["count"] == 450
+    assert share(1, 0.9, now=night, hours=4)["count"] == 315
+    finish = share(1, 0.96)["finish"]
+    assert noon + timedelta(days=7) < finish < noon + timedelta(days=60)
+
+
+def test_fast_backlog_never_blocks_new_papers(settings):
+    """用真正的分配方式走一週，每天的新論文都要做得完，舊論文會把其餘額度用掉。"""
+    settings.backlog.fast = True
+    start = datetime(2026, 12, 29, 12, 30).astimezone()
+    reset, week, old = start + timedelta(days=7), 0.96, 0
+    llm = FakeProvider({})
+    for hour in range(0, 7 * 24, 5):
+        now = start + timedelta(hours=hour)
+        if hour and now.hour in range(5, 10):
+            assert week - 0.1 >= 0.0475 - 1e-9
+            week -= 0.0475
+        llm.quota = lambda now=now, week=week: fast_windows(
+            now, 1, week, 5, (reset - now).total_seconds() / 86400
+        )
+        count = budget.fast_share(settings, llm, 9000, now)["count"]
+        week -= count * 0.0005
+        old += count
+    assert old > 1000 and 0.1 <= week < 0.16
+
+
+def test_fast_backlog_reports_when_it_will_finish(db, settings):
+    settings.backlog.fast = True
+    for i in range(60):
+        old_paper(db, i)
+    llm = FakeProvider(same_score)
+    llm.quota = lambda: fast_windows(datetime.now(UTC), 1, 0.9, 4, 6)
+    result = ranking.backlog.evaluate(db, settings, llm)
+    assert result["evaluated"] == 50 and result["code"] is None
+    state = ranking.backlog.progress(db, settings, "fake", result["limit"], result["finish_on"])
+    assert state["finish_on"] == result["finish_on"] and state["days_left"] in (0, 1)
+    # 5 小時額度用完只是暫停，不算異常；每週用完才算。
+    llm.quota = lambda: fast_windows(datetime.now(UTC), 0.1, 0.9, 4, 6)
+    result = ranking.backlog.evaluate(db, settings, llm)
+    assert (result["evaluated"], result["code"]) == (0, None)
+    llm.quota = lambda: fast_windows(datetime.now(UTC), 1, 0.2, 4, 6)
+    assert ranking.backlog.evaluate(db, settings, llm)["code"] == "quota"
+
+
+def test_new_papers_still_get_full_text_while_going_fast(db, settings):
+    assert budget.leave(db, settings, "fake") == budget.LEAVE
+    settings.backlog.fast, settings.llm.primary = True, "fake"
+    assert budget.leave(db, settings, "fake") == budget.LEAVE  # 已經看完
+    ranking.backlog.evaluate(db, settings, FakeProvider(same_score), None)
+    old_paper(db, 1)
+    ranking.backlog.evaluate(db, settings, FakeProvider(same_score), None)
+    assert budget.leave(db, settings, "fake") == 0.1
+    assert budget.leave(db, settings, "antigravity") == budget.LEAVE
+
+
 @pytest.mark.parametrize("own", [0, 0.03, 0.05, 0.07])
 def test_old_papers_never_take_the_quota_of_new_ones(db, settings, monkeypatch, own):
     """用真正的分配方式走三週。own 是使用者自己每天用掉的每週額度。"""

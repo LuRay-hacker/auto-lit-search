@@ -266,5 +266,8 @@ def _backlog(db: Database, settings: Settings, step: dict[str, Any]) -> dict[str
     from autolit.ranking import backlog
 
     code = step.get("code") or (step.get("result") or {}).get("code")
-    limit = (step.get("result") or {}).get("limit")
-    return backlog.progress(db, settings, settings.llm.primary, limit) | {"code": code}
+    result = step.get("result") or {}
+    state = backlog.progress(
+        db, settings, settings.llm.primary, result.get("limit"), result.get("finish_on")
+    )
+    return state | {"code": code}

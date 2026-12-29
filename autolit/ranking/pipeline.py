@@ -28,7 +28,7 @@ from autolit.core import (
 from autolit.core.day import day_start
 from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
-from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, within_quota
+from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, leave, within_quota
 from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review, review_version
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
@@ -531,7 +531,9 @@ def _room(run: _Run) -> int:
     count = run.settings.funnel.abstract_keep - _read_so_far(run)
     if not run.daily:
         return count
-    return min(count, within_quota(run.llm, run.settings.funnel.abstract_keep, DEEP_COST))
+    least = leave(run.db, run.settings, run.llm.name)
+    wanted = run.settings.funnel.abstract_keep
+    return min(count, within_quota(run.llm, wanted, DEEP_COST, leave=least))
 
 
 def _reading_queue(
@@ -809,7 +811,8 @@ def _new_limit(run: _Run, waiting: int) -> int:
     reserved = {
         name: usual * ABSTRACT_COST[name] + deep * DEEP_COST[name] for name in ABSTRACT_COST
     }
-    return usual + within_quota(run.llm, extra, ABSTRACT_COST, reserved)
+    least = leave(run.db, run.settings, run.llm.name)
+    return usual + within_quota(run.llm, extra, ABSTRACT_COST, reserved, least)
 
 
 def _daily_cut(run: _Run, todo: list[Ranked]) -> dict[int, str]:

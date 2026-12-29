@@ -72,15 +72,25 @@ def evaluate(
     }
     todo = [pid for pid in waiting(db, llm.name) if pid not in failed]
     done = evaluated_on(db, llm.name, today)
-    share = budget.old_papers_today(db, settings, llm, done)
-    daily = settings.backlog.daily if share is None else min(settings.backlog.daily, share)
-    wanted = min(len(todo), max(0, daily - done), settings.backlog.batch)
-    # 每週的額度已經在上面分配好，這裡只看 5 小時的。
-    cost = {"5 小時": budget.ABSTRACT_COST["5 小時"]}
-    limit = budget.within_quota(llm, wanted, cost) if wanted else 0
-    code = "quota" if limit < wanted or not daily else None
+    fast = budget.fast_share(settings, llm, len(todo)) if settings.backlog.fast else None
+    extra: dict[str, Any] = {}
+    if fast:
+        daily = done + fast["week"]
+        wanted = min(len(todo), settings.backlog.batch)
+        limit = min(wanted, fast["count"])
+        extra = {"finish_on": str(day_of(fast["finish"]))}
+    else:
+        share = budget.old_papers_today(db, settings, llm, done)
+        daily = settings.backlog.daily if share is None else min(settings.backlog.daily, share)
+        wanted = min(len(todo), max(0, daily - done), settings.backlog.batch)
+        # 每週的額度已經在上面分配好，這裡只看 5 小時的。
+        cost = {"5 小時": budget.ABSTRACT_COST["5 小時"]}
+        limit = budget.within_quota(llm, wanted, cost) if wanted else 0
+    # 全速時本來就會不斷用完 5 小時額度再等恢復，不算異常。
+    short = not fast["week"] if fast else limit < wanted or not daily
+    code = "quota" if short else None
     if not limit:
-        return {"evaluated": 0, "limit": daily, "code": code}
+        return {"evaluated": 0, "limit": daily, "code": code} | extra
     chosen = _order(db, settings, todo, taste)[:limit]
     unanswered: set[int] = set()
     problem: LLMError | None = None
@@ -99,7 +109,7 @@ def evaluate(
     _note_failures(db, unanswered & missing, today)
     if problem and not isinstance(problem, QuotaExhausted) and not unanswered:
         raise problem
-    return {"evaluated": len(chosen) - len(missing), "limit": daily, "code": code}
+    return {"evaluated": len(chosen) - len(missing), "limit": daily, "code": code} | extra
 
 
 def _stuck(db: Database, settings: Settings, llm: LLMProvider, missing: list[int]) -> set[int]:
@@ -198,9 +208,13 @@ def evaluated_on(db: Database, provider: str, day: date, days: int = 1) -> int:
 
 
 def progress(
-    db: Database, settings: Settings, provider: str, limit: int | None = None
+    db: Database,
+    settings: Settings,
+    provider: str,
+    limit: int | None = None,
+    finish_on: str | None = None,
 ) -> dict[str, Any]:
-    """剩餘篇數與預計完成日期。limit 是依額度算出的今天名額。"""
+    """剩餘篇數與預計完成日期。limit 是依額度算出的今天名額，finish_on 是全速時算好的日期。"""
     if limit is None:
         limit = settings.backlog.daily
     today = day_of(datetime.now(UTC))
@@ -210,6 +224,9 @@ def progress(
     days = finish = None
     if not remaining:
         days = 0
+    elif finish_on:
+        finish = max(finish_on, str(today))
+        days = (date.fromisoformat(finish) - today).days
     elif pace:
         # 今天剩下的名額也算進去。
         after = remaining - max(0, limit - done)

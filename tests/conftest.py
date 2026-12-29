@@ -8,7 +8,9 @@ from autolit.core import load_settings, open_db
 @pytest.fixture
 def settings(tmp_path):
     """使用暫存資料夾的設定，不會碰到真實資料。"""
-    return load_settings(tmp_path / "data")
+    settings = load_settings(tmp_path / "data")
+    settings.backlog.fast = False  # 只在舊論文看完前開啟，另外測試
+    return settings
 
 
 @pytest.fixture

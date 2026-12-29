@@ -135,7 +135,8 @@ def judge_backlog(
         "WHERE m.purpose = 'backlog' AND f.created_at >= ?",
         (today,),
     )[0]
-    todo = backlog.to_judge(db, settings)[: max(0, settings.backlog.judge - done)]
+    most = max(settings.backlog.judge, budget.FAST_JUDGE if settings.backlog.fast else 0)
+    todo = backlog.to_judge(db, settings)[: max(0, most - done)]
     if len(todo) < least:
         return {"judged": 0, "worth_reading": 0, "asked": 0}
     limit = budget.within_quota(llm, len(todo), budget.EXPERT_COST)
