@@ -225,7 +225,10 @@ def test_retired_models_are_replaced(settings, monkeypatch):
 @pytest.mark.parametrize(
     ("credits", "stop"),
     [(NO_CREDITS, 0), ({"hasCredits": True}, 0.1), ({}, 0.1), (None, 0.1),
-     ({"hasCredits": False, "unlimited": True}, 0.1)],
+     ({"hasCredits": False, "unlimited": True}, 0.1),
+     (NO_CREDITS | {"balance": "0"}, 0), (NO_CREDITS | {"balance": "0.00"}, 0),
+     (NO_CREDITS | {"balance": "12.5"}, 0.1), (NO_CREDITS | {"balance": "-3"}, 0.1),
+     (NO_CREDITS | {"balance": "?"}, 0.1)],
 )  # fmt: skip
 def test_quota_is_used_up_only_when_there_are_no_credits(
     settings, tmp_path, monkeypatch, credits, stop

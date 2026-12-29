@@ -99,7 +99,8 @@ def evaluate(
     except QuotaExhausted as exc:
         # 已完成的都有存檔，其餘等額度恢復。
         problem = exc
-        if not fast or exc.code != "quota":
+        # 全速時用完是正常的。但額度其實還很多、模型卻說用完時，要顯示異常，才不會停住也沒人知道。
+        if not fast or exc.code != "quota" or not budget.used_up(llm):
             code = exc.code
     except LLMError as exc:
         problem = exc
