@@ -14,6 +14,7 @@ from autolit.core import (
     Paper,
     QuotaExhausted,
     Settings,
+    activity,
     complete_and_log,
     get_papers,
 )
@@ -179,6 +180,7 @@ def evaluate_abstracts(
         todo += [p for p in get_papers(db, links) if p.id not in {t.id for t in todo}]
     # 打散順序，避免初篩排名影響同一批內的評分。
     random.Random(len(todo)).shuffle(todo)
+    activity.plan(db, "abstract", [p.id for p in todo])
     batches = [todo[i : i + BATCH_SIZE] for i in range(0, len(todo), BATCH_SIZE)]
     errors = evaluations.run_parallel(
         settings,
@@ -208,7 +210,7 @@ def _evaluate_batch(
             break
         prompt = build_prompt(settings, list(pending.values()))
         try:
-            reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="abstract")
+            reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="abstract", papers=pending)
         except QuotaExhausted:
             raise
         except LLMError as exc:
@@ -232,7 +234,12 @@ def responds(db: Database, settings: Settings, llm: LLMProvider, paper: Paper) -
     """用一篇以前成功過的論文，確認模型現在能正常評估。"""
     try:
         reply = complete_and_log(
-            db, llm, build_prompt(settings, [paper]), SCHEMA, purpose="abstract"
+            db,
+            llm,
+            build_prompt(settings, [paper]),
+            SCHEMA,
+            purpose="abstract",
+            papers=[paper.id],
         )
     except LLMError:
         return False

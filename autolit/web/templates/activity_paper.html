@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% import "_activity.html" as a %}
+{% block title %}處理過程{% endblock %}
+{% block main %}
+<p class="back"><a href="/activity">執行紀錄</a></p>
+<div class="heading"><div><h1 class="small" lang="en">{{ j.paper.title | plain_title }}</h1><p class="line"><span class="tag{{ " yes" if j.standing[0] == "已推薦" else "" }}">{{ j.standing[0] }}</span><span>{{ j.standing[1] }}</span></p></div></div>
+<div class="columns activity"><section class="panel"><h2>處理過程</h2>
+<ol class="timeline">{% for e in j.entries %}
+<li><h3>{% if e.href %}<a href="{{ e.href }}">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}</h3>
+<p class="scope">{{ e.at | local_time }}{% if e.times and e.times > 1 %}（連續 {{ e.times }} 次，這是最近一次）{% endif %}</p>
+<p class="who">{{ a.ai(e.who, e.model or "") }}</p>
+{% if e.scores %}<p>{{ a.scores(e.scores) }}</p>{% endif %}
+{% if e.text %}<p>{{ e.text }}</p>{% endif %}
+{% if e.note %}<p class="weak">{{ e.note }}</p>{% endif %}
+{% if e.more %}<details><summary>完整理由</summary><h4>論文做了什麼</h4><p>{{ e.more[0] }}</p>{% if e.more[1] %}<h4>系統推測可以怎麼延伸（不是論文的結論）</h4><p>{{ e.more[1] }}</p>{% endif %}</details>{% endif %}
+{% if e.call %}<p><a href="/activity/calls/{{ e.call.id }}">看交給它的內容與回覆</a></p>{% endif %}
+</li>{% endfor %}</ol></section>
+<section class="panel"><h2>和研究主題有多接近</h2>
+{% if j.match %}<p><strong class="figure">{{ "%.2f" | format(j.match.score) }}</strong> 在論文庫的 {{ "{:,}".format(j.match.total) }} 篇中排第 {{ "{:,}".format(j.match.rank) }}</p>
+<p>最接近的子題是 <span lang="en">{{ j.match.term }}</span>。數字越接近 1 代表越相近，不是推薦分數。</p>
+<p>這個名次和「初步篩選」的不同：這裡是整個論文庫，只比主題相近程度；初步篩選只排當時還沒推薦的候選論文，還會加上關鍵字等條件。</p>
+{% elif j.numbers %}<p>下次自動執行後就會顯示。</p>
+{% else %}<p>本地模型還沒處理這篇。</p>{% endif %}
+<p class="who">{{ a.ai("本地模型", model) }}</p>
+<details><summary>交給它的內容與回覆</summary>
+<h4>研究主題</h4><pre>{{ local_input }}</pre>
+<h4>這篇論文</h4><pre class="long" tabindex="0" aria-label="論文標題與摘要" lang="en">{{ j.sent }}</pre>
+{% if j.numbers %}<h4>它的回覆</h4><p>{{ j.numbers.count }} 個數字，開頭是 {{ j.numbers.sample | join("、") }}。程式比較論文和主題的數字，算出上面的接近程度。</p>{% endif %}
+</details></section></div>
+{% endblock %}

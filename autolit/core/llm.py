@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 import jsonschema
 from pydantic import BaseModel
 
+from autolit.core import activity
 from autolit.core.db import Database
 
 
@@ -75,9 +76,20 @@ class FakeProvider:
 
 
 def complete_and_log(
-    db: Database, llm: LLMProvider, prompt: str, schema: dict[str, Any], *, purpose: str
+    db: Database,
+    llm: LLMProvider,
+    prompt: str,
+    schema: dict[str, Any],
+    *,
+    purpose: str,
+    papers: Iterable[int] = (),
 ) -> LLMResult:
-    """呼叫模型、驗證輸出並記錄用量。各模組一律透過這個函式呼叫模型。"""
+    """呼叫模型、驗證輸出並記錄用量。各模組一律透過這個函式呼叫模型。
+
+    papers 是這次交給模型的論文編號，只用來顯示執行紀錄。
+    """
+    call = activity.Call(activity.folder_of(db), llm.name, llm.model, purpose, list(papers))
+    call.start()
     started = time.monotonic()
     result: LLMResult | None = None
     error: Exception | None = None
@@ -92,6 +104,7 @@ def complete_and_log(
         error = exc
         raise
     finally:
+        seconds = time.monotonic() - started
         db.execute(
             "INSERT INTO llm_calls (provider, model, purpose, ok, seconds, input_tokens, "
             "output_tokens, effort, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -100,10 +113,19 @@ def complete_and_log(
                 result.model if result else llm.model,
                 purpose,
                 int(error is None and result is not None),
-                time.monotonic() - started,
+                seconds,
                 result.input_tokens if result else None,
                 result.output_tokens if result else None,
                 result.effort if result else None,
                 str(error)[:500] if error else None,
             ),
+        )
+        failure = str(error) or type(error).__name__ if error else None
+        call.end(
+            db,
+            prompt=prompt,
+            reply=result.data if result else None,
+            error=failure if result or error else "已中斷",
+            seconds=seconds,
+            model=result.model if result else llm.model,
         )

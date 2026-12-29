@@ -87,8 +87,8 @@
       title: "其他功能",
       text: () =>
         desktop.matches
-          ? "稍後讀、已讀清單、推薦成效、匯入 PDF 和判斷紀錄都在這裡。想重看教學，按最下面的「新手教學」。"
-          : "已讀清單、推薦成效、匯入 PDF 和判斷紀錄都在「更多」裡。想重看教學，也從這裡打開。",
+          ? "稍後讀、已讀清單、推薦成效、匯入 PDF 和執行紀錄都在這裡。想重看教學，按最下面的「新手教學」。"
+          : "已讀清單、推薦成效、匯入 PDF 和執行紀錄都在「更多」裡。想重看教學，也從這裡打開。",
       find: () => [...link("/library?list=later"), ...link("/library?list=read"), ...first(".side .tools")],
       narrow: () => first(".menu > summary"),
     },

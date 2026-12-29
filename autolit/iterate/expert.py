@@ -16,6 +16,7 @@ from autolit.core import (
     LLMProvider,
     Paper,
     Settings,
+    activity,
     complete_and_log,
     get_papers,
     withdrawn_papers,
@@ -92,7 +93,7 @@ def judge(
         topic=settings.topics.description.strip(),
         papers=json.dumps(data, ensure_ascii=False, indent=1),
     )
-    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="expert").data
+    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="expert", papers=wanted).data
     return {item["id"]: item for item in reply["papers"] if item["id"] in wanted}
 
 
@@ -214,6 +215,7 @@ def judge_and_save(
     rescued = 0
     judged = worth = 0
     error: LLMError | None = None
+    activity.plan(db, "expert", [p.id for p in papers])
     for start in range(0, len(papers), _BATCH):
         try:
             results = judge(db, settings, llm, papers[start : start + _BATCH])

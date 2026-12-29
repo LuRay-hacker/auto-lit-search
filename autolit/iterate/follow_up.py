@@ -104,7 +104,7 @@ def track(db: Database, settings: Settings, llm: LLMProvider) -> dict[str, int]:
                 }
             )
     prompt = _PROMPT.format(directions=json.dumps(data, ensure_ascii=False))
-    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="follow_up").data
+    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="follow_up", papers=papers).data
     scores = {(owner, pid): score for owner, pid, score in close}
     counts: Counter[str] = Counter(compared=0)
     with db.tx():

@@ -33,7 +33,7 @@ from autolit.core import (
 from autolit.core.day import day_of
 from autolit.iterate import expert
 from autolit.sources import manual
-from autolit.web import feedback, iteration, library, status, zotero
+from autolit.web import activity, feedback, iteration, library, status, zotero
 from autolit.web.ris import to_ris
 from autolit.web.tex import plain_title
 
@@ -49,11 +49,34 @@ CSP = (
 )
 
 
-def _local(value: str) -> datetime:
+def _local(value: str | datetime) -> datetime:
+    if isinstance(value, datetime):
+        return value.astimezone()
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone()
 
 
-def _local_time(value: str | None) -> str:
+def _clock(value: str | datetime) -> str:
+    return f"{_local(value):%H:%M}"
+
+
+def _clock_after(value: str | datetime, start: str | datetime) -> str:
+    """和開始不同天時加上日期，跨過午夜才不會誤會。"""
+    moment = _local(value)
+    same = moment.date() == _local(start).date()
+    return _clock(value) if same else f"{moment.month} 月 {moment.day} 日 {_clock(value)}"
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 1:
+        return "不到 1 秒"
+    minutes, rest = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours} 小時 {minutes} 分"
+    return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
+
+
+def _local_time(value: str | datetime | None) -> str:
     if not value:
         return ""
     moment = _local(value)
@@ -304,6 +327,9 @@ def create_app(settings: Settings) -> FastAPI:
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["local_time"] = _local_time
     templates.env.filters["plain_title"] = plain_title
+    templates.env.filters["clock"] = _clock
+    templates.env.filters["clock_after"] = _clock_after
+    templates.env.filters["duration"] = _duration
     # 內建的 groupby 會重新排序，這裡保留原本的順序。
     templates.env.filters["groupby_order"] = lambda items, key: [
         (value, list(group)) for value, group in groupby(items, key=itemgetter(key))
@@ -323,6 +349,7 @@ def create_app(settings: Settings) -> FastAPI:
     templates.env.globals["reading_counts"] = reading_counts
     app.state.settings = settings
     app.state.evaluation = (None, None)
+    match = activity.TopicMatch()
     app.state.zotero_url = zotero.BASE_URL
 
     @app.middleware("http")
@@ -621,6 +648,61 @@ def create_app(settings: Settings) -> FastAPI:
                 )
             ],
             total=len(entries),
+        )
+
+    @app.get("/activity", response_class=HTMLResponse)
+    def activity_page(request: Request, db: Db):
+        return page(
+            request,
+            "activity.html",
+            nav="activity",
+            now=activity.now(db, settings),
+            runs=activity.run_list(db, settings),
+            instructions=activity.instructions(settings),
+            local={
+                "model": settings.embedding.model,
+                "input": activity.local_input(settings),
+                "terms": settings.topics.core_terms + settings.topics.adjacent_terms,
+            },
+            keep_days=activity.KEEP_DAYS,
+        )
+
+    @app.get("/activity/now", response_class=HTMLResponse)
+    def activity_now(request: Request, db: Db):
+        return page(request, "_activity_now.html", now=activity.now(db, settings))
+
+    @app.get("/activity/runs/{run_id}", response_class=HTMLResponse)
+    def activity_run(request: Request, db: Db, run_id: int):
+        run = activity.run_detail(db, settings, run_id)
+        if run is None:
+            raise HTTPException(404, "找不到這次執行")
+        return page(request, "activity_run.html", nav="activity", run=run)
+
+    @app.get("/activity/calls/{call_id}", response_class=HTMLResponse)
+    def activity_call(request: Request, db: Db, call_id: str):
+        call = activity.call_detail(db, settings, call_id)
+        if call is None:
+            raise HTTPException(404, "找不到這筆紀錄")
+        return page(
+            request,
+            "activity_call.html",
+            nav="activity",
+            call=call,
+            keep_days=activity.KEEP_DAYS,
+        )
+
+    @app.get("/activity/papers/{paper_id}", response_class=HTMLResponse)
+    def activity_paper(request: Request, db: Db, paper_id: int):
+        found = activity.journey(db, settings, paper_id, match)
+        if found is None:
+            raise HTTPException(404, "找不到這篇論文")
+        return page(
+            request,
+            "activity_paper.html",
+            nav="activity",
+            j=found,
+            model=settings.embedding.model,
+            local_input=activity.local_input(settings),
         )
 
     @app.post("/api/papers/{paper_id}/feedback")

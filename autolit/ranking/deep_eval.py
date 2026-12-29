@@ -14,6 +14,7 @@ from autolit.core import (
     Paper,
     QuotaExhausted,
     Settings,
+    activity,
     complete_and_log,
 )
 from autolit.ranking import evaluations
@@ -143,9 +144,11 @@ def evaluate_deep(
     version = deep_version(settings)
     ids = [item.paper.id for item in items]
     done = evaluations.load(db, "deep", llm, version, ids)
+    todo = [item for item in items if item.paper.id not in done]
+    activity.plan(db, "deep", [item.paper.id for item in todo])
     errors = evaluations.run_parallel(
         settings,
-        [item for item in items if item.paper.id not in done],
+        todo,
         lambda conn, item: _read_one(conn, settings, llm, version, item),
     )
     results = evaluations.load(db, "deep", llm, version, ids)
@@ -179,7 +182,9 @@ def _read_one(
     retry_note = ""
     for final in (False, True):
         try:
-            reply = complete_and_log(db, llm, prompt + retry_note, SCHEMA, purpose="deep").data
+            reply = complete_and_log(
+                db, llm, prompt + retry_note, SCHEMA, purpose="deep", papers=[paper.id]
+            ).data
         except QuotaExhausted:
             raise
         except LLMError as exc:

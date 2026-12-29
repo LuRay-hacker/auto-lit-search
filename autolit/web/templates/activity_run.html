@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "_activity.html" as a %}
+{% block title %}執行紀錄{% endblock %}
+{% block main %}
+<p class="back"><a href="/activity">執行紀錄</a></p>
+<div class="heading"><div><h1>{{ run.title }}</h1><p class="line"><span>{{ run.started | local_time }} 開始{% if run.finished %}，{{ run.finished | clock_after(run.started) }} 結束{% endif %}</span>{{ a.state(run.state) }}</p></div></div>
+<div class="columns activity"><section class="panel"><h2>步驟</h2>
+{% if not run.detailed %}<p class="scope">這次執行時，系統還沒有開始記錄時間和交給 AI 的內容，所以只有結果。</p>{% endif %}
+{% if run.steps %}<ol class="timeline">{% for s in run.steps %}
+<li><h3 class="line"><span>{{ s.label }}</span>{% if s.state != "ok" %}{{ a.state(s.state) }}{% endif %}</h3>
+{% if s.started %}<p class="scope">{{ s.started | clock }}{% if s.until %} 到 {{ s.until | clock_after(s.started) }} · {{ s.batches | length }} 批{% endif %}{% if s.seconds is not none %} · {{ s.seconds | duration }}{% endif %}{% if s.later %} · 流程結束後，趁電腦有空時接著做{% endif %}</p>{% endif %}
+{% if s.text %}<p>{{ s.text }}</p>{% endif %}
+{% if s.unnoted %}<p class="scope">其中 {{ s.unnoted }} 篇沒有詳細紀錄，不會列在下面的批次裡。</p>{% endif %}
+{% if s.state == "interrupted" %}<p>沒有做完就停了，可能是電腦關機或程式被關閉。之後會接著做。</p>{% endif %}
+{% if s.why %}<p>{{ s.why }}{{ s.todo }}</p>{% if s.raw %}<details><summary>原始訊息</summary><p>{{ s.raw }}</p></details>{% endif %}{% endif %}
+{% if s.local or s.ais %}<p class="who">{% if s.local %}{{ a.ai("本地模型") }}{% endif %}{% for name, model in s.ais %}{{ a.ai(name, model) }}{% endfor %}</p>{% endif %}
+{% if s.batches and s.batches | length > 1 %}<details><summary>每一批的結果與交給 AI 的內容（{{ s.batches | length }} 批）</summary>
+{% if s.hours %}{% for h in s.hours %}<details class="batch"><summary><span class="line"><span>{{ h.started | clock_after(s.started) }} 到 {{ h.ended | clock_after(h.started) }}</span><span>{{ h.text }}</span><small>{{ h.batches | length }} 批</small>{% if h.running %}{{ a.state("running") }}{% endif %}{% for kind, words in h.bad %}<span class="tag {{ "no" if kind == "failed" else "partial" }}">{{ words }}</span>{% endfor %}</span></summary><div>{% for b in h.batches %}{{ a.batch(b, s.started) }}{% endfor %}</div></details>{% endfor %}
+{% else %}{% for b in s.batches %}{{ a.batch(b, s.started) }}{% endfor %}{% endif %}</details>
+{% elif s.calls %}<details><summary>交給 AI 的內容與回覆（{{ s.calls | length }} 次）</summary>{{ a.calls(s.calls) }}</details>{% endif %}
+</li>{% endfor %}</ol>{% else %}<p class="scope">還沒有完成任何步驟。</p>{% endif %}
+{% if run.counted %}<h3 class="group">期間使用的 AI</h3><ul class="list">{% for c in run.counted %}<li>{{ c.label }} <small>{{ c.ai }}（{{ c.model }}）· {{ c.n }} 次{% if c.failed %}，其中 {{ c.failed }} 次失敗{% endif %}</small></li>{% endfor %}</ul>{% endif %}
+</section>
+{% if run.papers %}{% set found = run.papers %}<section class="panel"><h2>推薦時看過的論文</h2>
+<p class="scope">點標題看這篇的處理過程。</p>
+<h3 class="group">推薦（{{ found.recommended | length }}）</h3>
+{% if found.recommended %}<ul class="list">{% for p in found.recommended %}<li>{{ a.paper(p) }}</li>{% endfor %}</ul>{% else %}<p>沒有論文達到推薦標準。</p>{% endif %}
+{% if found.left %}<details><summary>評估後沒有推薦（{{ found.left | length }}）</summary><ul class="list">{% for i in found.left %}<li>{{ a.paper(i.paper) }}<small>{{ i.why }}</small></li>{% endfor %}</ul></details>{% endif %}
+{% if found.waiting %}<details><summary>這次沒有進入評估（{{ found.waiting | sum(attribute=1) }}）</summary><ul class="list">{% for why, n in found.waiting %}<li>{{ why }}：{{ n }} 篇</li>{% endfor %}</ul></details>{% endif %}
+</section>{% endif %}</div>
+{% endblock %}

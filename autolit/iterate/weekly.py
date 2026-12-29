@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from autolit.core import Database, LLMError, QuotaExhausted, Settings, backup, open_db
+from autolit.core import Database, LLMError, QuotaExhausted, Settings, activity, backup, open_db
 from autolit.core.day import day_of, day_start
 from autolit.iterate import expert, follow_up, learning, proposals, status, versions
 
@@ -51,9 +51,14 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             """已完成的步驟直接沿用結果。非必要步驟失敗時記錄後繼續。"""
             if name in steps and "error" not in steps[name]:
                 return steps[name]["result"]
+            _note_step(settings, run_id, name, "start")
+            # 被強制關閉時沒有結果，不記結束，網頁會顯示中斷。
+            ended = False
             try:
                 steps[name] = {"result": action()}
+                ended = True
             except Exception as exc:
+                ended = True
                 steps[name] = {
                     "error": str(exc)[:500] or type(exc).__name__,
                     "code": status.reason_code(exc),
@@ -67,10 +72,13 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     (json.dumps(steps, ensure_ascii=False), run_id),
                 )
                 _note_status(db, settings, run_id)
+                if ended:
+                    _note_step(settings, run_id, name, "end", steps[name].get("code"))
             return steps[name].get("result")
 
         if settings.llm.primary == "codex":
             _undo_update(db, settings)
+        activity.prune(settings.data_dir / "activity")
         try:
             step("fetch", lambda: _fetch(db, settings, mode))
             step("versions", lambda: versions.advance(db, settings))
@@ -165,6 +173,7 @@ def _backlog_batch(settings: Settings, now: datetime) -> int | None:
         run_id = _backlog_run(db, settings, now)
         if run_id is None:
             return None
+        _note_step(settings, run_id, "backlog", "start")
         try:
             entry: dict[str, Any] = {"result": _backlog(db, settings, least=10)}
         except Exception as exc:
@@ -179,6 +188,7 @@ def _backlog_batch(settings: Settings, now: datetime) -> int | None:
             (json.dumps(entry, ensure_ascii=False), run_id),
         )
         _note_status(db, settings, run_id, final=True)
+        _note_step(settings, run_id, "backlog", "end", entry.get("code"))
         return entry.get("result", {}).get("evaluated", 0)
 
 
@@ -248,6 +258,14 @@ def _undo_update(db: Database, settings: Settings) -> None:
             log.warning("Codex CLI %s 不能用，已換回 %s", undone["undone"], undone["version"])
     except Exception:
         log.exception("無法檢查 Codex CLI 的更新")
+
+
+def _note_step(
+    settings: Settings, run_id: int, name: str, state: str, code: str | None = None
+) -> None:
+    activity.record(
+        settings.data_dir / "activity", "step", run_id=run_id, name=name, state=state, code=code
+    )
 
 
 def _note_status(db: Database, settings: Settings, run_id: int, *, final: bool = False) -> None:
