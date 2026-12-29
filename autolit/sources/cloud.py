@@ -34,11 +34,14 @@ FIRST_RUN = timedelta(days=30)
 # 每次重看最近一週，涵蓋審核較久、較晚才公開的投稿。
 OVERLAP = timedelta(days=7)
 KEEP = timedelta(days=60)
-# 提早這段時間就算到期。用經過時間而不用日期判斷，排程延後跨過 UTC 午夜時，隔天才不會被略過。
+# OpenAlex 提早這段時間就算到期，排程時間前後浮動時才不會多等一天。
 EARLY = timedelta(hours=12)
 # arXiv API 每天在美東午夜更新一次：夏季 04:00 UTC（台灣時間 12:00），冬季晚一小時。
 # 一律用較早的時間，冬季那一小時只會多抓一次，不會漏掉新的一批。
 API_UPDATE_HOUR = 4
+# 新的一批會分批進入 API，實測更新後一個多小時仍不完整。雲端等到 08:00 UTC 之後才抓，
+# 每次更新只抓一次。用這個界線判斷到期，排程延後多久都不會誤判。
+API_COMPLETE_HOUR = 8
 _FILE_NAME = re.compile(r"papers-[0-9TZ-]+\.jsonl")
 
 
@@ -117,7 +120,7 @@ def export(folder: Path, *, now: datetime | None = None) -> Manifest | None:
     coverage: dict[str, Coverage] = {}
     for source, interval in SOURCES.items():
         last = old.until(source) if old else None
-        if last and now - old.fetched_at(source) < timedelta(days=interval) - EARLY:
+        if last and old.fetched_at(source) >= _due_since(source, interval, now):
             continue
         since = last - OVERLAP if last else today - FIRST_RUN
         found, error = _fetch_one(source, since)
@@ -143,6 +146,13 @@ def export(folder: Path, *, now: datetime | None = None) -> Manifest | None:
     (folder / name).write_bytes(body)
     path.write_bytes((manifest.model_dump_json(indent=1, exclude_none=True) + "\n").encode())
     return manifest
+
+
+def _due_since(source: str, interval: int, now: datetime) -> datetime:
+    """上次成功抓取早於這個時間，就該再抓一次。"""
+    if source == "arxiv":
+        return _last_at(API_COMPLETE_HOUR, now)
+    return now - timedelta(days=interval) + EARLY
 
 
 def _fetch_one(source: str, since: date) -> tuple[list[Line], str | None]:
@@ -208,14 +218,15 @@ def fetch_cloud(
         if problem := _advance(settings, manifest, imported, source, now.date()):
             report.errors[source] = problem
     done = [f.generated_at for f in manifest.files if f.name in imported and _ok(f, "arxiv")]
-    if "arxiv" not in report.errors and not any(at >= _last_api_update(now) for at in done):
+    if "arxiv" not in report.errors and not any(at >= _last_at(API_UPDATE_HOUR, now) for at in done):
         report.errors["arxiv"] = "雲端還沒抓到 arXiv 最近一次更新"
     return report
 
 
-def _last_api_update(now: datetime) -> datetime:
-    update = now.astimezone(UTC).replace(hour=API_UPDATE_HOUR, minute=0, second=0, microsecond=0)
-    return update if update <= now else update - timedelta(days=1)
+def _last_at(hour: int, now: datetime) -> datetime:
+    """最近一次到達這個整點（UTC）的時間。"""
+    moment = now.astimezone(UTC).replace(hour=hour, minute=0, second=0, microsecond=0)
+    return moment if moment <= now else moment - timedelta(days=1)
 
 
 def _manifest(http: Http, base_url: str) -> Manifest:

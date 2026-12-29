@@ -93,20 +93,17 @@ def test_round_trip_is_repeatable_and_matches_direct_fetch(db, settings, net):
 def test_same_day_runs_once(net):
     assert cloud.export(net.folder, now=NOW)
     net.queries.clear()
-    assert cloud.export(net.folder, now=NOW + timedelta(hours=4)) is None
+    assert cloud.export(net.folder, now=NOW + timedelta(hours=1)) is None
     assert net.queries == []
 
 
-def test_nightly_schedule(net):
-    """每晚 17:17 起執行三次（UTC）。只有第一次會抓，延後跨過午夜也不影響下一晚。"""
-    night = datetime(2026, 12, 27, 17, 17, tzinfo=UTC)
-    hours = [0, 1.5, 3, 24, 25.5, 32, 48, 51]
-    ran = [h for h in hours if cloud.export(net.folder, now=night + timedelta(hours=h))]
-    assert ran == [0, 24, 48]
-    # 前兩次失敗、第三次又延後到隔天 01:17 才成功，下一晚仍照常抓取。
-    late = night + timedelta(days=3, hours=8)
-    assert cloud.export(net.folder, now=late)
-    assert cloud.export(net.folder, now=night + timedelta(days=4))
+def test_each_arxiv_update_is_fetched_once_however_late(net):
+    """每天排四次（UTC 8:17 起）。GitHub 可能延後數小時，每次 arXiv 更新仍只抓一次。"""
+    start = datetime(2026, 12, 27, tzinfo=UTC)
+    # 準時、延後約 8 小時、延後到隔天更新之後，三種情況接連發生。
+    hours = [8.3, 11.3, 14.3, 17.3, 40.3, 43.3, 46.3, 49.2, 55.9, 56.3, 60.3]
+    ran = [h for h in hours if cloud.export(net.folder, now=start + timedelta(hours=h))]
+    assert ran == [8.3, 40.3, 56.3]
 
 
 def test_missed_days_are_caught_up(db, settings, net):
