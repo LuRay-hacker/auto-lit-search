@@ -85,8 +85,9 @@ daily:
   deep: 5
   # 最多推薦幾篇。只推薦新論文，沒有達到門檻的就是 0 篇。
   recommend: 15
-  # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。
-  min_quality: 15
+  # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。分數只來自 ChatGPT。
+  # 沒讀全文的會換算成讀過全文的尺度（目前約減 0.8），設在兩個整數分數中間，換算值小幅變動時才不會忽多忽少。
+  min_quality: 15.5
 
 # 漏抓檢查：每週重看一週份的全部 arXiv 新論文，用本機向量找出切題但上面規則沒收到的。
 coverage:
@@ -104,21 +105,28 @@ backlog:
   min_quality: 18
   # 每天最多請 AI 專家判斷幾篇舊論文。額度不足時順延。
   judge: 30
+  # 使用者 2026-12-29 要求盡快看完。留下重置前每天新論文的額度與 10% 的安全餘裕，其餘都用來看舊論文，
+  # 不受上面的每日篇數限制。看完後自動恢復平常的分配。想多留額度自己用時改成 false。
+  fast: true
 
 llm:
   # 可用值：codex、antigravity、ollama
   primary: codex
-  reviewer: antigravity
+  expert: antigravity
   fallback: null
   timeout_seconds: 600
   models:
     codex: gpt-6.3-astra
     antigravity: gemini-4-neon
     ollama: null
-  # 主要模型停用或不在方案內時改用。兩個 Gemini 模型共用同一份額度，額度用完時換模型也沒有用。
+  # 主要模型停用或不在方案內時，依序改用。都沒有時用官方清單的第一個。
+  # Hydrogen 在免費方案也能用，50 篇校準論文的判斷有 92% 和 Neon 相同（Carbon 是 80%），所以排在前面。
   backup_models:
-    codex: gpt-6.2-astra
-    antigravity: gemini-4-carbon
+    codex: [gpt-6.2-astra]
+    antigravity: [gemini-4-hydrogen, gemini-4-carbon]
+  # AI 專家連續多天不能用（例如 Gemini 訂閱結束）時，依序改用，恢復後自動換回。
+  # 最後一個是本機模型，不需要帳號，但只有 70% 和 Neon 相同，不得已才用。
+  expert_backups: [antigravity/gemini-4-hydrogen, "ollama/gemma4:12b"]
   # 2026-12-28 時兩個 CLI 列出的模型。出現其他模型時，狀態會提醒，不自動更換，避免評分標準改變。
   known_models:
     codex: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
@@ -129,7 +137,6 @@ llm:
   effort:
     abstract: low
     deep: low
-    review: medium
     expert: medium
     follow_up: medium
     propose: low

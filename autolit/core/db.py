@@ -24,7 +24,7 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
-        self._path = None if path == ":memory:" else Path(path)
+        self.path = None if path == ":memory:" else Path(path)
         self._migrate()
 
     def _version(self) -> int:
@@ -33,9 +33,9 @@ class Database:
     def _migrate(self) -> None:
         if self._version() > len(MIGRATIONS):
             raise RuntimeError("資料庫由較新的程式建立，請先更新程式。")
-        if self._path and 0 < self._version() < len(MIGRATIONS):
+        if self.path and 0 < self._version() < len(MIGRATIONS):
             # 備份失敗就不升級，避免升級出錯時無法復原。
-            backup.before(self._path, "upgrade")
+            backup.before(self.path, "upgrade")
         while self._version() < len(MIGRATIONS):
             with self.tx():
                 # 取得寫入鎖後再確認一次，避免兩個程式同時升級。

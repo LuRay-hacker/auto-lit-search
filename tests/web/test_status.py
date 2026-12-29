@@ -34,7 +34,6 @@ def step(state: str, code: str | None = None, message: str | None = None) -> dic
     ("name", "title", "effect"),
     [
         ("fetch", "抓取論文沒有成功", "可能漏掉新論文"),
-        ("review", "第二個模型複查沒有成功", "沒有經過複查"),
         ("expert", "AI 專家判斷沒有成功", "還沒有 AI 專家的判斷"),
         ("proposals", "研究提案沒有成功", "沒有新的研究方向"),
         ("backup", "備份沒有成功", "沒有完成備份"),
@@ -134,16 +133,16 @@ def test_models_in_use(client, db):
         return {**used, "fallback": False, "new_models": [], **change}
 
     usual = model("primary", "codex", "gpt-a")
-    flow(db, models=[usual, model("reviewer", "antigravity", "gemini-a")])
+    flow(db, models=[usual, model("expert", "antigravity", "gemini-a")])
     html = client.get("/").text
-    assert "主要分析：gpt-a" in html and "複查與 AI 專家：gemini-a" in html
+    assert "主要分析：gpt-a" in html and "AI 專家：gemini-a" in html
     assert "備用模型" not in html and "新模型" not in html
-    backup = model("reviewer", "antigravity", "gemini-b", configured="gemini-a", fallback=True)
+    backup = model("expert", "antigravity", "gemini-b", configured="gemini-a", fallback=True)
     flow(db, models=[{**usual, "new_models": ["gpt-b"]}, backup])
     html = client.get("/").text
     summary = html.split("系統狀態：")[1].split("</summary>")[0]
     assert "有新模型可用" in summary and "正在使用備用模型" in summary
-    assert "gemini-a 目前不能用" in html and "改用 gemini-b" in html and "gpt-b" in html
+    assert "gemini-a 目前不能用" in html and "免費的 gemini-b" in html and "gpt-b" in html
     # 只是提醒，不算問題。
     assert '<div class="notice"' not in html and "個問題" not in html
 
@@ -155,13 +154,6 @@ def test_old_records_without_status(client, db):
     flow(db, "failed", error="舊錯誤")
     html = client.get("/").text
     assert "流程沒有完成" in html and "舊錯誤" in html
-
-
-def test_list_without_review_says_so(client, db):
-    run_id = seed_demo(db, depth="deep")
-    assert "沒有經過第二個模型複查" not in client.get(f"/runs/{run_id}").text
-    db.execute("""UPDATE runs SET stats = '{"reviewed": 0, "review_error": "agy"}'""")
-    assert "沒有經過第二個模型複查" in client.get(f"/runs/{run_id}").text
 
 
 def test_next_check(client, monkeypatch):
@@ -209,19 +201,17 @@ def test_reads_what_the_daily_flow_really_writes(client, db, settings, whole_ste
     assert ("個來源 沒有抓取成功" in html) is whole_step
 
 
-def test_failed_review_is_explained_once(client, db):
+def test_cancelled_review_is_not_a_problem_in_old_records(client, db):
+    """2026-12-29 取消複查。之前沒複查成功的紀錄照常顯示，不當成問題。"""
     from .test_daily import daily_run
 
     seed_demo(db)
-    note = "有推薦沒有經過第二個模型複查"
-    daily_run(db, [2], days_ago=2, review_error="agy")
-    daily_run(db, [1], review_error="agy")
-    assert client.get("/").text.count(note) == 2
-    # 上方通知已說明今天的失敗，清單只留下前天的說明。
-    flow(db, steps={"review": step("failed", "model", "agy")})
-    html = client.get("/").text
-    assert "第二個模型複查沒有成功" in html and html.count(note) == 1
-    assert note not in html.split('<details class="day"')[1]
+    daily_run(db, [1, 2], review_error="agy", review_waiting=3)
+    for state in ("failed", "partial"):
+        flow(db, steps={"review": step(state, "model", "agy"), "recommend": step("ok")})
+        html = client.get("/").text
+        assert '<div class="notice"' not in html and "沒有經過" not in html
+        assert "第二個模型複查（已取消）" in html
 
 
 def test_every_step_has_a_chinese_name():
@@ -229,27 +219,3 @@ def test_every_step_has_a_chinese_name():
     from autolit.web import status
 
     assert set(STEPS) <= status.STEPS.keys()
-
-
-def test_partial_review_does_not_say_the_list_was_unreviewed(client, db):
-    from .test_daily import daily_run
-
-    seed_demo(db)
-    daily_run(db, [1, 2], reviewed=15, review_waiting=0)
-    assert "隔天複查" not in client.get("/").text
-    daily_run(db, [1, 2], reviewed=20, review_waiting=10, review_more_error="剩 9%")
-    # 只是當天的複查名額用完，屬於正常情況。
-    flow(db, steps={"review": step("ok")})
-    html = client.get("/").text
-    assert '<div class="notice"' not in html
-    assert "還有 10 篇達標的論文留到隔天複查" in html
-    flow(db, steps={"review": step("partial", "quota", "還有 10 篇達標的論文沒複查：剩 9%")})
-    html = client.get("/").text
-    notice = html.split('<div class="notice"')[1].split("系統狀態")[0]
-    assert "第二個模型複查只完成一部分" in notice and "AI 額度快用完" in notice
-    assert "推薦的論文都已複查" in notice and "沒有經過" not in html
-    # 較早一次整批沒複查時，清單裡仍要說明，不能被部分完成的提示蓋掉。
-    db.execute(
-        "UPDATE runs SET stats = json_set(stats, '$.review_error', 'agy') WHERE kind = 'recommend'"
-    )
-    assert "沒有經過第二個模型複查" in client.get("/").text

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRET_NAMES = ("OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY", "GEMINI_API_KEY", "CONTACT_EMAIL")
@@ -59,7 +59,7 @@ class Daily(_Section):
     evaluate_most: int = Field(gt=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
-    min_quality: int = Field(ge=0, le=20)
+    min_quality: float = Field(ge=0, le=20)
 
 
 class Backlog(_Section):
@@ -69,6 +69,8 @@ class Backlog(_Section):
     batch: int = Field(gt=0)
     min_quality: int = Field(ge=0, le=20)
     judge: int = Field(ge=0)
+    # 盡快看完：除了每天的新論文，其餘額度都用來看舊論文。看完後自動恢復平常的分配。
+    fast: bool = False
 
 
 class Coverage(_Section):
@@ -82,17 +84,30 @@ Effort = Literal["low", "medium", "high"]
 
 
 class LLM(_Section):
+    # 評分與讀全文。
     primary: str
-    reviewer: str | None = None
+    # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。
+    expert: str | None = None
     fallback: str | None = None
     timeout_seconds: int = Field(gt=0)
     models: dict[str, str | None] = Field(default_factory=dict)
-    # 主要模型停用或不在方案內時改用的模型。
-    backup_models: dict[str, str] = Field(default_factory=dict)
+    # 主要模型停用或不在方案內時，依序改用的模型。
+    backup_models: dict[str, list[str]] = Field(default_factory=dict)
+    # AI 專家連續多天不能用時，依序改用的「來源/模型」。
+    expert_backups: list[str] = Field(default_factory=list)
     # 已經看過的模型。清單出現其他模型時會提醒使用者，不自動更換。
     known_models: dict[str, list[str]] = Field(default_factory=dict)
     # 各步驟的投入程度。沒有列出的步驟用 medium。
     effort: dict[str, Effort] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        """2026-12-29 取消複查，設定名稱由 reviewer 改成 expert。舊的本機設定仍可使用。"""
+        if isinstance(data, dict) and "reviewer" in data:
+            data = dict(data)
+            data["expert"] = data.pop("reviewer")
+        return data
 
 
 class Embedding(_Section):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 import re
 from datetime import date, datetime
 from typing import Any, Literal
@@ -56,6 +57,36 @@ SORTS = {
     "topic": "主題",
 }
 STAGES = {"prefilter": "初篩", "abstract": "摘要評估", "deep": "全文分析", "select": "最後挑選"}
+# 流程記下的淘汰原因，換成一般人看得懂的說法。沒列出的照原文顯示。
+_PLAIN = [
+    (r"^初篩排名未進前 (\d+)$", r"這次只挑名次最前面的 \1 篇來評估，還沒輪到"),
+    (r"^同子題已有足夠候選$", "這次同一個子題已經有足夠的論文要評估，還沒輪到"),
+    (r"^摘要排名未進深讀名單$", "依摘要評分後排名較後面，沒有進入讀全文的名單"),
+    (r"^深讀排名未進(?:複查|最後)名單$", "評分後排名較後面，沒有進入最後的名單"),
+    (r"^(?:深讀)?排名未進前 (\d+)$", r"分數沒有排進前 \1 名"),
+    (r"^同主題群已達上限$", "同主題的推薦已達這次的上限"),
+    (r"^同團隊已達上限$", "同一個研究團隊的推薦已達這次的上限"),
+    (r"^與近 8 週推薦過度相似$", "和近 8 週推薦過的論文幾乎相同"),
+    (r"^主題相關度 ([\d.]+)，低於門檻$", r"和主題的相關程度只有 \1 分，低於標準"),
+    (r"^依據不足：引句無法在原文中找到$", "AI 引用的句子無法在原文中找到，不採用這次評分"),
+    (r"^模型未完成評估$", "AI 沒有完成評估"),
+]
+
+
+def plain(reason: str | None) -> str:
+    if not reason:
+        return "沒有入選"
+    before = "第二個 AI 也評分後，" if reason.startswith("複查後") else ""
+    text = reason.removeprefix("複查後")
+    if found := re.fullmatch(r"新穎加延伸空間 ([\d.]+) 分，未達每日推薦門檻 ([\d.]+)", text):
+        # 無條件捨去到一位小數，才不會看起來已經達到標準。
+        score = math.floor(float(found[1]) * 10) / 10
+        return f"{before}新穎加延伸空間共 {score:g} 分，未達推薦標準 {found[2]} 分"
+    for pattern, words in _PLAIN:
+        text = re.sub(pattern, words, text)
+    return before + text
+
+
 # 使用者自己的最新閱讀狀態。
 _READING = (
     "SELECT paper_id, reading_state FROM feedback WHERE id IN "
@@ -143,15 +174,6 @@ def full(db: Database, run_ids: list[int]) -> list[int]:
     """這幾次執行達到門檻、只因名額已滿而沒推薦的論文，不重複。之後已推薦的不算。"""
     rows = pipeline.over_limit(db, run_ids)
     return list(dict.fromkeys(row["paper_id"] for row in rows))
-
-
-def unreviewed(db: Database, paper_ids: list[int]) -> int:
-    """其中幾篇還沒由第二個模型複查，評分只來自第一個模型。"""
-    return db.one(
-        "SELECT count(*) FROM json_each(?) WHERE value NOT IN "
-        "(SELECT paper_id FROM evaluations WHERE stage = 'review')",
-        (json.dumps(paper_ids),),
-    )[0]
 
 
 def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
@@ -453,12 +475,11 @@ def _daily_result(db: Database, paper_id: int) -> tuple[str, str]:
     # 原因裡的「今天」是指評估當天，所以要附上日期。
     day = day_of(datetime.fromisoformat(rows[stage]["started_at"]))
     if rows[stage]["reason"] == pipeline.SLOTS_FULL:
-        more = "，還沒由第二個模型複查" if unreviewed(db, [paper_id]) else ""
-        return "沒有推薦", f"{day.month} 月 {day.day} 日{pipeline.SLOTS_FULL}{more}"
+        return "沒有推薦", f"{day.month} 月 {day.day} 日{pipeline.SLOTS_FULL}"
     where = f"{day.month} 月 {day.day} 日{STAGES[stage]}"
     if rows[stage]["kept"]:
         return "沒有推薦", f"{where}通過，但那次流程沒有完成"
-    return "沒有推薦", f"{where}：{rows[stage]['reason'] or '沒有入選'}"
+    return "沒有推薦", f"{where}：{plain(rows[stage]['reason'])}"
 
 
 def _evaluated_after(db: Database, paper_id: int, last: Any) -> bool:

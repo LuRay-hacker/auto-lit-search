@@ -6,8 +6,7 @@ from typing import Literal
 
 import numpy as np
 
-from autolit.core import Database, LLMError, LLMProvider, Settings
-from autolit.llm import get_llm
+from autolit.core import Database, LLMProvider, Settings
 from autolit.ranking import backlog, calibration, pipeline
 from autolit.ranking.embedding import paper_vectors
 from autolit.ranking.errors import RankingError
@@ -27,21 +26,7 @@ def recommend(
 
     daily 使用每日模式的上限。沒有夠好的論文時，可能少推薦或不推薦。
     """
-    reviewer = None
-    if depth == "deep" and settings.llm.reviewer:
-        try:
-            reviewer = get_llm(settings, "reviewer")
-        except LLMError:
-            reviewer = None  # 沒有安裝複查工具時，仍以主分析完成推薦
-    return pipeline.run_recommend(
-        db,
-        settings,
-        llm,
-        depth=depth,
-        limit=limit,
-        reviewer=reviewer,
-        daily=daily,
-    )
+    return pipeline.run_recommend(db, settings, llm, depth=depth, limit=limit, daily=daily)
 
 
 def calibration_sample(db: Database, settings: Settings, n: int = 50) -> list[int]:

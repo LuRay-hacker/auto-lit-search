@@ -210,7 +210,7 @@ def evaluate() -> None:
 @app.command()
 def judge() -> None:
     """讓 AI 專家判斷近期推薦、還沒判斷過的論文。每日流程會自動執行。"""
-    from autolit import iterate, llm
+    from autolit import iterate
 
     settings = load_settings()
     with iterate.exclusive(settings), open_db(settings) as db:
@@ -218,13 +218,13 @@ def judge() -> None:
         if not run_id:
             typer.echo("還沒有推薦清單。")
             return
-        result = iterate.judge_new(db, settings, llm.get_llm(settings, "reviewer"), run_id)
+        result = iterate.judge_new(db, settings, iterate.choose(db, settings), run_id)
     typer.echo(f"判斷了 {result['judged']} 篇，其中 {result['worth_reading']} 篇值得讀。")
 
 
 @app.command("compare-models")
 def compare_models() -> None:
-    """用標記過的論文比較主分析與複查模型。會消耗兩邊的額度。"""
+    """用標記過的論文比較主分析與 AI 專家的模型。會消耗兩邊的額度。"""
     from autolit import iterate
 
     settings = load_settings()
@@ -329,7 +329,7 @@ def doctor() -> None:
 
     settings = load_settings()
     healthy = True
-    for role, label in (("primary", "主分析"), ("reviewer", "複查")):
+    for role, label in (("primary", "主分析"), ("expert", "AI 專家")):
         if not getattr(settings.llm, role):
             typer.echo(f"{label}：未設定")
             continue

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from autolit.core import Database, LLMError, QuotaExhausted, Settings, backup, open_db
+from autolit.core import Database, LLMError, QuotaExhausted, Settings, activity, backup, open_db
 from autolit.core.day import day_of, day_start
 from autolit.iterate import coverage, expert, follow_up, learning, proposals, status, versions
 
@@ -29,6 +29,8 @@ _MAX_FAILURES = 3
 _RECHECK_QUOTA = 0.3
 # 每隔多久評估一批舊論文。
 _BACKLOG_EVERY = timedelta(minutes=55)
+# 全速看舊論文時，每次排程檢查就連續做這麼久，下一次檢查再接著做。
+_FAST_SECONDS = 600
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -49,9 +51,14 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             """已完成的步驟直接沿用結果。非必要步驟失敗時記錄後繼續。"""
             if name in steps and "error" not in steps[name]:
                 return steps[name]["result"]
+            _note_step(settings, run_id, name, "start")
+            # 被強制關閉時沒有結果，不記結束，網頁會顯示中斷。
+            ended = False
             try:
                 steps[name] = {"result": action()}
+                ended = True
             except Exception as exc:
+                ended = True
                 steps[name] = {
                     "error": str(exc)[:500] or type(exc).__name__,
                     "code": status.reason_code(exc),
@@ -65,8 +72,13 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     (json.dumps(steps, ensure_ascii=False), run_id),
                 )
                 _note_status(db, settings, run_id)
+                if ended:
+                    _note_step(settings, run_id, name, "end", steps[name].get("code"))
             return steps[name].get("result")
 
+        if settings.llm.primary == "codex":
+            _undo_update(db, settings)
+        activity.prune(settings.data_dir / "activity")
         try:
             step("fetch", lambda: _fetch(db, settings, mode))
             step("versions", lambda: versions.advance(db, settings))
@@ -79,18 +91,17 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 required=True,
             )
             step("enrich", lambda: _enrich(db, settings, recommended))
-            if settings.llm.reviewer:
+            if settings.llm.expert:
                 step(
                     "expert",
                     lambda: expert.judge_new(
-                        db, settings, llm.get_llm(settings, "reviewer"), recommended
+                        db, settings, expert.choose(db, settings), recommended
                     ),
                 )
             if follow_up.tracked(db):
-                role = "reviewer" if settings.llm.reviewer else "primary"
                 step(
                     "follow_up",
-                    lambda: follow_up.track(db, settings, llm.get_llm(settings, role)),
+                    lambda: follow_up.track(db, settings, llm.get_llm(settings, "primary")),
                 )
             if (target := follow_up.needs_recheck(db)) and _recheck_allowed(db, settings):
                 step("recheck", lambda: _recheck(db, settings, target))
@@ -104,7 +115,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
             if mode == "daily" and settings.backlog.daily:
                 step("backlog", lambda: _backlog(db, settings, least=1))
             # 放在最後，連線或計算太慢時都不影響今天的推薦與其他步驟。
-            # 補進的論文和其他新論文一起排隊，輪到時才評估。
+            # 補進的論文排在其他新論文後面，有剩下的名額才評估。
             if span := coverage.due(db, settings):
                 step("coverage", lambda: coverage.check(db, settings, *span))
         except BaseException as exc:
@@ -129,6 +140,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         )
         # 完成後才備份，備份裡的紀錄才會是已完成。
         step("backup", lambda: backup.daily(settings.db_path).path.name)
+        if settings.llm.primary == "codex" and (news := _update_tools(db, settings)):
+            step("tools", lambda: news)
         _note_status(db, settings, run_id, final=True)
         return recommended
 
@@ -138,7 +151,25 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
 
     分散在一天裡做，不會一次用掉 5 小時的額度。回傳這次評估幾篇，沒有要做的事時回傳 None。
     """
-    now = now or datetime.now(UTC)
+    if settings.backlog.fast:
+        return _fast_backlog(settings)
+    return _backlog_batch(settings, now or datetime.now(UTC))
+
+
+def _fast_backlog(settings: Settings) -> int | None:
+    """連續做好幾批，直到時間到、額度暫時用完或沒有舊論文。每批都會存檔並放開執行鎖。"""
+    started, total = time.monotonic(), None
+    while time.monotonic() - started < _FAST_SECONDS:
+        done = _backlog_batch(settings, datetime.now(UTC))
+        if done is None:
+            break
+        total = (total or 0) + done
+        if not done:
+            break
+    return total
+
+
+def _backlog_batch(settings: Settings, now: datetime) -> int | None:
     with open_db(settings) as db:
         if _backlog_run(db, settings, now) is None or not ready(settings):
             return None
@@ -146,6 +177,7 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
         run_id = _backlog_run(db, settings, now)
         if run_id is None:
             return None
+        _note_step(settings, run_id, "backlog", "start")
         try:
             entry: dict[str, Any] = {"result": _backlog(db, settings, least=10)}
         except Exception as exc:
@@ -160,6 +192,7 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
             (json.dumps(entry, ensure_ascii=False), run_id),
         )
         _note_status(db, settings, run_id, final=True)
+        _note_step(settings, run_id, "backlog", "end", entry.get("code"))
         return entry.get("result", {}).get("evaluated", 0)
 
 
@@ -173,12 +206,13 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
     if day_of(datetime.fromisoformat(row["started_at"])) != day_of(now):
         return None
     step = json.loads(row["stats"]).get("steps", {}).get("backlog") or {}
-    if now - datetime.fromisoformat(step.get("at") or row["finished_at"]) < _BACKLOG_EVERY:
+    last = datetime.fromisoformat(step.get("at") or row["finished_at"])
+    if not settings.backlog.fast and now - last < _BACKLOG_EVERY:
         return None
-    # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。
+    # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。全速時額度一恢復就要接著做，所以每次都查。
     limit = (step.get("result") or {}).get("limit", settings.backlog.daily)
     provider = settings.llm.primary
-    if backlog.evaluated_on(db, provider, day_of(now)) >= limit:
+    if not settings.backlog.fast and backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
     return row["id"] if backlog.waiting(db, provider) else None
 
@@ -197,16 +231,45 @@ def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
             log.exception("無法從判斷學出偏好")
             taste = None
         result = backlog.evaluate(db, settings, llm.get_llm(settings, "primary"), taste)
-    if settings.llm.reviewer and backlog.to_judge(db, settings):
+    if settings.llm.expert and backlog.to_judge(db, settings):
         try:
             result["expert"] = expert.judge_backlog(
-                db, settings, llm.get_llm(settings, "reviewer"), least=least
+                db, settings, expert.choose(db, settings), least=least
             )
         except LLMError as exc:
             # 專家暫時無法判斷時，下次再補，不影響摘要評估。
             log.warning("舊論文的專家判斷失敗：%s", exc)
             result["expert"] = {"error": str(exc)[:200], "code": exc.code}
     return result
+
+
+def _update_tools(db: Database, settings: Settings) -> dict[str, Any] | None:
+    """更新失敗時繼續用原本的版本，不影響流程。"""
+    from autolit.llm.update import codex_update
+
+    try:
+        return codex_update(db, settings)
+    except Exception as exc:
+        log.warning("無法檢查 Codex CLI 的新版：%s", exc)
+        return None
+
+
+def _undo_update(db: Database, settings: Settings) -> None:
+    from autolit.llm.update import undo_if_broken
+
+    try:
+        if undone := undo_if_broken(db, settings):
+            log.warning("Codex CLI %s 不能用，已換回 %s", undone["undone"], undone["version"])
+    except Exception:
+        log.exception("無法檢查 Codex CLI 的更新")
+
+
+def _note_step(
+    settings: Settings, run_id: int, name: str, state: str, code: str | None = None
+) -> None:
+    activity.record(
+        settings.data_dir / "activity", "step", run_id=run_id, name=name, state=state, code=code
+    )
 
 
 def _note_status(db: Database, settings: Settings, run_id: int, *, final: bool = False) -> None:

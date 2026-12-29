@@ -186,7 +186,9 @@ def propose_directions(db: Database, settings: Settings, llm: LLMProvider, n: in
             ensure_ascii=False,
         ),
     )
-    drafts = complete_and_log(db, llm, prompt, DRAFT_SCHEMA, purpose="propose").data["directions"]
+    drafts = complete_and_log(db, llm, prompt, DRAFT_SCHEMA, purpose="propose", papers=by_id).data[
+        "directions"
+    ]
     for draft in drafts:
         draft["support"] = _verified(draft["support"], by_id)
     drafts = [d for d in drafts if len(d["support"]) >= MIN_SUPPORT]
@@ -622,7 +624,14 @@ def _verify(
         ],
     }
     prompt = _VERIFY.format(rules=_RULES, direction=json.dumps(data, ensure_ascii=False))
-    reply = complete_and_log(db, llm, prompt, VERIFY_SCHEMA, purpose="propose_verify").data
+    reply = complete_and_log(
+        db,
+        llm,
+        prompt,
+        VERIFY_SCHEMA,
+        purpose="propose_verify",
+        papers=[item["id"] for item in draft["support"]],
+    ).data
     reply = _name_papers(reply, search.found)
     levels = {item["id"]: item for item in reply["support"] if item["level"] != "none"}
     kept = [s for s in draft["support"] if s["id"] in levels]

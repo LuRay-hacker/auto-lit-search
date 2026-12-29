@@ -7,7 +7,7 @@ from collections.abc import Iterable
 import httpx
 import numpy as np
 
-from autolit.core import Database, Settings, get_papers
+from autolit.core import Database, Settings, activity, get_papers
 from autolit.ranking.errors import EmbeddingError
 
 _BATCH = 32
@@ -53,6 +53,13 @@ def paper_vectors(
                     (paper.id, model, vector.tobytes()),
                 )
                 stored[paper.id] = vector
+        activity.record(
+            settings.data_dir / "activity",
+            "embed",
+            model=model,
+            done=start + len(batch),
+            total=len(missing),
+        )
     return {pid: stored[pid] for pid in ids if pid in stored}
 
 
@@ -64,6 +71,13 @@ def topic_similarity(
         return {}, {}
     queries = [settings.topics.description, *terms]
     topics = embed(settings, [f"Instruct: {_TASK}\nQuery:{q}" for q in queries])
+    activity.save_topic(
+        settings.data_dir / "activity",
+        model=settings.embedding.model,
+        description=settings.topics.description,
+        terms=terms,
+        vectors=topics,
+    )
     scores = np.stack(list(vectors.values())) @ topics.T
     best = scores[:, 1:].argmax(axis=1)
     blended = (scores[:, 0] + scores[:, 1:].max(axis=1)) / 2

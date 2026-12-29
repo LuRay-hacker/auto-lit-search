@@ -1,4 +1,5 @@
 <details class="health"><summary>系統狀態：{% if health.last_success %}上次成功 {{ health.last_success | local_time }}{% else %}還沒有成功執行過{% endif %}{% if health.problems %}，有 {{ health.problems | length }} 個問題{% endif %}{% for hint in health.model_hints %}，{{ hint }}{% endfor %}</summary><div class="panel">
+  <p><a href="/activity">看目前進度與執行紀錄</a></p>
   <div data-next><p>正在查詢下次檢查時間…</p></div>
   {% if not health.recorded %}<p>最近一次執行沒有留下詳細狀態，下次執行後會顯示。</p>{% endif %}
   {% if health.quota %}<h3>剩餘 AI 額度</h3><ul>{% for q in health.quota %}<li>{{ q.window }}：剩 {{ (q.remaining * 100) | round | int }}%{% if q.resets_at %}，{{ q.resets_at | local_time }} 重置{% endif %}</li>{% endfor %}</ul>{% endif %}

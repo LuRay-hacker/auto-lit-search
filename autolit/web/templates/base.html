@@ -5,6 +5,7 @@
       {{ item("quality", "/quality", "推薦成效", "chart-column") }}
       {{ item("pdfs", "/pdfs", "匯入 PDF", "file-up") }}
       {{ item("history", "/history", "判斷紀錄", "clipboard-check") }}
+      {{ item("activity", "/activity", "執行紀錄", "activity") }}
       <button type="button" class="help" data-tour hidden>{{ icon("circle-question-mark") }}<span>新手教學</span></button>
 {% endmacro -%}
 {% set counts = reading_counts() -%}
@@ -42,7 +43,7 @@
       {{ item("library", "/library?list=picks", "舊論文庫", "library", "舊論文") }}
       {{ item("later", "/library?list=later", "稍後讀", "bookmark") }}
       {{ item("proposals", "/proposals", "研究方向", "lightbulb") }}
-      <details class="menu"><summary{% if nav in ("read", "all", "quality", "pdfs", "history") %} class="here"{% endif %}>{{ icon("ellipsis") }}<span>更多</span></summary>
+      <details class="menu"><summary{% if nav in ("read", "all", "quality", "pdfs", "history", "activity") %} class="here"{% endif %}>{{ icon("ellipsis") }}<span>更多</span></summary>
       <div>{{ item("read", "/library?list=read", "已讀", "circle-check") }}{{ tools() }}</div></details>
     </nav>
   </header>

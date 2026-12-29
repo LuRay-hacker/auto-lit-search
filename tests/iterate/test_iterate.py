@@ -328,7 +328,7 @@ def test_one_failed_check_does_not_stop_the_others(db, settings, research, monke
     both = {"checks": [check(0, "not_found"), check(1, "partial")]}
     real, calls = proposals.complete_and_log, []
 
-    def call(db, llm, prompt, schema, *, purpose):
+    def call(db, llm, prompt, schema, *, purpose, papers=()):
         if purpose == "propose_check":
             return LLMResult(data=both, provider="x", model="x", seconds=0)
         if purpose == "propose_verify":
@@ -652,12 +652,7 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
 
     def with_stats(db, *args, **kwargs):
         run = recommend(db, *args, **kwargs)
-        stats = {
-            "reviewed": 0,
-            "review_error": "額度剩 9%",
-            "review_code": "quota",
-        }
-        db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run))
+        db.execute("""UPDATE runs SET stats = '{"recommended": 0}' WHERE id = ?""", (run,))
         return run
 
     monkeypatch.setattr(ranking, "recommend", with_stats)
@@ -669,13 +664,13 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     steps = {name: (item["state"], item["code"]) for name, item in status["steps"].items()}
     assert steps["fetch"] == ("partial", "network")
     assert steps["recommend"] == ("ok", None)
-    assert steps["review"] == ("failed", "quota")
+    assert "review" not in steps
     assert steps["expert"] == ("partial", "model")
     assert steps["proposals"] == ("failed", "model")
     assert status["backlog"] == {
         "remaining": 0, "evaluated": 0, "limit": 0, "code": None, "days_left": 0, "finish_on": None,
     }  # fmt: skip
-    assert [m["fallback"] for m in status["models"]] == [False, False]
+    assert [m["fallback"] for m in status["models"]] == [False, True]
 
 
 def test_unpublished_list_stays_marked_between_weekly_fetches(settings, flow, monkeypatch):
@@ -709,7 +704,7 @@ def test_arxiv_outage_only_makes_enrich_partial(settings, flow, monkeypatch):
     assert done and (step["state"], step["code"]) == ("partial", "network")
     assert "429" in step["message"]
     # 舊紀錄的結果是整數，照樣讀得到。
-    old = status._steps(settings, {"enrich": {"result": 3}}, {}, finished=True)
+    old = status._steps(settings, {"enrich": {"result": 3}}, finished=True)
     assert old["enrich"]["state"] == "ok"
     monkeypatch.setattr(sources, "enrich", down)
     iterate.run_weekly(settings, "daily")
@@ -1070,6 +1065,14 @@ def test_solved_direction_is_rechecked_once_a_week(settings, flow, monkeypatch):
     assert calls == [1, 1]
 
 
+def _noted_backlog(settings):
+    lines = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (settings.data_dir / "activity").glob("*/events.jsonl")
+    ).splitlines()
+    return [e["state"] for e in map(json.loads, filter(None, lines)) if e.get("name") == "backlog"]
+
+
 def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch):
     flow["fail"] = False
     monkeypatch.setattr(weekly, "ready", lambda settings: True)
@@ -1095,6 +1098,28 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     ]
     assert got == [None, 10, None, 10, None]
     assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
+    # 只有真的開始評估的三次會留下執行紀錄，沒事做的檢查不記。
+    assert _noted_backlog(settings) == ["start", "end"] * 3
+
+
+def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monkeypatch):
+    flow["fail"] = False
+    settings.backlog.fast = True
+    monkeypatch.setattr(weekly, "ready", lambda settings: True)
+    counts = [50, 50, 50, 0, 50, 0]
+    monkeypatch.setattr(
+        backlog,
+        "evaluate",
+        lambda *a: {"evaluated": counts.pop(0), "limit": 0, "finish_on": "2099-01-05"},
+    )
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [1])
+    assert iterate.continue_backlog(settings) is None  # 今天還沒推薦
+    iterate.run_weekly(settings, "daily")
+    assert iterate.continue_backlog(settings) == 100  # 額度用完就停
+    assert saved_status(settings)["backlog"]["finish_on"] == "2099-01-05"
+    assert iterate.continue_backlog(settings) == 50  # 恢復後接著做
+    # 每一批都留下開始與結束：每日流程 1 批、第一次 3 批、恢復後 2 批。
+    assert _noted_backlog(settings) == ["start", "end"] * 6
 
 
 def test_backlog_stops_for_the_day_when_its_share_is_used(settings, flow, monkeypatch):
@@ -1211,6 +1236,7 @@ def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
 def test_expert_adds_papers_just_below_the_threshold(db, settings, monkeypatch):
     monkeypatch.setattr(expert, "_CONTRAST", 0)
     settings.llm.primary = "codex"
+    settings.daily.min_quality = 15
     ids = add_papers(db, 20)
 
     def daily(count):
@@ -1358,16 +1384,6 @@ def test_old_exploration_is_not_mistaken_for_a_rescue(db, settings):
     assert expert.rescued(db) == set()
 
 
-def test_status_tells_when_extra_reviews_failed(settings):
-    steps = {"recommend": {"result": 1}}
-    stats = {"reviewed": 15, "review_waiting": 10}
-    assert status._review(settings, steps, stats)["state"] == "ok"
-    stats |= {"review_more_error": "額度剩 9%", "review_more_code": "quota"}
-    entry = status._review(settings, steps, stats)
-    assert (entry["state"], entry["code"]) == ("partial", "quota")
-    assert "10 篇" in entry["message"] and "額度剩 9%" in entry["message"]
-
-
 def test_failed_coverage_check_never_affects_the_recommendation(settings, flow, monkeypatch):
     def check(*a):
         assert flow["recommend"] == 1  # 推薦已經完成
@@ -1382,3 +1398,109 @@ def test_failed_coverage_check_never_affects_the_recommendation(settings, flow, 
         assert coverage.due(db, settings)  # 明天再試
     step = saved_status(settings)["steps"]["coverage"]
     assert (step["state"], step["code"]) == ("failed", "network")
+
+
+def test_near_misses_use_the_same_scale_as_the_threshold(db, settings):
+    """讀過全文後平均低 0.8 分。摘要 16 分換算後未達 15.5，要算成只差一點，不能兩邊都不算。"""
+    settings.llm.primary = "codex"
+    ids = add_papers(db, 5)
+    for pid, extension in zip(ids, (9, 8, 7, 6, 5), strict=True):  # 17 到 13 分
+        result = {"relevance": 8, "novelty": 8, "extension": extension, "grounded": True}
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result)),
+        )
+    run = daily_run(db)
+    db.execute("UPDATE runs SET stats = json_set(stats, '$.abstract_shift', -0.8)")
+    assert expert._near_misses(db, settings, run) == ids[1:3]
+    # 讀過全文的直接用全文分數，不換算：17 分的摘要讀完全文剩 15 分，15 分的剩 12 分。
+    for pid, extension, reason in ((ids[0], 7, "全文理由"), (ids[2], 4, "x")):
+        result = {"relevance": 8, "novelty": 8, "extension": extension, "grounded": True}
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'deep', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result | {"reason_zh": reason, "evidence": []})),
+        )
+    assert expert._near_misses(db, settings, run) == [ids[1], ids[0]]
+    expert._recommend(db, settings, run, ids[0])
+    row = db.one("SELECT reason_zh FROM recommendations WHERE paper_id = ?", (ids[0],))
+    assert row["reason_zh"] == "全文理由"
+
+
+def test_old_settings_with_reviewer_still_work(tmp_path):
+    from autolit.core import load_settings
+
+    (tmp_path / "config.local.yaml").write_text("llm:\n  reviewer: null\n", encoding="utf-8")
+    assert load_settings(tmp_path).llm.expert is None
+
+
+class Named(FakeProvider):
+    def __init__(self, name, model):
+        super().__init__({})
+        self.name, self.model = name, model
+
+
+@pytest.fixture
+def experts(settings, monkeypatch):
+    settings.llm.expert = "antigravity"
+    settings.llm.models["antigravity"] = "neon"
+    settings.llm.expert_backups = ["antigravity/hydrogen", "ollama/local"]
+    monkeypatch.setattr(llm, "get_llm", lambda *a: Named("antigravity", "neon"))
+    monkeypatch.setattr(llm, "build", lambda s, name, model: Named(name, model))
+
+
+def called(db, now, model, days_ago, error=None, provider="antigravity"):
+    db.execute(
+        "INSERT INTO llm_calls (provider, model, purpose, ok, seconds, error, created_at) "
+        "VALUES (?, ?, 'expert', ?, 1, ?, ?)",
+        (provider, model, int(error is None), error,
+         f"{now - timedelta(days=days_ago):%Y-%m-%dT%H:%M:%SZ}"),
+    )  # fmt: skip
+
+
+def test_expert_changes_only_when_the_usual_one_stays_broken(db, settings, experts):
+    now = datetime(2027, 6, 30, tzinfo=UTC)
+
+    def chosen(at=now):
+        return expert.choose(db, settings, now=at).model
+
+    assert chosen() == "neon"
+    called(db, now, "neon", 5)
+    called(db, now, "neon", 1.5, "登入過期")
+    called(db, now, "neon", 0, "登入過期")
+    assert chosen() == "neon"  # 還不到兩天，可能只是暫時的
+    called(db, now, "neon", -1, "登入過期")
+    later = now + timedelta(days=1)
+    assert chosen(later) == "hydrogen"
+    # 每隔幾天再試一次原本的，成功後就換回來。
+    assert chosen(later + timedelta(days=8)) == "neon"
+    called(db, now, "hydrogen", -1, "登入過期")
+    called(db, now, "hydrogen", -4, "登入過期")
+    assert chosen(now + timedelta(days=4)) == "local"
+    called(db, now, "neon", -4)
+    assert chosen(now + timedelta(days=4)) == "neon"
+
+
+def test_expert_waits_for_quota_to_come_back(db, settings, experts):
+    now = datetime(2027, 6, 30, tzinfo=UTC)
+    for days_ago in range(7, -1, -1):
+        called(db, now, "neon", days_ago, "Gemini 每週額度剩 19%")
+    assert expert.choose(db, settings, now=now).model == "neon"
+
+
+def test_expert_works_without_the_usual_program(db, settings, experts, monkeypatch):
+    def gone(*args):
+        raise LLMError("找不到 Antigravity CLI")
+
+    monkeypatch.setattr(llm, "get_llm", gone)
+    assert expert.choose(db, settings).model == "hydrogen"
+    settings.llm.expert_backups = []
+    with pytest.raises(LLMError, match="找不到"):
+        expert.choose(db, settings)
+
+
+def test_backup_expert_does_not_judge_old_verdicts_again(settings, experts):
+    assert not expert._is_backup(settings, Named("antigravity", "neon"))
+    assert expert._is_backup(settings, Named("antigravity", "hydrogen"))
+    assert expert._is_backup(settings, Named("ollama", "local"))

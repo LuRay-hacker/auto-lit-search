@@ -1,13 +1,13 @@
 """AI 專家每天判斷新推薦的論文值不值得讀，讓迭代不必等使用者標記。
 
-專家使用複查模型，看不到系統的評分、排名，也不知道哪些是推薦的。
+專家和評分用不同的模型，看不到系統的評分、排名，也不知道哪些是推薦的。
 """
 
 from __future__ import annotations
 
 import json
 import random
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from autolit.core import (
@@ -16,6 +16,7 @@ from autolit.core import (
     LLMProvider,
     Paper,
     Settings,
+    activity,
     complete_and_log,
     get_papers,
     withdrawn_papers,
@@ -92,8 +93,60 @@ def judge(
         topic=settings.topics.description.strip(),
         papers=json.dumps(data, ensure_ascii=False, indent=1),
     )
-    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="expert").data
+    reply = complete_and_log(db, llm, prompt, SCHEMA, purpose="expert", papers=wanted).data
     return {item["id"]: item for item in reply["papers"] if item["id"] in wanted}
+
+
+# 同一個模型連續失敗這麼多天才改用備用的。額度用完會自己恢復，要等更久。
+_BROKEN, _DRAINED = timedelta(days=2), timedelta(days=8)
+# 改用備用模型後，每隔這麼久再試一次原本的。
+_PROBE = timedelta(days=7)
+
+
+def choose(db: Database, settings: Settings, *, now: datetime | None = None) -> LLMProvider:
+    """這次由哪個模型當專家。原本的只是暫時不能用時照樣回傳它，之後再補判斷。"""
+    from autolit import llm
+
+    options = [lambda: llm.get_llm(settings, "expert")]
+    for item in settings.llm.expert_backups:
+        name, model = item.split("/", 1)
+        options.append(lambda name=name, model=model: llm.build(settings, name, model))
+    first: LLMProvider | None = None
+    problem: LLMError | None = None
+    for option in options:
+        try:
+            provider = option()
+        except LLMError as exc:
+            problem = problem or exc
+            continue
+        first = first or provider
+        if not _broken(db, provider, now or datetime.now(UTC)):
+            return provider
+    if first is None:
+        raise problem or LLMError("沒有可用的 AI 專家")
+    return first
+
+
+def _broken(db: Database, provider: LLMProvider, now: datetime) -> bool:
+    """這個模型最近一次成功之後，是不是已經連續失敗好幾天。"""
+    rows = db.all(
+        "SELECT error, created_at FROM llm_calls WHERE purpose = 'expert' AND provider = :name "
+        "AND model = :model AND ok = 0 AND id > coalesce((SELECT max(id) FROM llm_calls "
+        "WHERE purpose = 'expert' AND provider = :name AND model = :model AND ok = 1), 0) "
+        "ORDER BY id",
+        {"name": provider.name, "model": provider.model},
+    )
+    if not rows:
+        return False
+    first, last = (datetime.fromisoformat(row["created_at"]) for row in (rows[0], rows[-1]))
+    drained = all("額度剩" in (row["error"] or "") for row in rows)
+    return last - first >= (_DRAINED if drained else _BROKEN) and now - last < _PROBE
+
+
+def _is_backup(settings: Settings, provider: LLMProvider) -> bool:
+    if f"{provider.name}/{provider.model}" in settings.llm.expert_backups:
+        return True
+    return provider.model != (settings.llm.models.get(provider.name) or provider.model)
 
 
 def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -> dict[str, Any]:
@@ -102,7 +155,7 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     # 先抽對照再補選，對照才是從當天所有沒推薦的新論文中隨機抽的。
     contrast = _contrast(db, settings, run_id, recommended)
     ids = recommended + contrast
-    near = _near_misses(db, settings)
+    near = _near_misses(db, settings, run_id)
     room = _room(db, settings, run_id)
     # 對照剛好抽到略低於門檻的也能補進推薦，但用途仍是 daily，對照統計才不會少掉它。
     lucky = [pid for pid in contrast if pid in near][:room]
@@ -110,7 +163,7 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     if rescue_stats(db)["active"]:
         rescue = [pid for pid in near if pid not in ids][: min(_RESCUE, room - len(lucky))]
     ids += rescue
-    if llm.model == (settings.llm.models.get(llm.name) or llm.model):
+    if not _is_backup(settings, llm):
         # 不同模型的寬嚴不同。換模型後分幾天重新判斷以前的論文，偏好才不會混用兩套標準。
         # 暫時改用備用模型時不做，避免來回重判。
         old = [pid for pid in _outdated(db, llm.model) if pid not in ids]
@@ -135,7 +188,8 @@ def judge_backlog(
         "WHERE m.purpose = 'backlog' AND f.created_at >= ?",
         (today,),
     )[0]
-    todo = backlog.to_judge(db, settings)[: max(0, settings.backlog.judge - done)]
+    most = max(settings.backlog.judge, budget.FAST_JUDGE if settings.backlog.fast else 0)
+    todo = backlog.to_judge(db, settings)[: max(0, most - done)]
     if len(todo) < least:
         return {"judged": 0, "worth_reading": 0, "asked": 0}
     limit = budget.within_quota(llm, len(todo), budget.EXPERT_COST)
@@ -161,6 +215,7 @@ def judge_and_save(
     rescued = 0
     judged = worth = 0
     error: LLMError | None = None
+    activity.plan(db, "expert", [p.id for p in papers])
     for start in range(0, len(papers), _BATCH):
         try:
             results = judge(db, settings, llm, papers[start : start + _BATCH])
@@ -292,14 +347,29 @@ def _room(db: Database, settings: Settings, run_id: int) -> int:
     return max(0, settings.daily.recommend - count)
 
 
-def _near_misses(db: Database, settings: Settings) -> list[int]:
-    """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。"""
-    score = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
+# 一篇論文目前採用的評估：有全文的用全文，否則用摘要。
+_BEST = (
+    "SELECT id FROM evaluations WHERE paper_id = {paper} AND provider = {provider} "
+    "AND stage IN ('deep', 'abstract') ORDER BY stage = 'deep' DESC, id DESC LIMIT 1"
+)
+
+
+def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
+    """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。
+
+    讀過全文的用全文分數。沒讀的，摘要分數要換算成推薦時用的尺度，才不會漏掉剛好落在中間的。
+    """
+    shift = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0]).get(
+        "abstract_shift", 0
+    )
+    score = (
+        "(json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension') "
+        "+ iif(e.stage = 'abstract', :shift, 0))"
+    )
     rows = db.all(
         f"""
         SELECT p.id FROM papers p JOIN evaluations e ON e.id = (
-            SELECT max(id) FROM evaluations
-            WHERE paper_id = p.id AND stage = 'abstract' AND provider = :provider
+            {_BEST.format(paper="p.id", provider=":provider")}
         )
         LEFT JOIN latest_feedback f ON f.paper_id = p.id
         WHERE p.backlog = 0 AND {score} >= :least AND {score} < :minimum
@@ -314,6 +384,7 @@ def _near_misses(db: Database, settings: Settings) -> list[int]:
         """,
         {
             "provider": settings.llm.primary,
+            "shift": shift,
             "least": settings.daily.min_quality - _RESCUE_MARGIN,
             "minimum": settings.daily.min_quality,
             "relevance": settings.funnel.min_relevance,
@@ -327,8 +398,7 @@ def _near_misses(db: Database, settings: Settings) -> list[int]:
 def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: int) -> None:
     """補進當天的推薦。不屬於任何排序版本，版本比較不會計入。"""
     row = db.one(
-        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
-        "AND provider = ? ORDER BY id DESC LIMIT 1",
+        f"SELECT result FROM evaluations WHERE id = ({_BEST.format(paper='?', provider='?')})",
         (paper_id, settings.llm.primary),
     )
     result = json.loads(row["result"])

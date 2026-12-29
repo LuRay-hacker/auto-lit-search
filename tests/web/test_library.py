@@ -104,7 +104,7 @@ def test_says_why_a_paper_was_not_recommended(client, db, settings, extra):
     assert "排隊等待評估" in why() and "沒有推薦</span>" not in why()
     evaluate(db, settings, extra, relevance=9, novelty=5)
     html = why()
-    assert "日摘要評估：摘要排名未進深讀名單" in html
+    assert "日摘要評估：依摘要評分後排名較後面" in html
     # 不能透露版本比較的內容。
     assert "舊原因" not in html and "版本比較" not in html
     db.execute(
@@ -145,7 +145,7 @@ def test_waiting_papers_are_not_called_rejected(client, db, settings, extra):
     evaluate(db, settings, extra, relevance=9, novelty=8)
     assert why().startswith("等待下次挑選")
     prefilter("與近 8 週推薦過度相似", "2099-01-01T00:00:00Z")
-    assert why().startswith("沒有推薦") and "過度相似" in why()
+    assert why().startswith("沒有推薦") and "幾乎相同" in why()
 
     # 舊論文只說有沒有列入精選。
     make_old(db, extra)

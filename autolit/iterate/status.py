@@ -20,7 +20,6 @@ STEPS = (
     "fetch",
     "versions",
     "recommend",
-    "review",
     "enrich",
     "expert",
     "follow_up",
@@ -52,16 +51,15 @@ def update(db: Database, settings: Settings, run_id: int, *, final: bool = False
     stats = json.loads(row["stats"])
     steps = stats.get("steps", {})
     old = stats.get("status") or {}
-    listed = _recommend_stats(db, steps, run_id)
     status = {
         "version": VERSION,
         "updated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "sources": _sources(settings, steps.get("fetch"), _unpublished_before(db, run_id)),
-        "steps": _steps(settings, steps, listed, finished=row["status"] == "done"),
+        "steps": _steps(settings, steps, finished=row["status"] == "done"),
         "quota": _quota(settings) if final else old.get("quota", []),
         "backlog": _backlog(db, settings, steps.get("backlog") or {}),
         "coverage": _coverage(db, settings, steps, old.get("coverage"), run_id, final=final),
-        "models": _models(settings) if final else old.get("models", []),
+        "models": _models(db, settings) if final else old.get("models", []),
     }
     db.execute(
         "UPDATE runs SET stats = json_set(stats, '$.status', json(?)) WHERE id = ?",
@@ -92,31 +90,15 @@ def _coverage(
     return json.loads(row["found"]) if row and row["found"] else None
 
 
-def _recommend_stats(db: Database, steps: dict[str, Any], run_id: int) -> dict[str, Any]:
-    """這次流程產生的推薦紀錄。推薦失敗時也讀得到已完成的部分。"""
-    listed = (steps.get("recommend") or {}).get("result")
-    row = db.one(
-        "SELECT stats FROM runs WHERE id = ?"
-        if listed
-        else "SELECT stats FROM runs WHERE kind = 'recommend' AND id > ? ORDER BY id DESC LIMIT 1",
-        (listed or run_id,),
-    )
-    return json.loads(row["stats"]) if row else {}
-
-
 def _entry(state: str, code: str | None = None, message: str | None = None) -> dict[str, Any]:
     return {"state": state, "code": code, "message": message}
 
 
-def _steps(
-    settings: Settings, steps: dict[str, Any], listed: dict[str, Any], *, finished: bool
-) -> dict[str, Any]:
+def _steps(settings: Settings, steps: dict[str, Any], *, finished: bool) -> dict[str, Any]:
     out = {}
     for name in STEPS:
         step = steps.get(name)
-        if name == "review":
-            out[name] = _review(settings, steps, listed)
-        elif step is None and name in ("backup", "notify") and finished:
+        if step is None and name in ("backup", "notify") and finished:
             out[name] = _entry("pending")
         elif step is None:
             out[name] = _absent(settings, name, finished)
@@ -128,27 +110,11 @@ def _steps(
 
 
 def _absent(settings: Settings, name: str, finished: bool) -> dict[str, Any]:
-    if name == "expert" and not settings.llm.reviewer:
-        return _entry("skipped", "not_configured", "沒有設定複查模型")
+    if name == "expert" and not settings.llm.expert:
+        return _entry("skipped", "not_configured", "沒有設定 AI 專家")
     if finished:
         return _entry("skipped", "not_due", "這次不需要執行")
     return _entry("pending")
-
-
-def _review(settings: Settings, steps: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
-    if not settings.llm.reviewer:
-        return _entry("skipped", "not_configured", "沒有設定複查模型")
-    if error := listed.get("review_error"):
-        return _entry("failed", listed.get("review_code", "model"), error)
-    if "result" not in steps.get("recommend", {}):
-        return _entry("pending")
-    if "reviewed" not in listed:
-        return _entry("failed", "not_configured", "無法啟動複查工具，這次沒有複查")
-    if error := listed.get("review_more_error"):
-        waiting = listed.get("review_waiting", 0)
-        message = f"還有 {waiting} 篇達標的論文沒複查，留到隔天：{error}"
-        return _entry("partial", listed.get("review_more_code", "model"), message)
-    return _entry("ok")
 
 
 def _partial(settings: Settings, name: str, result: Any) -> dict[str, Any] | None:
@@ -256,7 +222,7 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
     from autolit import llm
 
     out = []
-    for role in ("primary", "reviewer"):
+    for role in ("primary", "expert"):
         if not getattr(settings.llm, role):
             continue
         try:
@@ -276,17 +242,24 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
     return out
 
 
-def _models(settings: Settings) -> list[dict[str, Any]]:
+def _models(db: Database, settings: Settings) -> list[dict[str, Any]]:
     """各角色目前使用的模型、是不是備用的，以及有沒有還沒看過的新模型。"""
     from autolit import llm
+    from autolit.iterate import expert
 
     out = []
-    for role in ("primary", "reviewer"):
-        if getattr(settings.llm, role):
-            try:
-                out.append({"role": role} | llm.model_status(settings, llm.get_llm(settings, role)))
-            except LLMError:
-                continue
+    for role in ("primary", "expert"):
+        if not (name := getattr(settings.llm, role)):
+            continue
+        try:
+            used = expert.choose(db, settings) if role == "expert" else llm.get_llm(settings, role)
+        except LLMError:
+            continue
+        entry = {"role": role} | llm.model_status(settings, used)
+        if role == "expert" and used.name != name:
+            # 換成其他來源的備用模型。
+            entry |= {"configured": settings.llm.models.get(name) or name, "fallback": True}
+        out.append(entry)
     return out
 
 
@@ -294,5 +267,8 @@ def _backlog(db: Database, settings: Settings, step: dict[str, Any]) -> dict[str
     from autolit.ranking import backlog
 
     code = step.get("code") or (step.get("result") or {}).get("code")
-    limit = (step.get("result") or {}).get("limit")
-    return backlog.progress(db, settings, settings.llm.primary, limit) | {"code": code}
+    result = step.get("result") or {}
+    state = backlog.progress(
+        db, settings, settings.llm.primary, result.get("limit"), result.get("finish_on")
+    )
+    return state | {"code": code}

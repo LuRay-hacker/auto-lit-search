@@ -8,15 +8,19 @@ from typing import Any
 
 from autolit.core import Database, LLMError, LLMProvider, Settings
 from autolit.core.day import day_start
+from autolit.llm.quota import MIN_REMAINING
 
 # 至少留這麼多額度給使用者。
 LEAVE = 0.2
 # 整個系統一週最多用掉多少。超過時放慢舊論文，不影響新論文。
 WEEKLY_CAP = 0.5
-# 實測每篇約用掉的額度，取較高的估計。2026-12-28：47 篇摘要用掉每週 2%，12 篇全文 3%。
-DEEP_COST = {"5 小時": 0.03, "每週": 0.0035}
-ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0005}
+# 實測每篇約用掉的額度，取較高的估計。2026-12-29：350 篇摘要平均約每週 0.029%、5 小時 0.19%，
+# 可能含其他用量；5 篇全文約用掉每週 2%、5 小時 11%。
+DEEP_COST = {"5 小時": 0.03, "每週": 0.0045}
+ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0003}
 EXPERT_COST = {"5 小時": 0.001, "每週": 0.0003}
+# 全速時每天請專家判斷的舊論文上限。實際篇數仍依 Gemini 的剩餘額度縮減。
+FAST_JUDGE = 150
 
 
 # 重置後幾天內，也參考上一週的用量。
@@ -24,9 +28,13 @@ _EARLY = 3
 
 
 def within_quota(
-    llm: LLMProvider, wanted: int, cost: dict[str, float], reserved: dict[str, float] | None = None
+    llm: LLMProvider,
+    wanted: int,
+    cost: dict[str, float],
+    reserved: dict[str, float] | None = None,
+    leave: float = LEAVE,
 ) -> int:
-    """剩餘額度夠做幾篇。reserved 是同一天其他工作還要用的額度。
+    """剩餘額度夠做幾篇。reserved 是同一天其他工作還要用的額度，leave 是至少要留下的。
 
     查不到額度時不縮減，由模型層決定要不要停止。
     """
@@ -38,7 +46,7 @@ def within_quota(
         name = next((name for name in cost if name in window.name), None)
         if name is None:
             continue
-        spare = window.remaining - LEAVE
+        spare = window.remaining - leave
         if "每週" in window.name and window.resets_at:
             # 平均分給重置前的每一天，避免前幾天就用完。
             spare /= max(1, (window.resets_at - datetime.now(UTC)).total_seconds() / 86400)
@@ -50,7 +58,77 @@ def within_quota(
 def new_papers_daily(settings: Settings) -> float:
     """每天的新論文最多用掉多少每週額度。"""
     daily = settings.daily
-    return daily.evaluate * ABSTRACT_COST["每週"] + daily.deep * DEEP_COST["每週"]
+    return daily.evaluate * ABSTRACT_COST["每週"] + _others(daily) * DEEP_COST["每週"]
+
+
+def leave(db: Database, settings: Settings, provider: str) -> float:
+    """處理新論文時至少要留下多少額度。
+
+    全速看舊論文的那一週，額度本來就會用到很低，不能再替使用者留 20%，否則新論文會讀不到全文。
+    """
+    if not settings.backlog.fast or provider != settings.llm.primary:
+        return LEAVE
+    recent = db.one(
+        "SELECT EXISTS (SELECT 1 FROM evaluations e JOIN papers p ON p.id = e.paper_id "
+        "WHERE p.backlog = 1 AND e.stage = 'abstract' AND e.provider = ? "
+        "AND e.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days'))",
+        (provider,),
+    )[0]
+    return MIN_REMAINING if recent else LEAVE
+
+
+def fast_share(
+    settings: Settings, llm: LLMProvider, remaining: int, now: datetime | None = None
+) -> dict[str, Any] | None:
+    """全速時，現在還可以評估幾篇舊論文，以及預計看完的日期。沒有每週額度的資料時回傳 None。
+
+    count 受兩個時段限制，week 只看每週的。每週留下重置前每天的新論文，
+    5 小時的只有在明天的流程開始前不會重置時，才需要替新論文留。
+    """
+    now = now or datetime.now(UTC)
+    try:
+        windows = llm.quota() if hasattr(llm, "quota") else []
+    except LLMError:
+        return None
+    found = {
+        name: next((w for w in windows if name in w.name and w.resets_at), None)
+        for name in ABSTRACT_COST
+    }
+    weekly, short = found["每週"], found["5 小時"]
+    if weekly is None:
+        return None
+    tomorrow = day_start(now) + timedelta(days=1)
+    later = max(0, math.ceil((weekly.resets_at - tomorrow).total_seconds() / 86400))
+    spare = weekly.remaining - MIN_REMAINING - later * _new_papers("每週", settings)
+    week = max(0, int(spare / ABSTRACT_COST["每週"] + 1e-9))
+    count = week
+    if short is not None:
+        keep = _new_papers("5 小時", settings) if short.resets_at > tomorrow else 0.0
+        spare = short.remaining - MIN_REMAINING - keep
+        count = min(count, max(0, int(spare / ABSTRACT_COST["5 小時"] + 1e-9)))
+    return {"count": count, "week": week, "finish": _fast_finish(settings, weekly, week, remaining)}
+
+
+def _fast_finish(settings: Settings, weekly: Any, week: int, remaining: int) -> datetime:
+    """這次重置前看不完的，之後每週都用同樣的方式接著看。每天最多看滿三個 5 小時時段。"""
+    daily = 3 * (1 - MIN_REMAINING) / ABSTRACT_COST["5 小時"]
+    full = 1 - MIN_REMAINING - 7 * _new_papers("每週", settings)
+    each = max(1.0, full / ABSTRACT_COST["每週"])
+    if remaining <= week:
+        return datetime.now(UTC) + timedelta(days=remaining / daily)
+    weeks, rest = divmod(remaining - week, each)
+    return weekly.resets_at + timedelta(days=7 * weeks + rest / daily)
+
+
+def _new_papers(window: str, settings: Settings) -> float:
+    """新論文積壓時，一天最多用掉多少額度。"""
+    daily = settings.daily
+    return daily.evaluate_most * ABSTRACT_COST[window] + _others(daily) * DEEP_COST[window]
+
+
+def _others(daily: Any) -> int:
+    # 除了讀全文，每天還有一次追蹤（follow_up），用量和讀一篇全文差不多。
+    return daily.deep + 1
 
 
 def old_papers_today(

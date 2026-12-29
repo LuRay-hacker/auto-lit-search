@@ -9,7 +9,7 @@ from autolit.iterate import learning
 
 
 def compare_models(
-    db: Database, settings: Settings, roles: tuple[str, ...] = ("primary", "reviewer")
+    db: Database, settings: Settings, roles: tuple[str, ...] = ("primary", "expert")
 ) -> dict[str, Any]:
     """讓每個模型評估同一批標記過的論文。已評估過的不重複呼叫。"""
     from autolit import llm
