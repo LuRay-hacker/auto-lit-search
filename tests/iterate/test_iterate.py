@@ -1059,6 +1059,14 @@ def test_solved_direction_is_rechecked_once_a_week(settings, flow, monkeypatch):
     assert calls == [1, 1]
 
 
+def _noted_backlog(settings):
+    lines = "".join(
+        path.read_text(encoding="utf-8")
+        for path in (settings.data_dir / "activity").glob("*/events.jsonl")
+    ).splitlines()
+    return [e["state"] for e in map(json.loads, filter(None, lines)) if e.get("name") == "backlog"]
+
+
 def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch):
     flow["fail"] = False
     monkeypatch.setattr(weekly, "ready", lambda settings: True)
@@ -1085,12 +1093,7 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     assert got == [None, 10, None, 10, None]
     assert saved_status(settings)["steps"]["backlog"]["state"] == "ok"
     # 只有真的開始評估的三次會留下執行紀錄，沒事做的檢查不記。
-    lines = "".join(
-        path.read_text(encoding="utf-8")
-        for path in (settings.data_dir / "activity").glob("*/events.jsonl")
-    ).splitlines()
-    noted = [e for e in map(json.loads, filter(None, lines)) if e.get("name") == "backlog"]
-    assert [e["state"] for e in noted] == ["start", "end"] * 3
+    assert _noted_backlog(settings) == ["start", "end"] * 3
 
 
 def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monkeypatch):
@@ -1109,6 +1112,8 @@ def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monke
     assert iterate.continue_backlog(settings) == 100  # 額度用完就停
     assert saved_status(settings)["backlog"]["finish_on"] == "2099-01-05"
     assert iterate.continue_backlog(settings) == 50  # 恢復後接著做
+    # 每一批都留下開始與結束：每日流程 1 批、第一次 3 批、恢復後 2 批。
+    assert _noted_backlog(settings) == ["start", "end"] * 6
 
 
 def test_backlog_stops_for_the_day_when_its_share_is_used(settings, flow, monkeypatch):

@@ -223,3 +223,23 @@ def test_reasons_never_look_like_they_reached_the_bar():
     )
     assert plain("複查後主題相關度 3，低於門檻").startswith("第二個 AI 也評分後，和主題")
     assert plain("以後新增的原因") == "以後新增的原因"
+
+
+def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
+    seed_demo(db)
+    run_id = _run(db)
+    # 額度用完後的檢查沒有事做，資料庫只留下最後這次的 0 篇。
+    stats = {"steps": {"backlog": {"result": {"evaluated": 0}}}}
+    db.execute(
+        "UPDATE runs SET status = 'done', finished_at = started_at, stats = ? WHERE id = ?",
+        (json.dumps(stats), run_id),
+    )
+    for papers in ([1, 2], [3], []):
+        _step(settings, run_id, "backlog", "start")
+        if papers:
+            complete_and_log(db, Model(), "p", {}, purpose="abstract", papers=papers)
+        _step(settings, run_id, "backlog", "end")
+    page = client.get(f"/activity/runs/{run_id}").text
+    assert page.count("<span>評估舊論文</span>") == 1
+    assert "評估 3 篇舊論文" in page and "分 2 批" in page
+    assert "評估 3 篇舊論文" in client.get("/activity").text
