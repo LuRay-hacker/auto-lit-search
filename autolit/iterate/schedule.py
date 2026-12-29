@@ -86,6 +86,7 @@ def run_powershell(script: str, **values: str) -> str:
         encoding="utf-8",
         errors="replace",
         timeout=60,
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
     if done.returncode != 0:
         raise RuntimeError(f"Windows 指令執行失敗：{done.stderr.strip()[:300]}")

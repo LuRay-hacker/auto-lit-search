@@ -62,6 +62,8 @@ def kill_tree(process: subprocess.Popen) -> None:
             ["taskkill", "/F", "/T", "/PID", str(process.pid)],
             capture_output=True,
             check=False,
+            # 背景執行時沒有主控台，不加這個會跳出一閃就消失的視窗。
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
     process.kill()
     process.wait()
