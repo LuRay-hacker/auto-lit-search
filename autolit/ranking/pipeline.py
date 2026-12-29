@@ -216,7 +216,7 @@ def _drop_weak(ranking: _Ranking, results: Results, minimum: float) -> dict[int,
 
 
 def _too_low(quality: float, minimum: float) -> str:
-    return f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum:g}"
+    return f"新穎加延伸空間 {round(quality, 2):g} 分，未達每日推薦門檻 {minimum:g}"
 
 
 def _quality(result: dict[str, Any]) -> float:
