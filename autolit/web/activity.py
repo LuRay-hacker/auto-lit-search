@@ -271,7 +271,7 @@ def _outcome(db: Database, run: Any, name: str, entry: dict[str, Any], picked: A
     if name == "recommend" and picked:
         stats = json.loads(picked["stats"])
         parts = [
-            (stats.get("prefilter"), "{} 篇進入候選"),
+            (stats.get("prefilter"), "{:,} 篇進入候選"),
             (stats.get("deep_read"), "讀了 {} 篇全文"),
             (stats.get("recommended"), "推薦 {} 篇"),
         ]
@@ -290,7 +290,7 @@ def _outcome(db: Database, run: Any, name: str, entry: dict[str, Any], picked: A
         return ""
     if name == "fetch":
         reports = [result.get("cloud") or {}, result.get("direct") or {}]
-        return f"新收錄 {sum(r.get('inserted', 0) for r in reports)} 篇論文"
+        return f"新收錄 {sum(r.get('inserted', 0) for r in reports):,} 篇論文"
     if name == "expert" and "judged" in result:
         return f"判斷 {result['judged']} 篇，{result.get('worth_reading', 0)} 篇值得讀"
     if name == "tools":
@@ -547,15 +547,15 @@ def _backlog_done(db: Database, run: Any) -> tuple[int, int]:
 
 def _backlog_text(db: Database, run: Any) -> str:
     papers, judged = _backlog_done(db, run)
-    text = f"評估 {papers} 篇舊論文"
-    return f"{text}，AI 專家判斷 {judged} 篇" if judged else text
+    text = f"評估 {papers:,} 篇舊論文"
+    return f"{text}，AI 專家判斷 {judged:,} 篇" if judged else text
 
 
 def _backlog_words(results: set[tuple[str, int]]) -> str:
     """一批或一小時的實際結果。"""
     judged = sum(name == "expert" for name, _ in results)
     words = [
-        f"{label} {n} 篇"
+        f"{label} {n:,} 篇"
         for label, n in (("評估", len(results) - judged), ("AI 專家判斷", judged))
         if n
     ]
@@ -567,7 +567,7 @@ def _tally(step: dict[str, Any]) -> str:
     for call in step["calls"]:
         if call["state"] == "ok":
             count[call["label"]] += len(call["papers"])
-    return "，".join(f"{label} {n} 篇" for label, n in count.items())
+    return "，".join(f"{label} {n:,} 篇" for label, n in count.items())
 
 
 def _why(code: str) -> tuple[str, str]:

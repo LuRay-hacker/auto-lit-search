@@ -14,6 +14,7 @@ from autolit.core.llm import LLMResult
 from autolit.iterate.weekly import exclusive
 from autolit.ranking import backlog
 from autolit.web import activity
+from autolit.web.app import _duration
 
 from .conftest import make_old, seed_demo
 
@@ -228,13 +229,27 @@ def test_reasons_never_look_like_they_reached_the_bar():
     assert plain("以後新增的原因") == "以後新增的原因"
 
 
+NOON = datetime(2026, 12, 20, 12, 0).astimezone()
+
+
+@pytest.fixture
+def noon(monkeypatch):
+    """紀錄的時間固定在中午。用真正的時間時，剛好跨秒就會對不上資料庫的結果。"""
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOON.astimezone(tz) if tz else NOON.replace(tzinfo=None)
+
+    monkeypatch.setattr(recorder, "datetime", Clock)
+
+
 def _backlog_day(db, evaluated=5):
     """今天的每日流程已結束，之後分批看了幾篇舊論文。資料庫只留下最後一批的篇數。"""
     seed_demo(db)
-    now = datetime.now(UTC)
     stats = {"steps": {"fetch": {"result": {}}, "backlog": {"result": {"evaluated": 2}}}}
     # 和正式資料相同，流程的時間只到秒。
-    at = f"{now:%Y-%m-%dT%H:%M:%SZ}"
+    at = f"{NOON.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
     run_id = db.execute(
         "INSERT INTO runs (kind, depth, status, started_at, finished_at, stats) "
         "VALUES ('daily', 'full', 'done', ?, ?, ?)",
@@ -267,11 +282,11 @@ def _shows_total(client, run_id):
     return page
 
 
-def test_backlog_total_without_any_record(client, db):
+def test_backlog_total_without_any_record(client, db, noon):
     _shows_total(client, _backlog_day(db))
 
 
-def test_backlog_total_when_records_start_midway(client, settings, db):
+def test_backlog_total_when_records_start_midway(client, settings, db, noon):
     run_id = _backlog_day(db)
     _batch(settings, db, run_id, [5])
     page = _shows_total(client, run_id)
@@ -280,17 +295,17 @@ def test_backlog_total_when_records_start_midway(client, settings, db):
     assert page.index("<span>抓取論文</span>") < page.index("<span>評估舊論文</span>")
 
 
-def test_backlog_total_after_records_are_deleted(client, settings, db):
+def test_backlog_total_after_records_are_deleted(client, settings, db, noon):
     run_id = _backlog_day(db)
     _batch(settings, db, run_id, [1, 2, 3, 4, 5])
     _shows_total(client, run_id)
-    later = datetime.now().date() + timedelta(days=recorder.KEEP_DAYS + 1)
+    later = NOON.date() + timedelta(days=recorder.KEEP_DAYS + 1)
     recorder.prune(activity.folder(settings), today=later)
     assert not activity.events(settings)
     _shows_total(client, run_id)
 
 
-def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
+def test_many_backlog_batches_are_shown_as_one_step(client, settings, db, noon):
     run_id = _backlog_day(db)
     # 第二批的 AI 漏回一篇，交給它的篇數比完成的多。最後一次檢查時額度用完，沒有事做。
     for papers in ([1, 2, 3], [4, 5, 6], []):
@@ -302,7 +317,7 @@ def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
 def test_backlog_total_follows_the_existing_rule(settings, db):
     run_id = _backlog_day(db)
     run = db.one("SELECT * FROM runs WHERE id = ?", (run_id,))
-    today = day_of(datetime.now(UTC))
+    today = day_of(NOON)
     assert activity._backlog_done(db, run)[0] == backlog.evaluated_on(db, "codex", today) == 5
 
 
@@ -415,3 +430,13 @@ def test_every_step_and_purpose_has_a_chinese_name():
     assert {"abstract", "expert", "update_check"} <= purposes and {"tools", "fetch"} <= names
     for label in [*map(activity.step_label, names), *(activity.PURPOSES[p] for p in purposes)]:
         assert re.search(r"[\u4e00-\u9fff]", label), label
+
+
+def test_durations_stay_on_one_line_and_skip_zeros():
+    found = [_duration(s).replace("\u00a0", "~") for s in (0.4, 42, 90, 300, 3600, 3725)]
+    assert found == ["不到 1 秒", "42~秒", "1~分~30~秒", "5~分", "1~小時", "1~小時~2~分"]
+
+
+def test_large_counts_use_thousands_separators():
+    results = {("abstract", pid) for pid in range(1234)}
+    assert activity._backlog_words(results) == "評估 1,234 篇"
