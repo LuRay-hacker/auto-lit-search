@@ -72,7 +72,7 @@ def _fetch(ctx: Context) -> Batch:
 def submitted(http: Http, settings: Settings, since: date, until: date) -> list[Record]:
     """分類中指定日期的全部論文，不套用主題規則。until 要是幾天前，內容才不會再變。"""
     ctx = Context(settings, http, lambda job: since, until)
-    return search(http, build_query(ctx, since, until), max_age=_PAST_AGE)
+    return search(http, build_query(ctx, since, until), max_age=_PAST_AGE, empty=False)
 
 
 def build_query(ctx: Context, since: date, until: date) -> str:
@@ -90,8 +90,13 @@ def lookup(http: Http, ids: list[str]) -> list[Record]:
     return records
 
 
-def search(http: Http, query: str, *, keep: bool = True, max_age: timedelta = DAY) -> list[Record]:
-    """取回查詢的全部結果。頁數不齊時視為失敗，不當成「沒有更多論文」。"""
+def search(
+    http: Http, query: str, *, keep: bool = True, max_age: timedelta = DAY, empty: bool = True
+) -> list[Record]:
+    """取回查詢的全部結果。頁數不齊時視為失敗，不當成「沒有更多論文」。
+
+    empty 為 False 時，一篇都沒有也視為失敗，而且不存快取，下次會重新連線。
+    """
     records: dict[str, Record] = {}
     start, total = 0, 1
     while start < total:
@@ -102,16 +107,18 @@ def search(http: Http, query: str, *, keep: bool = True, max_age: timedelta = DA
             "sortBy": "submittedDate",
             "sortOrder": "ascending",
         }
-        body = http.get(API, params, max_age=max_age, check=_check_page(start), keep=keep)
+        body = http.get(API, params, max_age=max_age, check=_check_page(start, empty), keep=keep)
         total, page, size = parse_feed(body)
         records.update((record.external_id, record) for record in page)
         start += size
     return list(records.values())
 
 
-def _check_page(start: int):
+def _check_page(start: int, empty: bool):
     def check(body: bytes) -> None:
         total, _, size = parse_feed(body)
+        if not total and not empty:
+            raise SourceError("arXiv 沒有回傳任何論文")
         if size == 0 and start < total:
             raise SourceError(f"arXiv 結果不完整：共 {total} 篇，第 {start} 篇起是空頁")
 

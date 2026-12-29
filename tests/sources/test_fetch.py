@@ -176,6 +176,16 @@ def test_weekly_list_continues_from_the_missing_page(settings, web):
     assert [r.external_id for r in found] == ["2612.00001", "2612.00002"] and asked == ["1"]
 
 
+def test_weekly_list_never_remembers_an_empty_answer(settings, web):
+    routes, _ = web
+    days = date(2026, 12, 20), date(2026, 12, 26)
+    routes["export.arxiv.org"] = feed()
+    with pytest.raises(SourceError, match="沒有回傳"):
+        sources.submitted(settings, *days)
+    routes["export.arxiv.org"] = feed(entry(), entry("2612.00002"))
+    assert len(sources.submitted(settings, *days)) == 2
+
+
 def test_arxiv_record():
     comment = "<arxiv:comment>Accepted at SIGIR 2026. https://github.com/a/b.</arxiv:comment>"
     _, [record], _ = arxiv.parse_feed(feed(entry(extra=comment)))
