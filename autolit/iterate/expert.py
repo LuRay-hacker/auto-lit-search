@@ -1,6 +1,6 @@
 """AI 專家每天判斷新推薦的論文值不值得讀，讓迭代不必等使用者標記。
 
-專家使用複查模型，看不到系統的評分、排名，也不知道哪些是推薦的。
+專家和評分用不同的模型，看不到系統的評分、排名，也不知道哪些是推薦的。
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     # 先抽對照再補選，對照才是從當天所有沒推薦的新論文中隨機抽的。
     contrast = _contrast(db, settings, run_id, recommended)
     ids = recommended + contrast
-    near = _near_misses(db, settings)
+    near = _near_misses(db, settings, run_id)
     room = _room(db, settings, run_id)
     # 對照剛好抽到略低於門檻的也能補進推薦，但用途仍是 daily，對照統計才不會少掉它。
     lucky = [pid for pid in contrast if pid in near][:room]
@@ -293,8 +293,14 @@ def _room(db: Database, settings: Settings, run_id: int) -> int:
     return max(0, settings.daily.recommend - count)
 
 
-def _near_misses(db: Database, settings: Settings) -> list[int]:
-    """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。"""
+def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
+    """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。
+
+    沒讀全文的，分數要換算成推薦時用的尺度，才不會漏掉剛好落在中間的。
+    """
+    shift = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0]).get(
+        "abstract_shift", 0
+    )
     score = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
     rows = db.all(
         f"""
@@ -315,8 +321,8 @@ def _near_misses(db: Database, settings: Settings) -> list[int]:
         """,
         {
             "provider": settings.llm.primary,
-            "least": settings.daily.min_quality - _RESCUE_MARGIN,
-            "minimum": settings.daily.min_quality,
+            "least": settings.daily.min_quality - _RESCUE_MARGIN - shift,
+            "minimum": settings.daily.min_quality - shift,
             "relevance": settings.funnel.min_relevance,
             "similar": TOO_SIMILAR,
         },

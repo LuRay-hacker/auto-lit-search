@@ -169,8 +169,6 @@ def _finished_runs(db: Database) -> list[dict[str, Any]]:
                 # 較早的紀錄沒有這兩個數字，保留 None，不當成 0。
                 "new_arxiv": stats.get("new_arxiv"),
                 "new_waiting": stats.get("new_waiting"),
-                "review_error": stats.get("review_error"),
-                "review_waiting": stats.get("review_waiting"),
                 "date": day_of(_local(finished)),
                 # 以整份清單使用的版本判斷，不逐篇查版本，避免透露是哪一版選的。
                 "label": _ranked_label(row["params"]),
@@ -274,7 +272,6 @@ def _section(
         "date": day,
         "moved": len(old),
         "full": len(full),
-        "full_unreviewed": library.unreviewed(db, full),
         "runs": ",".join(str(run["id"]) for run in runs),
         "ran": bool(runs),
         "cards": cards,
@@ -284,7 +281,6 @@ def _section(
         "no_new": bool(cards) and all(run["new_arxiv"] == 0 for run in runs) and arxiv == {"ok"},
         # 當天只要有一次成功，就會從上次成功的日期補齊。
         "fetch_failed": "failed" in arxiv and "ok" not in arxiv,
-        "unreviewed": any(run["review_error"] for run in runs),
     }
 
 

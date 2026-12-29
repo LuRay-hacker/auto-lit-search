@@ -143,7 +143,7 @@ def test_unknown_or_missing_role(settings):
 
 
 @pytest.mark.live
-@pytest.mark.parametrize("role", ["primary", "reviewer"])
+@pytest.mark.parametrize("role", ["primary", "expert"])
 def test_real_long_prompt(db, settings, role, monkeypatch):
     """實際呼叫一次。提示超過 Windows 命令列上限，確認長文可以送達。"""
     from autolit.core import load_settings

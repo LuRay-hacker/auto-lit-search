@@ -107,16 +107,14 @@ uv run autolit recommend</pre>
 {% if section.fetch_failed %}<p class="day-note weak">{{ day_name }}的 arXiv 沒有抓取成功，可能漏掉新論文。{% if section.cards %}以下是先前收錄、現在才評估的新論文。{% endif %}</p>{% endif %}
 {% if section.no_new %}<p class="day-note">{{ day_name }}沒有新的 arXiv 論文，以下是先前收錄、現在才評估的新論文。</p>{% endif %}
 {% if section.date == run.date and run.new_waiting %}<p class="day-note">還有 {{ run.new_waiting }} 篇新論文排在之後幾天評估。</p>{% endif %}
-{% if section.date == run.date and run.review_waiting %}<p class="day-note">還有 {{ run.review_waiting }} 篇達標的論文留到隔天複查。</p>{% endif %}
 {% endif %}
-{% if section.unreviewed and not (health and health.review_day == section.date) %}<p class="day-note weak">{{ day_name if merged else "這份清單" }}{% if merged %}有推薦{% endif %}沒有經過第二個模型複查，分數只來自第一個模型。</p>{% endif %}
 {% for group in section.groups %}
 {% if section.groups | length > 1 or group.kind == "rejected" %}<h3 class="group">{% if group.kind == "top" %}{{ "今天" if merged and section.date == today else "" }}先讀這 {{ group.cards | length }} 篇{% elif group.kind == "rest" %}其餘 {{ group.cards | length }} 篇{% else %}AI 專家認為不值得讀 {{ group.cards | length }} 篇{% endif %}</h3>{% endif %}
 <div class="cards {{ "lead" if group.kind == "top" else group.kind }}">{% for c in group.cards %}{{ card(c, group.kind) }}{% endfor %}</div>
 {% else %}
 <p class="none">{% if not section.ran %}今天的推薦還沒產生。{% else %}{{ day_name }}沒有達到門檻的新論文。{% endif %}</p>
 {% endfor %}
-{% if section.full %}<p class="day-note">另有 {{ section.full }} 篇也達到推薦門檻，但{{ "今天" if merged and section.date == today else "當天" }}名額已滿{% if section.full_unreviewed == section.full %}，還沒由第二個模型複查{% elif section.full_unreviewed %}，其中 {{ section.full_unreviewed }} 篇還沒由第二個模型複查{% endif %}。<a href="/library?list=full&amp;runs={{ section.runs }}">查看這 {{ section.full }} 篇</a></p>{% endif %}
+{% if section.full %}<p class="day-note">另有 {{ section.full }} 篇也達到推薦門檻，但{{ "今天" if merged and section.date == today else "當天" }}名額已滿。<a href="/library?list=full&amp;runs={{ section.runs }}">查看這 {{ section.full }} 篇</a></p>{% endif %}
 {% if merged and section.cards %}</details>{% endif %}
 {% endfor %}
 {# 沒有提醒時放在最後，讓論文先出現。 #}

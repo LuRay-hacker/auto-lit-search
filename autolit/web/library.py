@@ -145,15 +145,6 @@ def full(db: Database, run_ids: list[int]) -> list[int]:
     return list(dict.fromkeys(row["paper_id"] for row in rows))
 
 
-def unreviewed(db: Database, paper_ids: list[int]) -> int:
-    """其中幾篇還沒由第二個模型複查，評分只來自第一個模型。"""
-    return db.one(
-        "SELECT count(*) FROM json_each(?) WHERE value NOT IN "
-        "(SELECT paper_id FROM evaluations WHERE stage = 'review')",
-        (json.dumps(paper_ids),),
-    )[0]
-
-
 def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
     clauses, values = ["1"], filters.model_dump()
     if query := filters.q.strip():
@@ -447,8 +438,7 @@ def _daily_result(db: Database, paper_id: int) -> tuple[str, str]:
     # 原因裡的「今天」是指評估當天，所以要附上日期。
     day = day_of(datetime.fromisoformat(rows[stage]["started_at"]))
     if rows[stage]["reason"] == pipeline.SLOTS_FULL:
-        more = "，還沒由第二個模型複查" if unreviewed(db, [paper_id]) else ""
-        return "沒有推薦", f"{day.month} 月 {day.day} 日{pipeline.SLOTS_FULL}{more}"
+        return "沒有推薦", f"{day.month} 月 {day.day} 日{pipeline.SLOTS_FULL}"
     where = f"{day.month} 月 {day.day} 日{STAGES[stage]}"
     if rows[stage]["kept"]:
         return "沒有推薦", f"{where}通過，但那次流程沒有完成"

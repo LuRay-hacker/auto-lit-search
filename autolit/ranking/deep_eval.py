@@ -1,4 +1,4 @@
-"""深讀：每篇讀全文，並與資料庫中相近的既有論文比較；再由另一個模型複查。"""
+"""深讀：每篇讀全文，並與資料庫中相近的既有論文比較。"""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from autolit.ranking.abstract_eval import (
 MAX_CHARS = 60_000
 _TAIL_CHARS = 15_000
 _NEIGHBOR_CHARS = 1_200
-_REVIEW_BATCH = 6
 
 _RUBRIC = """relevance（0–10 整數）：與研究主題的關係。6 分以上代表方法或發現可直接用在主題上。
 
@@ -84,25 +83,6 @@ _PROMPT = (
 """
 )
 
-_REVIEW_PROMPT = (
-    """你是獨立複查的論文審查員。另一位審查員已讀過全文（少數只有摘要）並留下筆記。請依摘要與筆記自行判斷，不要假設對方是對的；筆記誇大或與摘要不符時，請降低分數。
-
-研究主題：
-{topic}
-
-"""
-    + _RUBRIC
-    + """
-reason_zh：繁體中文（台灣用語）1 到 2 句，說明評分理由，並指出筆記中你不同意的地方。
-每篇論文都要回傳一筆，id 照抄。
-
-"""
-    + _UNTRUSTED
-    + """
-{papers}
-"""
-)
-
 _EXTENSION = object_schema({name: integer_schema(2) for name in EXTENSION_ITEMS})
 _TEXT = {"type": "string", "minLength": 1}
 
@@ -126,23 +106,6 @@ SCHEMA = object_schema(
     }
 )
 
-REVIEW_SCHEMA = object_schema(
-    {
-        "papers": {
-            "type": "array",
-            "items": object_schema(
-                {
-                    "id": {"type": "integer"},
-                    "relevance": integer_schema(10),
-                    "novelty": integer_schema(10),
-                    "extension": _EXTENSION,
-                    "reason_zh": _TEXT,
-                }
-            ),
-        }
-    }
-)
-
 
 @dataclass
 class DeepItem:
@@ -157,11 +120,6 @@ def _version(name: str, settings: Settings, prompt: str, schema: dict[str, Any])
 
 def deep_version(settings: Settings) -> str:
     return _version("deep", settings, _PROMPT, SCHEMA)
-
-
-def review_version(settings: Settings) -> str:
-    # 複查會讀深讀的筆記，深讀版本改變時也要重做。
-    return _version("review", settings, _REVIEW_PROMPT + deep_version(settings), REVIEW_SCHEMA)
 
 
 def condense(text: str) -> str:
@@ -259,54 +217,3 @@ def _to_result(reply: dict[str, Any], item: DeepItem) -> dict[str, Any]:
         "limitation_zh": reply["limitation_zh"].strip(),
         "next_step_zh": reply["next_step_zh"].strip(),
     }
-
-
-def review(
-    db: Database,
-    settings: Settings,
-    llm: LLMProvider,
-    papers: list[Paper],
-    notes: dict[int, dict[str, Any]],
-) -> dict[int, dict[str, Any]]:
-    """由另一個模型獨立評分。失敗時丟出 LLMError，由呼叫端決定是否略過。"""
-    version = review_version(settings)
-    ids = [p.id for p in papers]
-    done = evaluations.load(db, "review", llm, version, ids)
-    todo = [p for p in papers if p.id not in done]
-
-    def work(conn: Database, group: list[Paper]) -> None:
-        batch = {p.id: p for p in group}
-        data = [
-            {
-                "id": p.id,
-                "title": p.title,
-                "abstract": p.abstract,
-                "notes": {
-                    key: notes[p.id][key]
-                    for key in ("reason_zh", "limitation_zh", "next_step_zh", "evidence")
-                    if key in notes[p.id]
-                }
-                | {"differences": [c["difference_zh"] for c in notes[p.id].get("closest", [])]},
-            }
-            for p in batch.values()
-        ]
-        prompt = _REVIEW_PROMPT.format(
-            topic=topic_text(settings), papers=json.dumps(data, ensure_ascii=False, indent=1)
-        )
-        reply = complete_and_log(conn, llm, prompt, REVIEW_SCHEMA, purpose="review").data
-        for item in reply["papers"]:
-            if batch.pop(item["id"], None) is None:
-                continue
-            result = {
-                "relevance": item["relevance"],
-                "novelty": item["novelty"],
-                "extension": sum(item["extension"].values()),
-                "extension_items": item["extension"],
-                "reason_zh": item["reason_zh"].strip(),
-                "evidence": [],
-            }
-            evaluations.store(conn, "review", llm, version, item["id"], result)
-
-    groups = [todo[i : i + _REVIEW_BATCH] for i in range(0, len(todo), _REVIEW_BATCH)]
-    evaluations.run_parallel(settings, groups, work)
-    return evaluations.load(db, "review", llm, version, ids)

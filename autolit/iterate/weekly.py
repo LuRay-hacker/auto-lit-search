@@ -81,18 +81,17 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 required=True,
             )
             step("enrich", lambda: _enrich(db, settings, recommended))
-            if settings.llm.reviewer:
+            if settings.llm.expert:
                 step(
                     "expert",
                     lambda: expert.judge_new(
-                        db, settings, llm.get_llm(settings, "reviewer"), recommended
+                        db, settings, llm.get_llm(settings, "expert"), recommended
                     ),
                 )
             if follow_up.tracked(db):
-                role = "reviewer" if settings.llm.reviewer else "primary"
                 step(
                     "follow_up",
-                    lambda: follow_up.track(db, settings, llm.get_llm(settings, role)),
+                    lambda: follow_up.track(db, settings, llm.get_llm(settings, "primary")),
                 )
             if (target := follow_up.needs_recheck(db)) and _recheck_allowed(db, settings):
                 step("recheck", lambda: _recheck(db, settings, target))
@@ -214,10 +213,10 @@ def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
             log.exception("無法從判斷學出偏好")
             taste = None
         result = backlog.evaluate(db, settings, llm.get_llm(settings, "primary"), taste)
-    if settings.llm.reviewer and backlog.to_judge(db, settings):
+    if settings.llm.expert and backlog.to_judge(db, settings):
         try:
             result["expert"] = expert.judge_backlog(
-                db, settings, llm.get_llm(settings, "reviewer"), least=least
+                db, settings, llm.get_llm(settings, "expert"), least=least
             )
         except LLMError as exc:
             # 專家暫時無法判斷時，下次再補，不影響摘要評估。

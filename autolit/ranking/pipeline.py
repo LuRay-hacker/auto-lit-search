@@ -29,7 +29,7 @@ from autolit.core.day import day_start
 from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
 from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, leave, within_quota
-from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep, review, review_version
+from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
 from autolit.ranking.prefilter import (
@@ -48,9 +48,7 @@ _RECENT_DAYS = 56
 TOO_SIMILAR = "與近 8 週推薦過度相似"
 # 達到門檻，只是當天的名額已滿。用 over_limit 查詢某次執行有哪些。
 SLOTS_FULL = "達到推薦門檻，但當天名額已滿"
-_NOT_REVIEWED = "深讀排名未進複查名單"
-# 每天最多複查幾篇，含第一批。複查突然變嚴時，才不會用掉 AI 專家的額度。
-_MAX_REVIEWS = 30
+_NOT_SHORTLISTED = "深讀排名未進最後名單"
 _RECENT_SIMILARITY = 0.93
 _NEIGHBORS = 8
 # 這兩種原因可能只是暫時的，之後的執行會重試，累計三次才不再嘗試。
@@ -98,7 +96,7 @@ class _Ranking:
     orders: dict[str, list[int]]
 
     def merged(self, seed: int) -> list[int]:
-        """決定要深讀或複查哪些論文時使用。有新版本時兩版輪流取。"""
+        """決定要深讀哪些論文時使用。有新版本時兩版輪流取。"""
         active, candidate = self.orders["active"], self.orders.get("candidate")
         if candidate is None:
             return active
@@ -112,16 +110,12 @@ def run_recommend(
     *,
     depth: str,
     limit: int,
-    reviewer: LLMProvider | None = None,
     daily: bool = False,
 ) -> int:
     run_id, versions = _open_run(db, settings, depth, daily)
     run = _Run(db, settings, run_id, versions, llm, daily=daily)
-    # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。複查的結果以這次為準。
+    # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。
     run.stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
-    for key in ("review_error", "review_code", "review_more_error", "review_more_code"):
-        run.stats.pop(key, None)
-    run.stats.pop("review_waiting", None)
     if daily:
         run.settings = _daily_settings(settings)
         run.new = new_papers(db, settings, candidate_pool(db, settings))
@@ -132,9 +126,7 @@ def run_recommend(
         try:
             ranking, results, rows = _abstract_stage(run, llm)
             if depth == "deep":
-                ranking, results, deep_rows = _deep_stage(
-                    run, llm, reviewer, ranking, results, rows
-                )
+                ranking, results, deep_rows = _deep_stage(run, llm, ranking, results, rows)
                 rows += deep_rows
         except _NothingLeft as exc:
             if not daily:
@@ -210,7 +202,7 @@ def _select(run: _Run, ranking: _Ranking, limit: int) -> Selection:
     )
 
 
-def _drop_weak(ranking: _Ranking, results: Results, minimum: int) -> dict[int, str]:
+def _drop_weak(ranking: _Ranking, results: Results, minimum: float) -> dict[int, str]:
     """移除品質不足的論文，寧可少推薦。回傳淘汰原因。"""
     weak = {}
     for pid in list(ranking.candidates):
@@ -223,8 +215,8 @@ def _drop_weak(ranking: _Ranking, results: Results, minimum: int) -> dict[int, s
     return weak
 
 
-def _too_low(quality: float, minimum: int) -> str:
-    return f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum}"
+def _too_low(quality: float, minimum: float) -> str:
+    return f"新穎加延伸空間 {quality:g} 分，未達每日推薦門檻 {minimum:g}"
 
 
 def _quality(result: dict[str, Any]) -> float:
@@ -261,7 +253,6 @@ def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, lis
 def _deep_stage(
     run: _Run,
     llm: LLMProvider,
-    reviewer: LLMProvider | None,
     ranking: _Ranking,
     abstracts: Results,
     rows: list[Row],
@@ -320,139 +311,27 @@ def _deep_stage(
     results = known | evaluate_deep(run.db, run.settings, llm, items)
     # 用所有讀過全文的論文估計差距。只看還沒推薦的會低估，因為高分的都推薦掉了。
     read = [row[0] for row in run.db.all("SELECT paper_id FROM evaluations WHERE stage = 'deep'")]
-    results |= _on_deep_scale(
-        _evaluated(run, "abstract", read) | abstracts,
-        _evaluated(run, "deep", read) | results,
-        [p.id for p in without],
-    )
+    skimmed, studied = _evaluated(run, "abstract", read) | abstracts, _evaluated(run, "deep", read)
+    studied |= results
+    # AI 專家補選時，也用同一把尺判斷哪些論文只差一點。
+    run.stats["abstract_shift"] = sum(_drop(skimmed, studied).values())
+    results |= _on_deep_scale(skimmed, studied, [p.id for p in without])
     failed = _failures(run.settings, list(reading), results)
     passed = [p for p in chosen if p.id not in failed]
     if not passed:
         raise _NothingLeft("沒有論文通過深讀評估", rows + _dropped("deep", failed))
-    # 先套用以前的複查結果。否則複查後分數偏低的論文會一再佔住複查名額。
-    opinions = {}
-    if reviewer:
-        version = review_version(run.settings)
-        opinions = evaluations.load(run.db, "review", reviewer, version, [p.id for p in passed])
-    before = _averaged(results, opinions)
-    ranking = _rank(run, passed, before)
-
-    order = ranking.merged(run.id)
-    if run.daily:
-        finalists, results = _daily_finalists(run, reviewer, passed, order, before, results)
-        failed |= _daily_leftovers(run, order, finalists, before, results)
-    else:
-        finalists = shortlist(ranking.candidates, order, funnel, funnel.deep_keep)
-        failed |= {pid: _NOT_REVIEWED for pid in order if pid not in finalists}
-    passed = [p for p in passed if p.id in finalists]
-    if reviewer:
-        if not run.daily:
-            results = _apply_review(run, reviewer, passed, results)
-        for pid, reason in _failures(run.settings, finalists, results).items():
-            failed[pid] = f"複查後{reason}"
-        passed = [p for p in passed if p.id not in failed]
-        if not passed:
-            raise _NothingLeft("沒有論文通過複查", rows + _dropped("deep", failed))
     ranking = _rank(run, passed, results)
+    if not run.daily:
+        order = ranking.merged(run.id)
+        finalists = shortlist(ranking.candidates, order, funnel, funnel.deep_keep)
+        failed |= {pid: _NOT_SHORTLISTED for pid in order if pid not in finalists}
+        ranking = _rank(run, [p for p in passed if p.id in finalists], results)
     # 沒排到全文的不記成深讀，否則之後會被當成已經讀過。落選原因改記在摘要階段。
     for index, (stage, pid, score, reason) in enumerate(rows):
         if pid in run.skimmed:
             rows[index] = (stage, pid, score, reason or failed.get(pid))
     deep_rows = [row for row in _rows("deep", ranking, failed) if row[1] not in run.skimmed]
     return ranking, results, deep_rows
-
-
-def _daily_finalists(
-    run: _Run,
-    reviewer: LLMProvider | None,
-    papers: list[Paper],
-    order: list[int],
-    before: Results,
-    results: Results,
-) -> tuple[list[int], Results]:
-    """選出複查的論文並複查。複查後達標的不滿名額時，再補幾篇達標的進來複查。
-
-    before 是套用以前複查結果的分數，results 是還沒平均的。回傳入選者與平均後的結果。
-    """
-    limit, minimum = run.settings.daily.recommend, run.settings.daily.min_quality
-    # 達到門檻的先複查，否則偏好分數高但未達標的會佔掉名額。
-    order = sorted(order, key=lambda pid: _quality(before[pid]) < minimum)
-    finalists = order[:limit]
-    if reviewer is None:
-        return finalists, results
-    by_id = {p.id: p for p in papers}
-    merged = _apply_review(run, reviewer, [by_id[pid] for pid in finalists], results)
-    if not run.stats["reviewed"]:
-        return finalists, merged
-    queue = [pid for pid in order[limit:] if _quality(before[pid]) >= minimum]
-    version = review_version(run.settings)
-    known = evaluations.load(run.db, "review", reviewer, version, queue)
-    left = _MAX_REVIEWS - _reviews_today(run, reviewer)
-    while (room := limit - _qualified(run, finalists, merged)) > 0:
-        batch: list[int] = []
-        for pid in queue:
-            if len(batch) == room:
-                break
-            # 以前複查過的直接沿用，不佔今天的名額。
-            if pid not in known:
-                if left <= 0:
-                    continue
-                left -= 1
-            batch.append(pid)
-        if not batch:
-            break
-        queue = [pid for pid in queue if pid not in batch]
-        error: LLMError | None = None
-        try:
-            opinions = review(
-                run.db, run.settings, reviewer, [by_id[pid] for pid in batch], results
-            )
-        except LLMError as exc:
-            error = exc
-            opinions = evaluations.load(run.db, "review", reviewer, version, batch)
-        # 沒有回傳的不列入，留到隔天再複查。
-        finalists += [pid for pid in batch if pid in opinions]
-        merged = merged | _averaged({pid: results[pid] for pid in opinions}, opinions)
-        run.stats["reviewed"] += len(opinions)
-        if error:
-            run.stats |= {"review_more_error": str(error)[:200], "review_more_code": error.code}
-            break
-    if _qualified(run, finalists, merged) < limit:
-        run.stats["review_waiting"] = sum(
-            _quality(before[pid]) >= minimum for pid in order if pid not in finalists
-        )
-    return finalists, merged
-
-
-def _reviews_today(run: _Run, reviewer: LLMProvider) -> int:
-    return run.db.one(
-        "SELECT count(*) FROM evaluations WHERE stage = 'review' AND provider = ? "
-        "AND created_at >= ?",
-        (reviewer.name, f"{day_start():%Y-%m-%dT%H:%M:%SZ}"),
-    )[0]
-
-
-def _qualified(run: _Run, paper_ids: list[int], results: Results) -> int:
-    failed = _failures(run.settings, paper_ids, results)
-    minimum = run.settings.daily.min_quality
-    return sum(pid not in failed and _quality(results[pid]) >= minimum for pid in paper_ids)
-
-
-def _daily_leftovers(
-    run: _Run, order: list[int], finalists: list[int], before: Results, results: Results
-) -> dict[int, str]:
-    """沒有入選的原因：分數不足、名額已滿，或還沒複查。"""
-    minimum = run.settings.daily.min_quality
-    full = _qualified(run, finalists, results) >= run.settings.daily.recommend
-    reasons = {}
-    for pid in order:
-        if pid in finalists:
-            continue
-        if (quality := _quality(before[pid])) < minimum:
-            reasons[pid] = _too_low(quality, minimum)
-        else:
-            reasons[pid] = SLOTS_FULL if full else _NOT_REVIEWED
-    return reasons
 
 
 def over_limit(db: Database, run_ids: Iterable[int]) -> list[dict[str, int]]:
@@ -554,8 +433,10 @@ def _reading_queue(
         if not count or not order:
             return mine, order[:_SPARE]
     if run.daily:
-        # 先讀今天才評估的，再補讀之前沒排到的。摘要就未達門檻的不必讀全文。
-        minimum = run.settings.daily.min_quality
+        # 先讀今天才評估的，再補讀之前沒排到的。摘要換算後就未達門檻的不必讀全文。
+        read = [r[0] for r in run.db.all("SELECT paper_id FROM evaluations WHERE stage = 'deep'")]
+        shift = _drop(_evaluated(run, "abstract", read), _evaluated(run, "deep", read))
+        minimum = run.settings.daily.min_quality - sum(shift.values())
         new = [pid for pid in order if _quality(abstracts[pid]) >= minimum]
         rows = run.db.all(
             "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'abstract' AND run_id <> ?",
@@ -642,26 +523,15 @@ def _later(other: Paper, paper: Paper) -> bool:
     return bool(other.year and paper.year and other.year > paper.year)
 
 
-def _apply_review(
-    run: _Run, reviewer: LLMProvider, papers: list[Paper], results: Results
-) -> Results:
-    """兩個模型的分數取平均。複查只是第二意見，失敗時照常推薦並留下紀錄。"""
-    try:
-        opinions = review(run.db, run.settings, reviewer, papers, results)
-    except LLMError as exc:
-        # 複查給分較嚴。只有部分論文複查時若照樣平均，等於處罰有複查的論文，所以整批不採用。
-        # 已完成的部分有存檔，下次不必重做。
-        run.stats |= {"reviewed": 0, "review_error": str(exc)[:200], "review_code": exc.code}
-        return results
-    if len(opinions) < len(papers):
-        run.stats |= {
-            "reviewed": 0,
-            "review_error": f"複查只回傳 {len(opinions)}/{len(papers)} 篇，這次不採用",
-            "review_code": "model",
-        }
-        return results
-    run.stats["reviewed"] = len(opinions)
-    return _averaged(results, opinions)
+def _drop(abstracts: Results, deep: Results) -> dict[str, float]:
+    """讀過全文後，新穎與延伸空間平均比摘要評估高多少（通常是負的）。資料太少時不換算。"""
+    pairs = [(deep[pid], abstracts[pid]) for pid in deep if pid in abstracts]
+    if len(pairs) < _MIN_PAIRS:
+        return {}
+    return {
+        key: sum(after[key] - before[key] for after, before in pairs) / len(pairs)
+        for key in ("novelty", "extension")
+    }
 
 
 def _on_deep_scale(abstracts: Results, deep: Results, paper_ids: list[int]) -> Results:
@@ -669,28 +539,12 @@ def _on_deep_scale(abstracts: Results, deep: Results, paper_ids: list[int]) -> R
 
     讀過全文後給分通常較低，不換算的話，沒有全文的論文反而會排在讀過全文的前面。
     """
-    pairs = [(deep[pid], abstracts[pid]) for pid in deep if pid in abstracts]
-    if len(pairs) < _MIN_PAIRS:
-        return {pid: abstracts[pid] for pid in paper_ids}
-    drop = {
-        key: sum(after[key] - before[key] for after, before in pairs) / len(pairs)
-        for key in ("novelty", "extension")
-    }
+    drop = _drop(abstracts, deep)
     return {
         pid: abstracts[pid]
         | {key: min(10.0, max(0.0, abstracts[pid][key] + drop[key])) for key in drop}
         for pid in paper_ids
     }
-
-
-def _averaged(results: Results, opinions: Results) -> Results:
-    merged = dict(results)
-    for pid, opinion in opinions.items():
-        average = {
-            k: (results[pid][k] + opinion[k]) / 2 for k in ("relevance", "novelty", "extension")
-        }
-        merged[pid] = results[pid] | average
-    return merged
 
 
 def _rank(run: _Run, papers: list[Paper], results: Results) -> _Ranking:

@@ -642,9 +642,7 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     def with_stats(db, *args, **kwargs):
         run = recommend(db, *args, **kwargs)
         stats = {
-            "reviewed": 0,
-            "review_error": "額度剩 9%",
-            "review_code": "quota",
+            "recommended": 0,
         }
         db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run))
         return run
@@ -658,7 +656,7 @@ def test_status_tells_what_worked_and_what_did_not(settings, flow, monkeypatch):
     steps = {name: (item["state"], item["code"]) for name, item in status["steps"].items()}
     assert steps["fetch"] == ("partial", "network")
     assert steps["recommend"] == ("ok", None)
-    assert steps["review"] == ("failed", "quota")
+    assert "review" not in steps
     assert steps["expert"] == ("partial", "model")
     assert steps["proposals"] == ("failed", "model")
     assert status["backlog"] == {
@@ -698,7 +696,7 @@ def test_arxiv_outage_only_makes_enrich_partial(settings, flow, monkeypatch):
     assert done and (step["state"], step["code"]) == ("partial", "network")
     assert "429" in step["message"]
     # 舊紀錄的結果是整數，照樣讀得到。
-    old = status._steps(settings, {"enrich": {"result": 3}}, {}, finished=True)
+    old = status._steps(settings, {"enrich": {"result": 3}}, finished=True)
     assert old["enrich"]["state"] == "ok"
     monkeypatch.setattr(sources, "enrich", down)
     iterate.run_weekly(settings, "daily")
@@ -1218,6 +1216,7 @@ def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
 def test_expert_adds_papers_just_below_the_threshold(db, settings, monkeypatch):
     monkeypatch.setattr(expert, "_CONTRAST", 0)
     settings.llm.primary = "codex"
+    settings.daily.min_quality = 15
     ids = add_papers(db, 20)
 
     def daily(count):
@@ -1365,11 +1364,24 @@ def test_old_exploration_is_not_mistaken_for_a_rescue(db, settings):
     assert expert.rescued(db) == set()
 
 
-def test_status_tells_when_extra_reviews_failed(settings):
-    steps = {"recommend": {"result": 1}}
-    stats = {"reviewed": 15, "review_waiting": 10}
-    assert status._review(settings, steps, stats)["state"] == "ok"
-    stats |= {"review_more_error": "額度剩 9%", "review_more_code": "quota"}
-    entry = status._review(settings, steps, stats)
-    assert (entry["state"], entry["code"]) == ("partial", "quota")
-    assert "10 篇" in entry["message"] and "額度剩 9%" in entry["message"]
+def test_near_misses_use_the_same_scale_as_the_threshold(db, settings):
+    """讀過全文後平均低 0.8 分。摘要 16 分換算後未達 15.5，要算成只差一點，不能兩邊都不算。"""
+    settings.llm.primary = "codex"
+    ids = add_papers(db, 5)
+    for pid, extension in zip(ids, (9, 8, 7, 6, 5), strict=True):  # 17 到 13 分
+        result = {"relevance": 8, "novelty": 8, "extension": extension, "grounded": True}
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'abstract', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result)),
+        )
+    run = daily_run(db)
+    db.execute("UPDATE runs SET stats = json_set(stats, '$.abstract_shift', -0.8)")
+    assert expert._near_misses(db, settings, run) == ids[1:3]
+
+
+def test_old_settings_with_reviewer_still_work(tmp_path):
+    from autolit.core import load_settings
+
+    (tmp_path / "config.local.yaml").write_text("llm:\n  reviewer: null\n", encoding="utf-8")
+    assert load_settings(tmp_path).llm.expert is None

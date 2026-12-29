@@ -14,7 +14,8 @@ STEPS = {
     "fetch": ("抓取論文", "可能漏掉新論文，下次會從上次成功的日期接著抓。"),
     "versions": ("排序版本比較", "這次沿用原本的排序版本。"),
     "recommend": ("產生推薦", "這次沒有產生新的推薦。"),
-    "review": ("第二個模型複查", "這批推薦沒有經過複查，分數只來自第一個模型。"),
+    # 2026-12-29 起不再複查，只有舊的紀錄還有這一步。
+    "review": ("第二個模型複查（已取消）", ""),
     "enrich": ("更新發表狀態", "推薦論文的發表狀態、引用數或撤回標示可能不是最新。"),
     "expert": ("AI 專家判斷", "部分推薦還沒有 AI 專家的判斷，下次執行會補。"),
     "follow_up": ("研究方向追蹤", "這次沒有檢查新研究是否和你採用或保留的方向重疊，下次會再檢查。"),
@@ -23,11 +24,6 @@ STEPS = {
     "backlog": ("評估舊論文", "舊論文會晚一點看完，不影響每日推薦。"),
     "backup": ("備份", "這次沒有完成備份。"),
     "notify": ("Windows 通知", "這次的結果沒有跳出通知。"),
-}
-# 只完成一部分時，影響和整個失敗不同的步驟。
-PARTIAL = {
-    "review": "推薦的論文都已複查，但有幾篇達標的還沒輪到，今天的推薦可能較少。"
-    "沒輪到的會留到隔天。",
 }
 STEP_STATES = {
     "ok": "完成",
@@ -85,7 +81,7 @@ def _source_label(name: str) -> str:
 
 
 _PROVIDERS = {"codex": "ChatGPT", "antigravity": "Gemini"}
-_ROLES = {"primary": "主要分析", "reviewer": "複查與 AI 專家"}
+_ROLES = {"primary": "主要分析", "expert": "AI 專家", "reviewer": "複查與 AI 專家"}
 
 
 def _models(models: list[dict[str, Any]]) -> dict[str, Any]:
@@ -140,10 +136,9 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
     steps = status.get("steps") or {}
     problems = []
     for name, step in steps.items():
-        if step["state"] in ("failed", "partial"):
+        # 複查已取消，舊紀錄裡沒有成功也不算問題。
+        if step["state"] in ("failed", "partial") and name != "review":
             label, effect = STEPS.get(name, (name, ""))
-            if step["state"] == "partial":
-                effect = PARTIAL.get(name, effect)
             problems.append(
                 {
                     "step": name,
@@ -197,10 +192,6 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "state": latest["status"] if latest else None,
         "last_success": success,
         "problems": problems,
-        # 上方已說明複查失敗的那一天，清單裡不必再說一次。
-        "review_day": day_of(datetime.fromisoformat(row["started_at"]))
-        if (steps.get("review") or {}).get("state") == "failed"
-        else None,
         "gave_up": failed
         and failures.get("day") == str(day_of(now))
         and failures.get("count", 0) >= _MAX_FAILURES,

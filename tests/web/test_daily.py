@@ -312,9 +312,9 @@ def test_shows_papers_left_out_because_the_list_was_full(client, db):
             (run_id, paper_id, SLOTS_FULL),
         )
     html = client.get("/").text
-    assert "另有 2 篇也達到推薦門檻，但今天名額已滿，還沒由第二個模型複查。" in html
+    assert "另有 2 篇也達到推薦門檻，但今天名額已滿。" in html
     # 隔天已經補進推薦的不再算。
-    assert "另有 1 篇也達到推薦門檻，但當天名額已滿，還沒由第二個模型複查。" in html
+    assert "另有 1 篇也達到推薦門檻，但當天名額已滿。" in html
 
     def listed(url: str) -> set[str]:
         return set(re.findall(r'<article class="paper" data-paper="(\d+)"', client.get(url).text))
@@ -329,14 +329,7 @@ def test_shows_papers_left_out_because_the_list_was_full(client, db):
         (json.dumps(result),),
     )
     reason = "日達到推薦門檻，但當天名額已滿"
-    assert f"{reason}，還沒由第二個模型複查</p>" in client.get("/library?list=full").text
-    # 複查過的不寫後半句。
-    db.execute(
-        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
-        "VALUES (4, 'review', 'antigravity', 'x', 'x', '{}')"
-    )
     assert f"{reason}</p>" in client.get("/library?list=full").text
-    assert "名額已滿，其中 1 篇還沒由第二個模型複查" in client.get("/").text
     assert client.get("/library?list=full&runs=1;2").status_code == 404
 
 

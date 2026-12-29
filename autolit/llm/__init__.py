@@ -25,7 +25,7 @@ log = logging.getLogger("autolit.llm")
 _models: dict[str, tuple[float, list[str]]] = {}
 
 
-def get_llm(settings: Settings, role: Literal["primary", "reviewer", "fallback"]) -> LLMProvider:
+def get_llm(settings: Settings, role: Literal["primary", "expert", "fallback"]) -> LLMProvider:
     """依設定建立模型。該角色沒有設定時丟出 LLMError。"""
     name = getattr(settings.llm, role)
     if not name:

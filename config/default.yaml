@@ -85,8 +85,9 @@ daily:
   deep: 5
   # 最多推薦幾篇。只推薦新論文，沒有達到門檻的就是 0 篇。
   recommend: 15
-  # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。
-  min_quality: 15
+  # 新穎加延伸空間（滿分 20）未達這個分數就不推薦，寧可少推。分數只來自 ChatGPT。
+  # 沒讀全文的會換算成讀過全文的尺度（目前約減 0.8），設在兩個整數分數中間，換算值小幅變動時才不會忽多忽少。
+  min_quality: 15.5
 
 # 舊論文庫：只評估摘要，不進每日推薦。看完後自動停止，之後每天只處理新論文。
 backlog:
@@ -104,7 +105,7 @@ backlog:
 llm:
   # 可用值：codex、antigravity、ollama
   primary: codex
-  reviewer: antigravity
+  expert: antigravity
   fallback: null
   timeout_seconds: 600
   models:
@@ -125,7 +126,6 @@ llm:
   effort:
     abstract: low
     deep: low
-    review: medium
     expert: medium
     follow_up: medium
     propose: low

@@ -37,7 +37,6 @@ _REASON_FIELDS = ("plain_zh", "did_zh", "idea_zh")
 _SAME_SCORING = {
     "abstract-ba0397d9cf": "abstract-aabde9a1d0",
     "deep-831c6bcbf7": "deep-0251a018a4",
-    "review-40a247abe9": "review-729cd028e3",
 }
 
 _PROMPT = (

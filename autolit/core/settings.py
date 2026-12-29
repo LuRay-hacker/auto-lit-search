@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRET_NAMES = ("OPENALEX_API_KEY", "SEMANTIC_SCHOLAR_API_KEY", "GEMINI_API_KEY", "CONTACT_EMAIL")
@@ -59,7 +59,7 @@ class Daily(_Section):
     evaluate_most: int = Field(gt=0)
     deep: int = Field(gt=0)
     recommend: int = Field(gt=0)
-    min_quality: int = Field(ge=0, le=20)
+    min_quality: float = Field(ge=0, le=20)
 
 
 class Backlog(_Section):
@@ -77,8 +77,10 @@ Effort = Literal["low", "medium", "high"]
 
 
 class LLM(_Section):
+    # 評分與讀全文。
     primary: str
-    reviewer: str | None = None
+    # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。
+    expert: str | None = None
     fallback: str | None = None
     timeout_seconds: int = Field(gt=0)
     models: dict[str, str | None] = Field(default_factory=dict)
@@ -88,6 +90,15 @@ class LLM(_Section):
     known_models: dict[str, list[str]] = Field(default_factory=dict)
     # 各步驟的投入程度。沒有列出的步驟用 medium。
     effort: dict[str, Effort] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        """2026-12-29 取消複查，設定名稱由 reviewer 改成 expert。舊的本機設定仍可使用。"""
+        if isinstance(data, dict) and "reviewer" in data:
+            data = dict(data)
+            data["expert"] = data.pop("reviewer")
+        return data
 
 
 class Embedding(_Section):
