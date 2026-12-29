@@ -206,18 +206,20 @@ def test_one_full_week_at_a_time(db):
         db.execute("INSERT INTO runs (kind, status, stats) VALUES ('daily', 'done', ?)", (stats,))
 
     today = date(2027, 1, 10)
-    assert coverage.window(db, today) == (date(2027, 1, 1), date(2027, 1, 7))
-    # 失敗的那次沒有 until，隔天會再試。
+    first = (date(2026, 12, 27), date(2027, 1, 2))
+    assert coverage.window(db, today) == first
+    # 失敗的那次沒有 until，隔天會再試同一週，已抓到的部分才能沿用。
     db.execute(
         "INSERT INTO runs (kind, status, stats) VALUES ('daily', 'done', ?)",
         (json.dumps({"steps": {"coverage": {"error": "x"}}}),),
     )
-    assert coverage.window(db, today) == (date(2027, 1, 1), date(2027, 1, 7))
-    done("2027-01-07")
-    assert coverage.window(db, date(2027, 1, 16)) is None
-    assert coverage.window(db, date(2027, 1, 17)) == (date(2027, 1, 8), date(2027, 1, 14))
+    assert coverage.window(db, date(2027, 1, 11)) == first
+    done("2027-01-02")
+    assert coverage.window(db, date(2027, 1, 11)) is None
+    assert coverage.window(db, date(2027, 1, 12)) == (date(2027, 1, 3), date(2027, 1, 9))
     # 很久沒開機時最多往前四週，一次補一週。
     assert coverage.window(db, date(2027, 6, 30)) == (date(2027, 5, 30), date(2027, 6, 5))
+    assert coverage.window(db, date(2027, 7, 1)) == (date(2027, 5, 30), date(2027, 6, 5))
 
 
 def test_can_be_turned_off(db, settings):

@@ -10,13 +10,15 @@ from lxml import etree
 from autolit.core import Paper, PubStatus, Settings
 from autolit.core.text import says_withdrawn
 from autolit.sources.base import Batch, Context, Job, Record, TopicFilter
-from autolit.sources.http import Http, SourceError
+from autolit.sources.http import DAY, Http, SourceError
 
 API = "https://export.arxiv.org/api/query"
 PAGE_SIZE = 1000
 # 一次查一週。arXiv 不適合翻太多頁，漏跑很久時也不會超過上限。
 _WINDOW = timedelta(days=7)
 _IDS_PER_QUERY = 100
+# 幾天前的日期不會再變。arXiv 常在翻頁途中限制連線，留下已抓到的頁，隔天才能接著抓。
+_PAST_AGE = timedelta(days=14)
 _NS = {
     "a": "http://www.w3.org/2005/Atom",
     "x": "http://arxiv.org/schemas/atom",
@@ -68,9 +70,9 @@ def _fetch(ctx: Context) -> Batch:
 
 
 def submitted(http: Http, settings: Settings, since: date, until: date) -> list[Record]:
-    """分類中指定日期的全部論文，不套用主題規則。"""
+    """分類中指定日期的全部論文，不套用主題規則。until 要是幾天前，內容才不會再變。"""
     ctx = Context(settings, http, lambda job: since, until)
-    return search(http, build_query(ctx, since, until), keep=False)
+    return search(http, build_query(ctx, since, until), max_age=_PAST_AGE)
 
 
 def build_query(ctx: Context, since: date, until: date) -> str:
@@ -88,7 +90,7 @@ def lookup(http: Http, ids: list[str]) -> list[Record]:
     return records
 
 
-def search(http: Http, query: str, *, keep: bool = True) -> list[Record]:
+def search(http: Http, query: str, *, keep: bool = True, max_age: timedelta = DAY) -> list[Record]:
     """取回查詢的全部結果。頁數不齊時視為失敗，不當成「沒有更多論文」。"""
     records: dict[str, Record] = {}
     start, total = 0, 1
@@ -100,7 +102,8 @@ def search(http: Http, query: str, *, keep: bool = True) -> list[Record]:
             "sortBy": "submittedDate",
             "sortOrder": "ascending",
         }
-        total, page, size = parse_feed(http.get(API, params, check=_check_page(start), keep=keep))
+        body = http.get(API, params, max_age=max_age, check=_check_page(start), keep=keep)
+        total, page, size = parse_feed(body)
         records.update((record.external_id, record) for record in page)
         start += size
     return list(records.values())

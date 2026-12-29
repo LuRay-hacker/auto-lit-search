@@ -153,6 +153,29 @@ def test_arxiv_incomplete_pages_fail(tmp_path, web):
         arxiv.search(http, "q")
 
 
+def test_weekly_list_continues_from_the_missing_page(settings, web):
+    """翻頁途中被限制連線時，下次只抓還沒抓到的頁。"""
+    routes, _ = web
+    asked, blocked = [], True
+
+    def reply(request):
+        start = request.url.params["start"]
+        asked.append(start)
+        if start == "1" and blocked:
+            return httpx.Response(429)
+        return httpx.Response(200, content=feed(entry(f"2612.0000{int(start) + 1}"), total=2))
+
+    routes["export.arxiv.org"] = reply
+    days = date(2026, 12, 20), date(2026, 12, 26)
+    with pytest.raises(SourceError):
+        sources.submitted(settings, *days)
+    assert asked.count("0") == 1
+    asked.clear()
+    blocked = False
+    found = sources.submitted(settings, *days)
+    assert [r.external_id for r in found] == ["2612.00001", "2612.00002"] and asked == ["1"]
+
+
 def test_arxiv_record():
     comment = "<arxiv:comment>Accepted at SIGIR 2026. https://github.com/a/b.</arxiv:comment>"
     _, [record], _ = arxiv.parse_feed(feed(entry(extra=comment)))

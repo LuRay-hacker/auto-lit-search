@@ -93,15 +93,21 @@ class LocalModelError(RankingError):
 
 
 def window(db: Database, today: date) -> tuple[date, date] | None:
-    """這次要檢查的日期範圍。還沒滿一週時回傳 None。"""
+    """這次要檢查的日期範圍。還沒滿一週時回傳 None。
+
+    失敗後隔天再試時範圍不變，才能沿用已經抓到的部分。
+    """
     until = today - _LAG
+    # 第一次檢查，或電腦很久沒開時，以最近的週六為準，不會每天往後移。
+    saturday = until - timedelta(days=(until.weekday() + 2) % 7)
     last = db.one(
         "SELECT max(json_extract(stats, '$.steps.coverage.result.until')) FROM runs "
         "WHERE kind IN ('daily', 'weekly')"
     )[0]
-    first = until - WEEK + timedelta(days=1)
+    first = saturday - WEEK + timedelta(days=1)
     if last:
-        first = max(date.fromisoformat(last) + timedelta(days=1), until - _REACH)
+        oldest = saturday - _REACH + timedelta(days=1)
+        first = max(date.fromisoformat(last) + timedelta(days=1), oldest)
     end = first + WEEK - timedelta(days=1)
     return (first, end) if end <= until else None
 
