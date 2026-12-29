@@ -1499,12 +1499,20 @@ def broken_codex(settings, flow, monkeypatch):
 
     def rpc(exe, method, *args, **kwargs):
         if method == "account/read":
-            return {"account": None if state["how"] == "logged_out" else {"type": "chatgpt"}}
+            fine = {"account": {"type": "chatgpt"}}
+            old = {
+                "logged_out": {"account": None},
+                "api_key": {"account": {"type": "apiKey"}},
+                "field": {"user": {"type": "chatgpt"}},
+                "type_field": {"account": {"kind": "chatgpt"}},
+                "type_name": {"account": {"type": "chatgptPlan"}},
+            }
+            return fine if works(exe) else old.get(state["how"], fine)
         if method == "model/list":
             return {"data": [{"model": settings.llm.models["codex"]}]}
         if state["how"] == "drained":
             return {"rateLimits": {"rateLimitReachedType": "primary"}}
-        if works(exe) or state["how"] == "refused":
+        if works(exe) or state["how"] not in ("unreadable", "format"):
             return good
         if state["how"] == "format":
             return {"rateLimits": {"primary": {"used": 5}, "secondary": {"used": 5}}}
@@ -1542,7 +1550,9 @@ def broken_codex(settings, flow, monkeypatch):
     return state
 
 
-@pytest.mark.parametrize("how", ["unreadable", "format", "refused"])
+@pytest.mark.parametrize(
+    "how", ["unreadable", "format", "refused", "field", "type_field", "type_name"]
+)
 def test_broken_codex_is_replaced_the_same_day(settings, broken_codex, how):
     broken_codex["how"] = how
     with pytest.raises(LLMError):
@@ -1560,7 +1570,7 @@ def test_broken_codex_is_replaced_the_same_day(settings, broken_codex, how):
         assert not iterate.due(db, settings, "daily")
 
 
-@pytest.mark.parametrize("how", ["drained", "logged_out"])
+@pytest.mark.parametrize("how", ["drained", "logged_out", "api_key"])
 def test_nothing_is_downloaded_when_codex_itself_is_fine(settings, broken_codex, how):
     broken_codex["how"] = how
     with pytest.raises(LLMError):

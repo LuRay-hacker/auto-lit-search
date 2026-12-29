@@ -101,6 +101,8 @@ def _change(
     folder = settings.data_dir / "tools" / f"codex-{latest}"
     try:
         if not _ready(folder, latest):
+            # 之前下載了卻一直沒能測試的版本先刪掉，才不會越積越多。
+            _clean(settings, state)
             _install(latest, folder)
     except (LLMError, OSError, subprocess.SubprocessError) as exc:
         # 多半是網路問題，不是新版的問題，之後再試。

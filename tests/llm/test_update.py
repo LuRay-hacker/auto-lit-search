@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from autolit.core import LLMError, QuotaExhausted, QuotaUnknown
+from autolit.core import LLMError, NotLoggedIn, QuotaExhausted, QuotaUnknown
 from autolit.llm import codex, update
 from autolit.llm.quota import QuotaWindow
 
@@ -180,3 +180,16 @@ def test_unreadable_quota_is_not_the_same_as_none(settings, monkeypatch, outcome
     monkeypatch.setattr(codex, "find_codex", lambda settings: settings.data_dir)
     monkeypatch.setattr(codex.CodexProvider, "quota", quota)
     assert update._enough_quota(settings) is enough
+
+
+def test_untested_versions_do_not_pile_up(db, settings, tools):
+    update.codex_update(db, settings, now=NOW)  # 換到 0.181.0
+    tools["problem"] = NotLoggedIn("沒有登入")
+    root = settings.data_dir / "tools"
+    for day in range(1, 11):
+        tools["latest"] = f"0.{181 + day}.0"
+        assert update.repair(db, settings, now=NOW + timedelta(days=day))["waiting"]
+        kept = {p.name for p in root.glob("codex-0*")}
+        assert kept == {"codex-0.181.0", f"codex-0.{181 + day}.0"}
+    # 最初安裝的那一份和正在用的都還在。
+    assert codex.executable(root) and in_use(settings) == "0.181.0"

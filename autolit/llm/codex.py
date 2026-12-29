@@ -118,8 +118,12 @@ class CodexProvider:
         reply = _rpc(self._exe, "account/read", {"refreshToken": False})
         if "account" not in reply:
             raise LLMError("Codex 回傳的登入資料格式不如預期")
-        account = reply["account"] or {}
-        if account.get("type") != "chatgpt":
+        account = reply["account"] or {"type": "apiKey"}
+        kind = account.get("type") if isinstance(account, dict) else None
+        if kind != "chatgpt" and "apikey" not in str(kind).lower().replace("_", ""):
+            # 多半是欄位或名稱改了。照樣停止，但和沒登入分開，才會去找能用的新版。
+            raise LLMError(f"認不出 Codex 的登入方式（{kind}），為避免產生費用而停止")
+        if kind != "chatgpt":
             raise NotLoggedIn("Codex 沒有登入，或不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
         self._account_ok = True
 
