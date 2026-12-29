@@ -115,8 +115,15 @@ class CodexProvider:
         """只接受 ChatGPT 訂閱登入。用 API 金鑰登入時會按量計費，必須拒絕。"""
         if self._account_ok:
             return
-        account = _rpc(self._exe, "account/read", {"refreshToken": False}).get("account") or {}
-        if account.get("type") != "chatgpt":
+        reply = _rpc(self._exe, "account/read", {"refreshToken": False})
+        if "account" not in reply:
+            raise LLMError("Codex 回傳的登入資料格式不如預期")
+        account = reply["account"] or {"type": "apiKey"}
+        kind = account.get("type") if isinstance(account, dict) else None
+        if kind != "chatgpt" and "apikey" not in str(kind).lower().replace("_", ""):
+            # 多半是欄位或名稱改了。照樣停止，但和沒登入分開，才會去找能用的新版。
+            raise LLMError(f"認不出 Codex 的登入方式（{kind}），為避免產生費用而停止")
+        if kind != "chatgpt":
             raise NotLoggedIn("Codex 沒有登入，或不是用 ChatGPT 訂閱登入，為避免產生費用而停止")
         self._account_ok = True
 
@@ -125,6 +132,12 @@ class CodexProvider:
         return [m["model"] for m in reply.get("data", []) if isinstance(m, dict) and "model" in m]
 
     def quota(self) -> list[QuotaWindow]:
+        try:
+            return self._read_quota()
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise LLMError(f"Codex 回傳的額度格式不如預期：{exc!r}") from exc
+
+    def _read_quota(self) -> list[QuotaWindow]:
         reply = _rpc(self._exe, "account/rateLimits/read")
         limits = reply.get("rateLimits") or {}
         if reply.get("ordinaryUsageAllowed") is False or limits.get("rateLimitReachedType"):

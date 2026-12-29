@@ -10,7 +10,7 @@
 <li><h3 class="line"><span>{{ s.label }}</span>{% if s.state != "ok" %}{{ a.state(s.state) }}{% endif %}</h3>
 {% if s.started %}<p class="scope">{{ s.started | clock }}{% if s.until %} 到 {{ s.until | clock_after(s.started) }} · {{ s.batches | length }} 批{% endif %}{% if s.seconds is not none %} · {{ s.seconds | duration }}{% endif %}{% if s.later %} · 流程結束後，趁電腦有空時接著做{% endif %}</p>{% endif %}
 {% if s.text %}<p>{{ s.text }}</p>{% endif %}
-{% if s.unnoted %}<p class="scope">其中 {{ s.unnoted }} 篇沒有詳細紀錄，不會列在下面的批次裡。</p>{% endif %}
+{% if s.unnoted %}<p class="scope">其中 {{ "{:,}".format(s.unnoted) }} 篇沒有詳細紀錄，不會列在下面的批次裡。</p>{% endif %}
 {% if s.state == "interrupted" %}<p>沒有做完就停了，可能是電腦關機或程式被關閉。之後會接著做。</p>{% endif %}
 {% if s.why %}<p>{{ s.why }}{{ s.todo }}</p>{% if s.raw %}<details><summary>原始訊息</summary><p>{{ s.raw }}</p></details>{% endif %}{% endif %}
 {% if s.local or s.ais %}<p class="who">{% if s.local %}{{ a.ai("本地模型") }}{% endif %}{% for name, model in s.ais %}{{ a.ai(name, model) }}{% endfor %}</p>{% endif %}
@@ -25,7 +25,7 @@
 <p class="scope">點標題看這篇的處理過程。</p>
 <h3 class="group">推薦（{{ found.recommended | length }}）</h3>
 {% if found.recommended %}<ul class="list">{% for p in found.recommended %}<li>{{ a.paper(p) }}</li>{% endfor %}</ul>{% else %}<p>沒有論文達到推薦標準。</p>{% endif %}
-{% if found.left %}<details><summary>評估後沒有推薦（{{ found.left | length }}）</summary><ul class="list">{% for i in found.left %}<li>{{ a.paper(i.paper) }}<small>{{ i.why }}</small></li>{% endfor %}</ul></details>{% endif %}
-{% if found.waiting %}<details><summary>這次沒有進入評估（{{ found.waiting | sum(attribute=1) }}）</summary><ul class="list">{% for why, n in found.waiting %}<li>{{ why }}：{{ n }} 篇</li>{% endfor %}</ul></details>{% endif %}
+{% if found.left %}<details><summary>評估後沒有推薦（{{ "{:,}".format(found.left | length) }}）</summary><ul class="list">{% for i in found.left %}<li>{{ a.paper(i.paper) }}<small>{{ i.why }}</small></li>{% endfor %}</ul></details>{% endif %}
+{% if found.waiting %}<details><summary>這次沒有進入評估（{{ "{:,}".format(found.waiting | sum(attribute=1)) }}）</summary><ul class="list">{% for why, n in found.waiting %}<li>{{ why }}：{{ "{:,}".format(n) }} 篇</li>{% endfor %}</ul></details>{% endif %}
 </section>{% endif %}</div>
 {% endblock %}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from autolit.core import load_settings, open_db
+from autolit.core import LLMError, load_settings, open_db
 
 
 @pytest.fixture
@@ -24,3 +24,20 @@ def _forget_failed_hosts():
     from autolit.sources import http
 
     http._failures.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_tools(request, monkeypatch):
+    """單元測試不下載新版，也不呼叫真正的模型工具。需要時各測試自行替換。"""
+    if request.node.get_closest_marker("live"):
+        return
+    from autolit.iterate import weekly
+    from autolit.llm import antigravity, codex, update
+
+    def blocked(*args, **kwargs):
+        raise LLMError("單元測試不執行外部工具")
+
+    # 沒有網路時不會去找新版。需要連線的測試自行替換。
+    monkeypatch.setattr(weekly, "_reachable", lambda *args: False)
+    for module, name in ((update, "_npm"), (codex, "_rpc"), (codex, "run"), (antigravity, "run")):
+        monkeypatch.setattr(module, name, blocked)

@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1504,3 +1505,114 @@ def test_backup_expert_does_not_judge_old_verdicts_again(settings, experts):
     assert not expert._is_backup(settings, Named("antigravity", "neon"))
     assert expert._is_backup(settings, Named("antigravity", "hydrogen"))
     assert expert._is_backup(settings, Named("ollama", "local"))
+
+
+@pytest.fixture
+def broken_codex(settings, flow, monkeypatch):
+    """真正的 CodexProvider 與更新流程，只替換外部程式與網路。舊版壞的方式由 how 決定。"""
+    from autolit.llm import codex, update
+
+    state = {"how": "unreadable", "new_ok": True, "installed": []}
+    settings.llm.primary, settings.llm.expert = "codex", None
+    good = {"rateLimits": {"primary": {"usedPercent": 5}, "secondary": {"usedPercent": 5}}}
+
+    def put(folder, version):
+        exe = folder / "node_modules/@openai/codex-win32-x64/vendor/x/bin/codex.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text(version, encoding="utf-8")
+
+    def works(exe):
+        return "0.181.0" in exe.read_text(encoding="utf-8") and state["new_ok"]
+
+    def rpc(exe, method, *args, **kwargs):
+        if method == "account/read":
+            fine = {"account": {"type": "chatgpt"}}
+            old = {
+                "logged_out": {"account": None},
+                "api_key": {"account": {"type": "apiKey"}},
+                "field": {"user": {"type": "chatgpt"}},
+                "type_field": {"account": {"kind": "chatgpt"}},
+                "type_name": {"account": {"type": "chatgptPlan"}},
+            }
+            return fine if works(exe) else old.get(state["how"], fine)
+        if method == "model/list":
+            return {"data": [{"model": settings.llm.models["codex"]}]}
+        if state["how"] == "drained":
+            return {"rateLimits": {"rateLimitReachedType": "primary"}}
+        if works(exe) or state["how"] not in ("unreadable", "format"):
+            return good
+        if state["how"] == "format":
+            return {"rateLimits": {"primary": {"used": 5}, "secondary": {"used": 5}}}
+        raise LLMError("Codex 沒有回應")
+
+    def run(args, *, cwd, **kwargs):
+        if not works(Path(args[0])):
+            failed = {"type": "turn.failed", "error": {"message": "please upgrade the CLI"}}
+            return 1, json.dumps(failed), ""
+        (cwd / "answer.json").write_text('{"sum": 42}', encoding="utf-8")
+        return 0, json.dumps({"type": "turn.completed", "usage": {}}), ""
+
+    def install(version, folder):
+        state["installed"].append(version)
+        put(folder, version)
+
+    def recommend(db, settings, model, **kwargs):
+        update.complete_and_log(db, model, "p", update._SCHEMA, purpose="abstract")
+        return db.execute(
+            "INSERT INTO runs (kind, depth, status) VALUES ('recommend', 'deep', 'done')"
+        ).lastrowid
+
+    put(settings.data_dir / "tools", "0.180.0")
+    monkeypatch.setattr(llm, "get_llm", lambda s, role: codex.CodexProvider(s))
+    monkeypatch.setattr(codex, "_rpc", rpc)
+    monkeypatch.setattr(codex, "run", run)
+    monkeypatch.setattr(ranking, "recommend", recommend)
+    monkeypatch.setattr(update, "_install", install)
+    monkeypatch.setattr(update, "_installed", lambda exe: exe.read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        update, "_latest", lambda now, skip=(), **k: None if "0.181.0" in skip else "0.181.0"
+    )
+    monkeypatch.setattr("autolit.iterate.weekly._reachable", lambda *a: True)
+    codex.save_state(settings, {"checked": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"})
+    return state
+
+
+@pytest.mark.parametrize(
+    "how", ["unreadable", "format", "refused", "field", "type_field", "type_name"]
+)
+def test_broken_codex_is_replaced_the_same_day(settings, broken_codex, how):
+    broken_codex["how"] = how
+    with pytest.raises(LLMError):
+        iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        # 不必等一小時，下一次排程檢查就重跑。
+        assert iterate.due(db, settings, "daily")
+    assert iterate.run_weekly(settings, "daily")
+    with open_db(settings) as db:
+        rows = db.all("SELECT status, stats FROM runs WHERE kind = 'daily'")
+        assert [row["status"] for row in rows] == ["done"]
+        stats = json.loads(rows[0]["stats"])
+        assert stats["steps"]["tools"]["result"]["version"] == "0.181.0"
+        assert "failures" not in stats and "repaired" not in stats
+        assert not iterate.due(db, settings, "daily")
+
+
+@pytest.mark.parametrize("how", ["drained", "logged_out", "api_key"])
+def test_nothing_is_downloaded_when_codex_itself_is_fine(settings, broken_codex, how):
+    broken_codex["how"] = how
+    with pytest.raises(LLMError):
+        iterate.run_weekly(settings, "daily")
+    assert not broken_codex["installed"]
+
+
+def test_keeps_the_version_when_the_new_one_is_broken_too(settings, broken_codex):
+    from autolit.llm import codex
+
+    broken_codex["new_ok"] = False
+    for _ in range(3):
+        with pytest.raises(LLMError):
+            iterate.run_weekly(settings, "daily")
+    assert broken_codex["installed"] == ["0.181.0"]
+    assert codex.find_codex(settings).read_text(encoding="utf-8") == "0.180.0"
+    with open_db(settings) as db:
+        assert not iterate.due(db, settings, "daily")

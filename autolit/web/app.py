@@ -72,8 +72,10 @@ def _duration(seconds: float) -> str:
     minutes, rest = divmod(round(seconds), 60)
     hours, minutes = divmod(minutes, 60)
     if hours:
-        return f"{hours} 小時 {minutes} 分"
-    return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
+        rest = 0
+    parts = [(hours, "小時"), (minutes, "分"), (rest, "秒")]
+    # 不換行空格，窄畫面才不會從時間中間斷開。
+    return "\u00a0".join(f"{n}\u00a0{unit}" for n, unit in parts if n)
 
 
 def _local_time(value: str | datetime | None) -> str:

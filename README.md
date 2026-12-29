@@ -32,7 +32,7 @@
 3. 登入 Codex，選擇用 ChatGPT 帳號登入。不要使用 API 金鑰，系統會拒絕按量計費的登入方式：
 
    ```powershell
-   & (Get-ChildItem data/tools -Recurse -Filter codex.exe | Select-Object -First 1).FullName login
+   & (Get-ChildItem data/tools -Recurse -Filter codex.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName login
    ```
 
 4. 依[官方說明](https://antigravity.google/docs/cli/install)安裝 Antigravity CLI，執行一次 `agy`，用 Google 帳號登入。它擔任 AI 專家，判斷推薦的論文值不值得讀。不安裝也能推薦，但要在 `data/config.local.yaml` 寫入：

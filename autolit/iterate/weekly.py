@@ -124,7 +124,16 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                 "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?",
                 (str(exc)[:500] or type(exc).__name__, run_id),
             )
-            if not isinstance(exc, QuotaExhausted):
+            news = _repair_tools(db, settings, steps) if isinstance(exc, Exception) else None
+            if news:
+                step("tools", lambda: news)
+            if news and news["updated"]:
+                # 已換上能用的新版，這次不算失敗，下一次排程檢查就重跑。
+                db.execute(
+                    "UPDATE runs SET stats = json_set(stats, '$.repaired', 1) WHERE id = ?",
+                    (run_id,),
+                )
+            elif not isinstance(exc, QuotaExhausted):
                 today = str(day_of(datetime.now(UTC)))
                 db.execute(
                     "UPDATE runs SET stats = json_set(stats, '$.failures', json_object("
@@ -254,6 +263,22 @@ def _update_tools(db: Database, settings: Settings) -> dict[str, Any] | None:
         return None
 
 
+def _repair_tools(db: Database, settings: Settings, steps: dict[str, Any]) -> dict[str, Any] | None:
+    """推薦因 Codex 失敗時，看看有沒有能用的新版。額度用完、沒登入或沒網路時不檢查。"""
+    from autolit.llm.update import repair
+
+    code = (steps.get("recommend") or {}).get("code")
+    if settings.llm.primary != "codex" or code not in ("model", "quota_unknown"):
+        return None
+    if not _reachable("registry.npmjs.org", 443):
+        return None
+    try:
+        return repair(db, settings)
+    except Exception as exc:
+        log.warning("無法尋找能用的 Codex CLI：%s", exc)
+        return None
+
+
 def _undo_update(db: Database, settings: Settings) -> None:
     from autolit.llm.update import undo_if_broken
 
@@ -286,9 +311,12 @@ def due(
     """這次該不該執行。排程在登入後和每隔幾分鐘各問一次，到期就盡快執行。"""
     now = (now or datetime.now(UTC)).astimezone()
     latest = db.one(
-        "SELECT id, status, finished_at FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1", (mode,)
+        "SELECT id, status, finished_at, json_extract(stats, '$.repaired') AS repaired "
+        "FROM runs WHERE kind = ? ORDER BY id DESC LIMIT 1",
+        (mode,),
     )
-    if latest and latest["status"] == "failed" and latest["finished_at"]:
+    waits = latest and latest["status"] == "failed" and not latest["repaired"]
+    if waits and latest["finished_at"]:
         if now - datetime.fromisoformat(latest["finished_at"]) < _RETRY:
             return False
         if _failures(db, latest["id"], str(day_of(now))) >= _MAX_FAILURES:
@@ -436,8 +464,8 @@ def _open(db: Database, settings: Settings, mode: Mode) -> tuple[int, dict[str, 
             )
             if datetime.fromisoformat(last["started_at"]) >= oldest:
                 db.execute(
-                    "UPDATE runs SET status = 'running', error = NULL, finished_at = NULL "
-                    "WHERE id = ?",
+                    "UPDATE runs SET status = 'running', error = NULL, finished_at = NULL, "
+                    "stats = json_remove(stats, '$.repaired') WHERE id = ?",
                     (last["id"],),
                 )
                 return last["id"], json.loads(last["stats"]).get("steps", {})
