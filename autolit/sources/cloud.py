@@ -218,7 +218,8 @@ def fetch_cloud(
         if problem := _advance(settings, manifest, imported, source, now.date()):
             report.errors[source] = problem
     done = [f.generated_at for f in manifest.files if f.name in imported and _ok(f, "arxiv")]
-    if "arxiv" not in report.errors and not any(at >= _last_at(API_UPDATE_HOUR, now) for at in done):
+    updated = _last_at(API_UPDATE_HOUR, now)
+    if "arxiv" not in report.errors and not any(at >= updated for at in done):
         report.errors["arxiv"] = "雲端還沒抓到 arXiv 最近一次更新"
     return report
 
