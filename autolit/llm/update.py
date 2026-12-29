@@ -16,9 +16,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from autolit.core import Database, LLMError, QuotaExhausted, Settings, complete_and_log
+from autolit.core import Database, LLMError, Settings, complete_and_log
 from autolit.llm import codex
 from autolit.llm.process import clean_env, looks_like_quota
+from autolit.llm.quota import MIN_REMAINING
 
 PACKAGE = "@openai/codex"
 # 多久檢查一次，以及新版至少要公開幾天。剛公開的版本較可能有問題。
@@ -50,22 +51,28 @@ def codex_update(
     latest = _latest(now)
     if latest is None or _key(latest) <= _key(current) or latest in state.get("rejected", []):
         return {"version": current, "updated": False}
+    if not _enough_quota(settings):
+        # 額度不足時沒辦法測試，先不下載，明天再試。
+        state.pop("checked")
+        codex.save_state(settings, state)
+        return {"version": current, "updated": False}
     folder = settings.data_dir / "tools" / f"codex-{latest}"
     try:
         _install(latest, folder)
-        _verify(db, settings, folder)
-    except QuotaExhausted:
-        # 額度不足時沒辦法測試，不是新版的問題，明天再試。
-        state.pop("checked")
-        codex.save_state(settings, state)
-        shutil.rmtree(folder, ignore_errors=True)
-        return {"version": current, "updated": False}
     except (LLMError, OSError, subprocess.SubprocessError) as exc:
+        # 多半是網路問題，不是新版的問題，下週再試。
+        shutil.rmtree(folder, ignore_errors=True)
+        return {"version": current, "updated": False, "why": str(exc)[:200]}
+    try:
+        _verify(db, settings, folder)
+    except Exception as exc:
+        # 任何錯誤都不採用，例如額度的欄位改名。記下版本並清掉，才不會每週重複下載。
         logging.getLogger("autolit.llm").warning("Codex %s 沒有通過測試：%s", latest, exc)
         state["rejected"] = [*state.get("rejected", []), latest]
         codex.save_state(settings, state)
         shutil.rmtree(folder, ignore_errors=True)
-        return {"version": current, "updated": False, "rejected": latest, "why": str(exc)[:200]}
+        why = str(exc)[:200] or type(exc).__name__
+        return {"version": current, "updated": False, "rejected": latest, "why": why}
     old = state.get("folder")
     state |= {"folder": folder.name, "previous": old, "switched": state["checked"]}
     codex.save_state(settings, state)
@@ -95,6 +102,15 @@ def undo_if_broken(
     state |= {"folder": state.get("previous"), "previous": None, "switched": None}
     codex.save_state(settings, state)
     return {"version": _installed(codex.find_codex(settings)), "updated": False, "undone": bad}
+
+
+def _enough_quota(settings: Settings) -> bool:
+    try:
+        windows = codex.CodexProvider(settings).quota()
+    except LLMError:
+        return False
+    # 比停止線多留一點，測試途中才不會剛好用到停止線。
+    return all(window.remaining > MIN_REMAINING + 0.02 for window in windows)
 
 
 def _drained(message: str) -> bool:

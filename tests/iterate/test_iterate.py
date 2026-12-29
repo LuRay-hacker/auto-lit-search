@@ -1387,6 +1387,18 @@ def test_near_misses_use_the_same_scale_as_the_threshold(db, settings):
     run = daily_run(db)
     db.execute("UPDATE runs SET stats = json_set(stats, '$.abstract_shift', -0.8)")
     assert expert._near_misses(db, settings, run) == ids[1:3]
+    # 讀過全文的直接用全文分數，不換算：17 分的摘要讀完全文剩 15 分，15 分的剩 12 分。
+    for pid, extension, reason in ((ids[0], 7, "全文理由"), (ids[2], 4, "x")):
+        result = {"relevance": 8, "novelty": 8, "extension": extension, "grounded": True}
+        db.execute(
+            "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+            "VALUES (?, 'deep', 'codex', 'm', 'v', ?)",
+            (pid, json.dumps(result | {"reason_zh": reason, "evidence": []})),
+        )
+    assert expert._near_misses(db, settings, run) == [ids[1], ids[0]]
+    expert._recommend(db, settings, run, ids[0])
+    row = db.one("SELECT reason_zh FROM recommendations WHERE paper_id = ?", (ids[0],))
+    assert row["reason_zh"] == "全文理由"
 
 
 def test_old_settings_with_reviewer_still_work(tmp_path):

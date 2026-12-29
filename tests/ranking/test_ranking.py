@@ -819,7 +819,7 @@ def test_piled_up_new_papers_are_cleared_faster(db, settings, monkeypatch, no_fu
     for i in range(150):
         preprint(db, i, days=20)
     # 額度只夠一部分時，扣掉保留給使用者、全文與平常 30 篇之後，再多評估 15 篇。
-    for remaining, count in ((0.418, 45), (1.0, 60), (0.3, 30)):
+    for remaining, count in ((0.44, 45), (1.0, 60), (0.3, 30)):
         llm = with_quota(same_score, remaining)
         ranking.recommend(db, settings, llm, depth="deep", limit=15, daily=True)
         assert len(abstracts_asked(llm)) == count
@@ -900,7 +900,7 @@ def windows(five_hours, week, days):
 
 
 @pytest.mark.parametrize(
-    ("five_hours", "week", "count"), [(1, 0.99, 50), (0.23, 0.99, 20), (1, 0.21, 0), (0.2, 0.99, 0)]
+    ("five_hours", "week", "count"), [(1, 0.99, 50), (0.24, 0.99, 20), (1, 0.21, 0), (0.2, 0.99, 0)]
 )
 def test_backlog_leaves_quota_for_the_user(db, settings, five_hours, week, count):
     for i in range(60):
@@ -930,16 +930,16 @@ def test_fast_backlog_uses_everything_but_the_share_of_new_papers(settings):
         llm.quota = lambda: fast_windows(now, five_hours, week, hours, days)
         return budget.fast_share(settings, llm, 5000, now)
 
-    # 每週留 10% 和之後 7 天的新論文：60 篇摘要、5 篇全文與追蹤，一天 4.2%。
-    assert share(1, 0.96)["week"] == int((0.96 - 0.1 - 7 * 0.042) / 0.00025 + 1e-9)
-    assert share(1, 0.96)["count"] == 600  # 5 小時額度只留 10%
+    # 每週留 10% 和之後 7 天的新論文：60 篇摘要、5 篇全文與追蹤，一天 4.5%。
+    assert share(1, 0.96)["week"] == int((0.96 - 0.1 - 7 * 0.045) / 0.0003 + 1e-9)
+    assert share(1, 0.96)["count"] == 450  # 5 小時額度只留 10%
     # 最後一天沒有新論文要留，可以用到只剩 10%。
-    assert share(1, 0.3, days=0.5)["week"] == 800
+    assert share(1, 0.3, days=0.5)["week"] == 666
     assert share(1, 0.39)["week"] == 0
     # 清晨 5 點前不會重置的 5 小時額度，要留給明天的新論文。
     night = noon + timedelta(hours=14)
-    assert share(1, 0.9, now=night, hours=2)["count"] == 600
-    assert share(1, 0.9, now=night, hours=4)["count"] == 420
+    assert share(1, 0.9, now=night, hours=2)["count"] == 450
+    assert share(1, 0.9, now=night, hours=4)["count"] == 300
     finish = share(1, 0.96)["finish"]
     assert noon + timedelta(days=7) < finish < noon + timedelta(days=60)
 
@@ -953,15 +953,15 @@ def test_fast_backlog_never_blocks_new_papers(settings):
     for hour in range(0, 7 * 24, 5):
         now = start + timedelta(hours=hour)
         if hour and now.hour in range(5, 10):
-            assert week - 0.1 >= 0.042 - 1e-9
-            week -= 0.042
+            assert week - 0.1 >= 0.045 - 1e-9
+            week -= 0.045
         llm.quota = lambda now=now, week=week: fast_windows(
             now, 1, week, 5, (reset - now).total_seconds() / 86400
         )
         count = budget.fast_share(settings, llm, 9000, now)["count"]
-        week -= count * 0.00025
+        week -= count * 0.0003
         old += count
-    assert old > 2000 and 0.1 - 1e-9 <= week < 0.16
+    assert old > 1700 and 0.1 - 1e-9 <= week < 0.16
 
 
 def test_fast_backlog_reports_when_it_will_finish(db, settings):
@@ -1241,3 +1241,49 @@ def test_changing_topic_words_keeps_existing_evaluations(settings):
     assert versions() == before
     settings.topics.description = "Something else"
     assert not set(versions()) & set(before)
+
+
+@pytest.mark.parametrize("own", [0, 0.03, 0.05, 0.1])
+def test_three_weeks_at_full_speed_with_the_measured_costs(settings, own):
+    """用實測用量走三週。own 是使用者自己每天用掉的每週額度，沒有扣進估計。"""
+    settings.backlog.fast = True
+    now = datetime(2026, 12, 30, 8).astimezone()
+    reset, short_reset = now + timedelta(days=6, hours=4), None
+    week, short, old, waiting, unread = 0.86, 1.0, 3600, 0, 0
+    late, llm = [], FakeProvider({})
+
+    def spend(count, weekly, five):
+        nonlocal week, short, short_reset
+        if count:
+            week, short = max(0, week - count * weekly), max(0, short - count * five)
+            short_reset = short_reset or now + timedelta(hours=5)
+
+    for day in range(21):
+        waiting += 60 if day == 9 else 30
+        unread = 6  # 5 篇全文與一次追蹤，當天沒讀到就只依摘要推薦
+        for quarter in range(16 * 4):
+            now = datetime(2026, 12, 30, 8).astimezone() + timedelta(days=day, minutes=15 * quarter)
+            if now >= reset:
+                week, reset = 1.0, reset + timedelta(days=7)
+            if short_reset and now >= short_reset:
+                short, short_reset = 1.0, None
+            spend(own / 64, 1, 6)
+            while waiting and min(week, short) > 0.1:
+                waiting -= 1
+                spend(1, 0.00029, 0.0019)
+            while unread and min(week, short) > 0.1:
+                unread -= 1
+                spend(1, 0.0045, 0.022)
+            if old and not waiting and not unread:
+                ends = short_reset or now + timedelta(hours=5)
+                llm.quota = lambda left=(short, week), at=(ends, reset): [
+                    QuotaWindow(name="ChatGPT 5 小時", remaining=left[0], resets_at=at[0]),
+                    QuotaWindow(name="ChatGPT 每週", remaining=left[1], resets_at=at[1]),
+                ]
+                count = min(old, 150, budget.fast_share(settings, llm, old, now)["count"])
+                old -= count
+                spend(count, 0.00029, 0.0019)
+        late.append(waiting + unread)
+    # 使用者沒在用時，每天的新論文都做得完。用得多時順延，之後會補完，不會越積越多。
+    assert old == waiting == 0
+    assert max(late) == 0 if own == 0 else max(late) <= 96

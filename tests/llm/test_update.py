@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from autolit.core import LLMError, QuotaExhausted
+from autolit.core import LLMError, QuotaUnknown
 from autolit.llm import codex, update
 
 NOW = datetime(2027, 3, 1, tzinfo=UTC)
@@ -34,6 +34,7 @@ def tools(settings, monkeypatch):
     monkeypatch.setattr(update, "_latest", lambda now: state.get("latest", "0.181.0"))
     monkeypatch.setattr(update, "_install", install)
     monkeypatch.setattr(update, "_verify", verify)
+    monkeypatch.setattr(update, "_enough_quota", lambda settings: state.get("quota", True))
     monkeypatch.setattr(update, "_installed", lambda exe: exe.read_text(encoding="utf-8"))
     return state
 
@@ -67,11 +68,33 @@ def test_keeps_the_old_version_when_the_new_one_fails(db, settings, tools):
     assert update.codex_update(db, settings, now=NOW + timedelta(days=14))["updated"]
 
 
-def test_tries_again_when_there_is_no_quota_for_the_check(db, settings, tools):
-    tools["problem"] = QuotaExhausted("ChatGPT 每週額度剩 9%")
+def test_waits_without_downloading_when_quota_is_low(db, settings, tools):
+    tools["quota"] = False
     assert not update.codex_update(db, settings, now=NOW)["updated"]
-    tools["problem"] = None
+    assert not tools["installed"]
+    tools["quota"] = True
     assert update.codex_update(db, settings, now=NOW + timedelta(days=1))["updated"]
+
+
+@pytest.mark.parametrize("problem", [KeyError("usedPercent"), QuotaUnknown("格式不同")])
+def test_any_error_in_the_check_rejects_the_version(db, settings, tools, problem):
+    tools["problem"] = problem
+    assert update.codex_update(db, settings, now=NOW)["rejected"] == "0.181.0"
+    assert not (settings.data_dir / "tools" / "codex-0.181.0").exists()
+    assert not update.codex_update(db, settings, now=NOW + timedelta(days=7))["updated"]
+    assert tools["installed"] == ["0.181.0"]
+
+
+def test_failed_download_is_tried_again(db, settings, tools, monkeypatch):
+    install = update._install
+
+    def offline(version, folder):
+        raise LLMError("npm 執行失敗")
+
+    monkeypatch.setattr(update, "_install", offline)
+    assert "npm" in update.codex_update(db, settings, now=NOW)["why"]
+    monkeypatch.setattr(update, "_install", install)
+    assert update.codex_update(db, settings, now=NOW + timedelta(days=7))["updated"]
 
 
 def call(db, ok, error=None):

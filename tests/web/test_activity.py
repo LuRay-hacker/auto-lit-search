@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -397,3 +398,20 @@ def test_cancelled_review_and_tool_checks_have_clear_names():
         base | {"updated": True, "from": "0.180.0"}
     )
     assert "0.182.0 沒有通過測試" in activity._tools_text(base | {"rejected": "0.182.0"})
+
+
+def test_every_step_and_purpose_has_a_chinese_name():
+    """程式新增步驟或呼叫模型的用途時，執行紀錄頁不能顯示英文代號。"""
+    from pathlib import Path
+
+    import autolit
+    from autolit.iterate.status import STEPS
+    from autolit.web import activity
+
+    root = Path(autolit.__file__).parent
+    code = "\n".join(path.read_text(encoding="utf-8") for path in root.rglob("*.py"))
+    purposes = set(re.findall(r'purpose="(\w+)"', code))
+    names = set(re.findall(r'\bstep\(\s*"(\w+)"', code)) | set(STEPS)
+    assert {"abstract", "expert", "update_check"} <= purposes and {"tools", "fetch"} <= names
+    for label in [*map(activity.step_label, names), *(activity.PURPOSES[p] for p in purposes)]:
+        assert re.search(r"[\u4e00-\u9fff]", label), label

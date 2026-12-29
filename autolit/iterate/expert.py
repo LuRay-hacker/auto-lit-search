@@ -347,20 +347,29 @@ def _room(db: Database, settings: Settings, run_id: int) -> int:
     return max(0, settings.daily.recommend - count)
 
 
+# 一篇論文目前採用的評估：有全文的用全文，否則用摘要。
+_BEST = (
+    "SELECT id FROM evaluations WHERE paper_id = {paper} AND provider = {provider} "
+    "AND stage IN ('deep', 'abstract') ORDER BY stage = 'deep' DESC, id DESC LIMIT 1"
+)
+
+
 def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
     """最近一週評估、分數略低於門檻、還沒有人判斷過的新論文，分數高的在前。
 
-    沒讀全文的，分數要換算成推薦時用的尺度，才不會漏掉剛好落在中間的。
+    讀過全文的用全文分數。沒讀的，摘要分數要換算成推薦時用的尺度，才不會漏掉剛好落在中間的。
     """
     shift = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0]).get(
         "abstract_shift", 0
     )
-    score = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
+    score = (
+        "(json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension') "
+        "+ iif(e.stage = 'abstract', :shift, 0))"
+    )
     rows = db.all(
         f"""
         SELECT p.id FROM papers p JOIN evaluations e ON e.id = (
-            SELECT max(id) FROM evaluations
-            WHERE paper_id = p.id AND stage = 'abstract' AND provider = :provider
+            {_BEST.format(paper="p.id", provider=":provider")}
         )
         LEFT JOIN latest_feedback f ON f.paper_id = p.id
         WHERE p.backlog = 0 AND {score} >= :least AND {score} < :minimum
@@ -375,8 +384,9 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
         """,
         {
             "provider": settings.llm.primary,
-            "least": settings.daily.min_quality - _RESCUE_MARGIN - shift,
-            "minimum": settings.daily.min_quality - shift,
+            "shift": shift,
+            "least": settings.daily.min_quality - _RESCUE_MARGIN,
+            "minimum": settings.daily.min_quality,
             "relevance": settings.funnel.min_relevance,
             "similar": TOO_SIMILAR,
         },
@@ -388,8 +398,7 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
 def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: int) -> None:
     """補進當天的推薦。不屬於任何排序版本，版本比較不會計入。"""
     row = db.one(
-        "SELECT result FROM evaluations WHERE paper_id = ? AND stage = 'abstract' "
-        "AND provider = ? ORDER BY id DESC LIMIT 1",
+        f"SELECT result FROM evaluations WHERE id = ({_BEST.format(paper='?', provider='?')})",
         (paper_id, settings.llm.primary),
     )
     result = json.loads(row["result"])

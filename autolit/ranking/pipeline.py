@@ -119,7 +119,9 @@ def run_recommend(
     if daily:
         run.settings = _daily_settings(settings)
         run.new = new_papers(db, settings, candidate_pool(db, settings))
-        run.stats |= {"mode": "daily", "new_arxiv": _new_arxiv(run)}
+        # 摘要換算成深讀尺度要加減多少。AI 專家補選時也用它，所以沒有論文讀全文的日子也要記下。
+        shift = sum(_known_drop(run).values())
+        run.stats |= {"mode": "daily", "new_arxiv": _new_arxiv(run), "abstract_shift": shift}
     if "candidate" in versions:
         run.stats["candidate_version_id"] = versions["candidate"].id
     try:
@@ -313,7 +315,6 @@ def _deep_stage(
     read = [row[0] for row in run.db.all("SELECT paper_id FROM evaluations WHERE stage = 'deep'")]
     skimmed, studied = _evaluated(run, "abstract", read) | abstracts, _evaluated(run, "deep", read)
     studied |= results
-    # AI 專家補選時，也用同一把尺判斷哪些論文只差一點。
     run.stats["abstract_shift"] = sum(_drop(skimmed, studied).values())
     results |= _on_deep_scale(skimmed, studied, [p.id for p in without])
     failed = _failures(run.settings, list(reading), results)
@@ -434,9 +435,7 @@ def _reading_queue(
             return mine, order[:_SPARE]
     if run.daily:
         # 先讀今天才評估的，再補讀之前沒排到的。摘要換算後就未達門檻的不必讀全文。
-        read = [r[0] for r in run.db.all("SELECT paper_id FROM evaluations WHERE stage = 'deep'")]
-        shift = _drop(_evaluated(run, "abstract", read), _evaluated(run, "deep", read))
-        minimum = run.settings.daily.min_quality - sum(shift.values())
+        minimum = run.settings.daily.min_quality - sum(_known_drop(run).values())
         new = [pid for pid in order if _quality(abstracts[pid]) >= minimum]
         rows = run.db.all(
             "SELECT DISTINCT paper_id FROM run_candidates WHERE stage = 'abstract' AND run_id <> ?",
@@ -532,6 +531,12 @@ def _drop(abstracts: Results, deep: Results) -> dict[str, float]:
         key: sum(after[key] - before[key] for after, before in pairs) / len(pairs)
         for key in ("novelty", "extension")
     }
+
+
+def _known_drop(run: _Run) -> dict[str, float]:
+    """依目前已有兩種評估的論文計算差距。"""
+    read = [r[0] for r in run.db.all("SELECT paper_id FROM evaluations WHERE stage = 'deep'")]
+    return _drop(_evaluated(run, "abstract", read), _evaluated(run, "deep", read))
 
 
 def _on_deep_scale(abstracts: Results, deep: Results, paper_ids: list[int]) -> Results:
