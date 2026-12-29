@@ -8,11 +8,13 @@ import pytest
 
 from autolit.core import activity as recorder
 from autolit.core import complete_and_log
+from autolit.core.day import day_of
 from autolit.core.llm import LLMResult
 from autolit.iterate.weekly import exclusive
+from autolit.ranking import backlog
 from autolit.web import activity
 
-from .conftest import seed_demo
+from .conftest import make_old, seed_demo
 
 
 class Model:
@@ -225,21 +227,90 @@ def test_reasons_never_look_like_they_reached_the_bar():
     assert plain("以後新增的原因") == "以後新增的原因"
 
 
-def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
+def _backlog_day(db, evaluated=5):
+    """今天的每日流程已結束，之後分批看了幾篇舊論文。資料庫只留下最後一批的篇數。"""
     seed_demo(db)
-    run_id = _run(db)
-    # 額度用完後的檢查沒有事做，資料庫只留下最後這次的 0 篇。
-    stats = {"steps": {"backlog": {"result": {"evaluated": 0}}}}
-    db.execute(
-        "UPDATE runs SET status = 'done', finished_at = started_at, stats = ? WHERE id = ?",
-        (json.dumps(stats), run_id),
-    )
-    for papers in ([1, 2], [3], []):
-        _step(settings, run_id, "backlog", "start")
-        if papers:
-            complete_and_log(db, Model(), "p", {}, purpose="abstract", papers=papers)
-        _step(settings, run_id, "backlog", "end")
-    page = client.get(f"/activity/runs/{run_id}").text
+    now = datetime.now(UTC)
+    stats = {"steps": {"fetch": {"result": {}}, "backlog": {"result": {"evaluated": 2}}}}
+    # 和正式資料相同，流程的時間只到秒。
+    at = f"{now:%Y-%m-%dT%H:%M:%SZ}"
+    run_id = db.execute(
+        "INSERT INTO runs (kind, depth, status, started_at, finished_at, stats) "
+        "VALUES ('daily', 'full', 'done', ?, ?, ?)",
+        (at, at, json.dumps(stats)),
+    ).lastrowid
+    result = {"relevance": 8, "novelty": 8, "extension": 8, "reason_zh": "a", "grounded": True}
+    for pid in range(1, evaluated + 1):
+        make_old(db, pid)
+        db.execute(
+            "INSERT INTO evaluations "
+            "(paper_id, stage, provider, model, prompt_version, result, created_at) "
+            "VALUES (?, 'abstract', 'codex', 'm', 'v', ?, ?)",
+            (pid, json.dumps(result), at),
+        )
+    return run_id
+
+
+def _batch(settings, db, run_id, papers):
+    _step(settings, run_id, "backlog", "start")
+    if papers:
+        complete_and_log(db, Model(), "p", {}, purpose="abstract", papers=papers)
+    _step(settings, run_id, "backlog", "end")
+
+
+def _shows_total(client, run_id):
+    for path in ("/activity", f"/activity/runs/{run_id}"):
+        page = client.get(path).text
+        assert "評估 5 篇舊論文" in page, path
     assert page.count("<span>評估舊論文</span>") == 1
-    assert "評估 3 篇舊論文" in page and "分 2 批" in page
-    assert "評估 3 篇舊論文" in client.get("/activity").text
+    return page
+
+
+def test_backlog_total_without_any_record(client, db):
+    _shows_total(client, _backlog_day(db))
+
+
+def test_backlog_total_when_records_start_midway(client, settings, db):
+    run_id = _backlog_day(db)
+    _batch(settings, db, run_id, [5])
+    page = _shows_total(client, run_id)
+    assert "部分批次沒有留下詳細紀錄" in page
+    # 沒有紀錄的步驟仍照流程順序排在前面。
+    assert page.index("<span>抓取論文</span>") < page.index("<span>評估舊論文</span>")
+
+
+def test_backlog_total_after_records_are_deleted(client, settings, db):
+    run_id = _backlog_day(db)
+    _batch(settings, db, run_id, [1, 2, 3, 4, 5])
+    _shows_total(client, run_id)
+    later = datetime.now().date() + timedelta(days=recorder.KEEP_DAYS + 1)
+    recorder.prune(activity.folder(settings), today=later)
+    assert not activity.events(settings)
+    _shows_total(client, run_id)
+
+
+def test_many_backlog_batches_are_shown_as_one_step(client, settings, db):
+    run_id = _backlog_day(db)
+    # 第二批的 AI 漏回一篇，交給它的篇數比完成的多。最後一次檢查時額度用完，沒有事做。
+    for papers in ([1, 2, 3], [4, 5, 6], []):
+        _batch(settings, db, run_id, papers)
+    page = _shows_total(client, run_id)
+    assert "2 批" in page and "部分批次沒有留下" not in page
+
+
+def test_backlog_total_follows_the_existing_rule(settings, db):
+    run_id = _backlog_day(db)
+    run = db.one("SELECT * FROM runs WHERE id = ?", (run_id,))
+    today = day_of(datetime.now(UTC))
+    assert activity._backlog_done(db, run)[0] == backlog.evaluated_on(db, "codex", today) == 5
+
+
+def test_steps_without_a_record_keep_the_flow_order(client, settings, db):
+    run_id = _run(db)
+    names = ("fetch", "recommend", "expert", "backup")
+    stats = {"steps": {name: {"result": None} for name in names}}
+    db.execute("UPDATE runs SET stats = ? WHERE id = ?", (json.dumps(stats), run_id))
+    _step(settings, run_id, "expert", "start")
+    _step(settings, run_id, "expert", "end")
+    found = activity.run_detail(db, settings, run_id)["steps"]
+    assert [step["name"] for step in found] == list(names)

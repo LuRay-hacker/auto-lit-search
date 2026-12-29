@@ -21,7 +21,7 @@ import numpy as np
 
 from autolit.core import Database, Settings, get_paper, get_papers, withdrawn_papers
 from autolit.core.activity import EVENTS, KEEP_DAYS
-from autolit.core.day import day_of
+from autolit.core.day import day_of, day_start
 from autolit.iterate import expert
 from autolit.ranking import abstract_eval, deep_eval, embedding
 from autolit.web import feedback, library
@@ -254,9 +254,12 @@ def _recommendation(db: Database, run: Any, names: dict[str, Any]) -> Any:
     )
 
 
-def _outcome(db: Database, name: str, entry: dict[str, Any], picked: Any) -> str:
+def _outcome(db: Database, run: Any, name: str, entry: dict[str, Any], picked: Any) -> str:
     """一句話說明這一步的結果。沒看過的步驟不猜。"""
     result = entry.get("result")
+    if name == "backlog":
+        # 資料庫的步驟結果只留下最後一批，合計要另外算。
+        return _backlog_text(db, run)
     if name == "recommend" and picked:
         stats = json.loads(picked["stats"])
         parts = [
@@ -284,10 +287,6 @@ def _outcome(db: Database, name: str, entry: dict[str, Any], picked: Any) -> str
         return f"判斷 {result['judged']} 篇，{result.get('worth_reading', 0)} 篇值得讀"
     if name == "follow_up" and "compared" in result:
         return f"比對 {result['compared']} 組論文與研究方向"
-    if name == "backlog" and "evaluated" in result:
-        text = f"評估 {result['evaluated']} 篇舊論文"
-        judged = (result.get("expert") or {}).get("judged")
-        return f"{text}，AI 專家判斷 {judged} 篇" if judged else text
     return ""
 
 
@@ -315,22 +314,16 @@ def run_list(db: Database, settings: Settings) -> list[dict[str, Any]]:
     rows = db.all(
         "SELECT * FROM runs WHERE kind IN ('daily', 'weekly') ORDER BY id DESC LIMIT ?", (MAX_RUNS,)
     )
-    recorded = steps(events(settings), active)
     out = []
     for index, row in enumerate(rows):
         names = json.loads(row["stats"]).get("steps") or {}
         picked = _recommendation(db, row, names)
         failed = [step_label(name) for name, entry in names.items() if "error" in entry]
-        old = names.get("backlog") or {}
         words = [
-            _outcome(db, name, names[name], picked)
+            _outcome(db, row, name, names[name], picked)
             for name in ("fetch", "recommend", "backlog")
             if name in names
         ]
-        # 資料庫只留下最後一批舊論文的結果，有紀錄時改用整天的合計。
-        batches = [s for s in recorded if (s["run_id"], s["name"]) == (row["id"], "backlog")]
-        if batches and "backlog" in names:
-            words[-1] = _backlog_total(batches)
         out.append(
             {
                 "id": row["id"],
@@ -341,7 +334,6 @@ def run_list(db: Database, settings: Settings) -> list[dict[str, Any]]:
                 "failed": failed,
                 "summary": "；".join(filter(None, words)),
                 "day": day_of(_moment(row["started_at"])),
-                "later": old.get("at"),
             }
         )
     return out
@@ -367,28 +359,33 @@ def run_detail(db: Database, settings: Settings, run_id: int) -> dict[str, Any] 
         entry = names.get(step["name"]) or {}
         # 同一步做過不只一次時，資料庫只留下最後一次的結果。
         latest = last[step["name"]] == index
-        step["text"] = _outcome(db, step["name"], entry, picked) if latest else _tally(step)
+        step["text"] = _outcome(db, row, step["name"], entry, picked) if latest else _tally(step)
         step["why"], step["todo"] = _why(step["code"]) if step["code"] else ("", "")
         step["raw"] = entry.get("error") if latest and step["code"] else None
-        # 每日流程結束後，電腦空檔時接著做的舊論文評估也記在同一次執行。
-        step["later"] = bool(row["finished_at"] and step["started"] >= _moment(row["finished_at"]))
-    recorded = _merge_batches(recorded)
-    for step in recorded:
-        step["ais"] = sorted({(c["ai"], c["model"]) for c in step["calls"]})
-    known = {step["name"] for step in recorded}
+    recorded, batches = _merge_batches(db, row, recorded)
+    known = {step["name"] for step in [*recorded, *batches]}
+    order = list(names)
     for name, entry in names.items():
         if name in known:
             continue
         code = entry.get("code", "internal") if "error" in entry else None
         why, todo = _why(code) if code else ("", "")
-        recorded.append(
-            {
-                "name": name, "label": step_label(name), "started": None, "ended": None,
-                "seconds": None, "state": "failed" if code else "ok", "calls": [], "ais": [],
-                "local": False, "text": _outcome(db, name, entry, picked), "why": why, "todo": todo,
-                "raw": entry.get("error"),
-            }
-        )  # fmt: skip
+        step = {
+            "name": name, "label": step_label(name), "started": None, "ended": None,
+            "seconds": None, "state": "failed" if code else "ok", "calls": [], "local": False,
+            "text": _outcome(db, row, name, entry, picked), "why": why, "todo": todo,
+            "raw": entry.get("error"),
+        }  # fmt: skip
+        # 紀錄從中途才開始時，仍照流程的順序排。
+        after = (
+            index
+            for index, other in enumerate(recorded)
+            if other["name"] in order and order.index(other["name"]) > order.index(name)
+        )
+        recorded.insert(next(after, len(recorded)), step)
+    recorded += batches
+    for step in recorded:
+        step["ais"] = sorted({(c["ai"], c["model"]) for c in step["calls"]})
     end = row["finished_at"] or "9999"
     return {
         "id": run_id,
@@ -403,40 +400,74 @@ def run_detail(db: Database, settings: Settings, run_id: int) -> dict[str, Any] 
     }
 
 
-def _merge_batches(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """流程結束後，舊論文一天會分很多批看，合成一筆才看得清楚。"""
-    later = [s for s in found if s["name"] == "backlog" and s["later"]]
+def _merge_batches(
+    db: Database, run: Any, found: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """舊論文一天會分很多批看，合成一筆放在最後才看得清楚。回傳其他步驟與這一筆。"""
+    every = [s for s in found if s["name"] == "backlog"]
+    if not every:
+        return found, []
     # 額度還沒恢復時，每次檢查都沒有事做，不必列出。
-    batches = [s for s in later if s["calls"] or s["state"] != "ok"]
-    out = [s for s in found if not (s["name"] == "backlog" and s["later"])]
-    if not batches:
-        return out
+    batches = [s for s in every if s["calls"] or s["state"] != "ok"] or every[-1:]
     last = batches[-1]
-    # 失敗的那一批之後已經接著做，就不算失敗。
-    resumed = later[-1] is not last and last["state"] == "failed"
+    done, _ = _backlog_done(db, run)
+    noted = {
+        pid
+        for s in batches
+        for call in s["calls"]
+        if call["state"] == "ok" and call["purpose"] == "abstract"
+        for pid in call["papers"]
+    }
     merged = last | {
         "started": batches[0]["started"],
-        "seconds": None,
-        "until": last["ended"],
-        "text": _backlog_total(batches),
+        "seconds": last["seconds"] if len(batches) == 1 else None,
+        "until": last["ended"] if len(batches) > 1 else None,
+        "text": _backlog_text(db, run),
         "calls": [call for s in batches for call in s["calls"]],
         "local": any(s["local"] for s in batches),
         "batches": batches,
+        "partial": len(noted) < done,
+        # 每日流程結束後，電腦空檔時接著做的也記在同一次執行。
+        "later": bool(run["finished_at"] and last["started"] >= _moment(run["finished_at"])),
     }
-    if resumed:
+    if every[-1] is not last and last["state"] == "failed":
+        # 失敗的那一批之後已經接著做，就不算失敗。
         merged |= {"state": "ok", "why": "", "todo": "", "raw": None}
-    return [*out, merged]
+    return [s for s in found if s["name"] != "backlog"], [merged]
 
 
-def _backlog_total(batches: list[dict[str, Any]]) -> str:
-    """幾批舊論文合計看了幾篇。"""
-    done: dict[str, set[int]] = {"abstract": set(), "expert": set()}
-    for step in batches:
-        for call in step["calls"]:
-            if call["state"] == "ok" and call["purpose"] in done:
-                done[call["purpose"]].update(call["papers"])
-    text = f"評估 {len(done['abstract'])} 篇舊論文"
-    return f"{text}，AI 專家判斷 {len(done['expert'])} 篇" if done["expert"] else text
+def _backlog_done(db: Database, run: Any) -> tuple[int, int]:
+    """這次執行看完幾篇舊論文、AI 專家判斷幾篇，包含流程結束後分批接著看的。
+
+    從資料庫已存的結果計算，紀錄檔不完整或已刪除也不影響。條件和 backlog.evaluated_on 相同，
+    但不限定模型，換模型後以前的篇數才不會變成 0。同一天執行過不只一次時，各算各的。
+    """
+    started = _moment(run["started_at"])
+    following = db.one(
+        "SELECT min(started_at) FROM runs WHERE kind = ? AND id > ?", (run["kind"], run["id"])
+    )[0]
+    ends = [day_start(started) + timedelta(days=1)]
+    if following:
+        ends.append(_moment(following))
+    window = [f"{at:%Y-%m-%dT%H:%M:%SZ}" for at in (started, min(ends))]
+    papers = db.one(
+        "SELECT count(DISTINCT e.paper_id) FROM evaluations e JOIN papers p ON p.id = e.paper_id "
+        "WHERE e.stage = 'abstract' AND p.backlog = 1 AND e.created_at >= ? AND e.created_at < ?",
+        window,
+    )[0]
+    judged = db.one(
+        "SELECT count(DISTINCT f.paper_id) FROM feedback f "
+        "JOIN feedback_models m ON m.feedback_id = f.id "
+        "WHERE m.purpose = 'backlog' AND f.created_at >= ? AND f.created_at < ?",
+        window,
+    )[0]
+    return papers, judged
+
+
+def _backlog_text(db: Database, run: Any) -> str:
+    papers, judged = _backlog_done(db, run)
+    text = f"評估 {papers} 篇舊論文"
+    return f"{text}，AI 專家判斷 {judged} 篇" if judged else text
 
 
 def _tally(step: dict[str, Any]) -> str:

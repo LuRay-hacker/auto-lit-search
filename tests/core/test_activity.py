@@ -93,3 +93,23 @@ def test_prune_removes_only_own_old_files(settings, monkeypatch):
     monkeypatch.setattr(activity, "MAX_BYTES", 400)
     activity.prune(folder, today=today)
     assert sorted(os.listdir(folder)) == ["2026-11-01", "2026-12-27", "2026-12-28", "notes"]
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("client_secret=abcDEF123456", "abcDEF123456"),
+        ('"client_secret": "abcDEF123456"', "abcDEF123456"),
+        ("key AKIA" + "ABCD1234EFGH5678", "ABCD1234EFGH5678"),
+        ("xoxb-" + "123456789012-abcdef", "123456789012-abcdef"),
+        ("/c/Users/Someone/x", "Someone"),
+        ("C:\\\\Users\\\\Someone\\\\x", "Someone"),
+    ],
+)
+def test_more_secret_forms_are_masked(text, secret):
+    assert secret not in activity.redact(text)
+
+
+def test_ordinary_text_is_not_masked():
+    text = "Users of the api/users/list endpoint keep a secret; tokens: 4096 per session"
+    assert activity.redact(text) == text

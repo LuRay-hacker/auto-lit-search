@@ -44,6 +44,7 @@ _SECRETS = [
     (
         re.compile(
             r"\b(?:sk|pk|rk)-[\w-]{16,}|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bAIza[\w-]{30,}"
+            r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bxox[a-z]-[\w-]{10,}"
             r"|\bya29\.[\w-]{20,}|\bhf_\w{20,}|\beyJ[\w-]{10,}\.[\w-]{10,}(?:\.[\w-]*)?"
         ),
         "[已遮蔽的金鑰]",
@@ -52,12 +53,12 @@ _SECRETS = [
     (
         re.compile(
             r"(?i)\b((?:account|org(?:anization)?|user|session)[_ -]?id|api[_ -]?key"
-            r"|(?:access|refresh|id)[_ -]?token|password)(\"?\s*[:=]\s*\"?)[\w.~+/@-]{6,}"
+            r"|(?:access|refresh|id)[_ -]?token|client[_ -]?secret|password)(\"?\s*[:=]\s*\"?)[\w.~+/@-]{6,}"
         ),
         r"\1\2[已遮蔽]",
     ),
     # 使用者資料夾的路徑含有帳號名稱。
-    (re.compile(r"(?i)\b([a-z]:[\\/]+users[\\/]+)[^\\/\s\"']+"), r"\1[已遮蔽]"),
+    (re.compile(r"(?i)((?:\b[a-z]:|(?<!\w)/[a-z])[\\/]+users[\\/]+)[^\\/\s\"']+"), r"\1[已遮蔽]"),
 ]
 
 
