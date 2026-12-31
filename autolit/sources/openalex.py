@@ -6,15 +6,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable
 from datetime import date, timedelta
 
 from autolit.core import Paper, PubStatus, Settings
 from autolit.core.text import author_key, title_key
+from autolit.sources import paperlists
 from autolit.sources.base import Batch, Context, Job, Record, TopicFilter
 from autolit.sources.http import Http, SourceError
 
+log = logging.getLogger("autolit.sources")
 API = "https://api.openalex.org/works"
 FIELDS = (
     "id,doi,ids,title,type,publication_year,publication_date,primary_location,best_oa_location,"
@@ -37,6 +40,12 @@ VENUES = {
     "S4394735545": "TOIS",
     "S30698027": "TKDE",
     "S25538012": "IJCV",
+    "S4393919742": "TMLR",
+    "S174847851": "IPM",
+    "S7407086088": "RecSys",
+    "S7407087396": "ICTIR",
+    "S7407087796": "SIGIR-AP",
+    "S4306418057": "CHIIR",
 }
 _WINDOW = timedelta(days=365)
 _PAGE_SIZE = 200
@@ -58,7 +67,8 @@ def _fetch(ctx: Context) -> Batch:
         f" OR (({_either(rule.title)}) AND ({_either(rule.with_)}))"
         for rule in rules.match_combined
     )
-    start = ctx.today - _WINDOW
+    # 指定更早的日期時從那天抓起，用來補抓往年的論文。
+    start = min(ctx.today - _WINDOW, ctx.since("openalex"))
     query = (
         f"primary_location.source.id:{'|'.join(VENUES)},from_publication_date:{start},"
         f"title_and_abstract.search:{words}"
@@ -75,6 +85,12 @@ def _fetch(ctx: Context) -> Batch:
             batch.skip("不符合主題詞")
         else:
             batch.records.append(Record(_venue_paper(work, abstract), _short_id(work)))
+    try:
+        # IPM 等期刊大多沒有摘要，沒有摘要就無法評估。
+        paperlists.fill_from_arxiv(ctx, batch)
+    except SourceError as exc:
+        # 下次會再補，不影響已經抓到的論文。
+        log.warning("無法向 arXiv 補摘要：%s", exc)
     return batch
 
 

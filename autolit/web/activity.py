@@ -49,7 +49,7 @@ MAX_BATCH_ROWS = 12
 RUNS = {"daily": "每日流程", "weekly": "每週流程"}
 SOURCES = {
     "arxiv": "arXiv", "openalex": "OpenAlex", "acl": "ACL Anthology", "paperlists": "會議論文名單",
-    "jmlr": "JMLR", "eccv": "ECCV", "manual": "手動匯入",
+    "jmlr": "JMLR", "eccv": "ECCV", "ecir": "ECIR", "manual": "手動匯入",
 }  # fmt: skip
 # 模型回覆的欄位名稱。
 FIELDS = {

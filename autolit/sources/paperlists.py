@@ -8,13 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import timedelta
 from functools import partial
 
 from autolit.core import Paper, PubStatus
-from autolit.core.text import title_key
+from autolit.core.text import author_key, title_key
 from autolit.sources import arxiv
 from autolit.sources.base import Batch, Context, Job, Record, TopicFilter, editions
-from autolit.sources.http import NotFound, SourceError
+from autolit.sources.http import DAY, NotFound, SourceError
 
 GITHUB = "https://raw.githubusercontent.com/papercopilot/paperlists/main"
 HUGGING_FACE = "https://huggingface.co/datasets/papercopilot/paperlists"
@@ -121,20 +122,32 @@ def _forum(url: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-def fill_from_arxiv(ctx: Context, batch: Batch) -> None:
-    """名單沒有作者或摘要時（例如 COLM 2026），用完全相同的標題向 arXiv 補上。"""
+def fill_from_arxiv(ctx: Context, batch: Batch, *, max_age: timedelta = DAY) -> None:
+    """名單沒有作者或摘要時（例如 COLM 2026），用完全相同的標題向 arXiv 補上。
+
+    名單有作者時，第一作者也要相同。
+    """
     missing = [r.paper for r in batch.records if not r.paper.abstract or not r.paper.authors]
     for start in range(0, len(missing), _TITLES_PER_QUERY):
         group = missing[start : start + _TITLES_PER_QUERY]
         found = {
             title_key(record.paper.title): record.paper
-            for record in arxiv.search(ctx.http, " OR ".join(title_query(p.title) for p in group))
+            for record in arxiv.search(
+                ctx.http, " OR ".join(title_query(p.title) for p in group), max_age=max_age
+            )
         }
         for paper in group:
-            if match := found.get(title_key(paper.title)):
+            match = found.get(title_key(paper.title))
+            if match and _same_author(paper, match):
                 paper.abstract = paper.abstract or match.abstract
                 paper.authors = paper.authors or match.authors
                 paper.arxiv_id = paper.arxiv_id or match.arxiv_id
+
+
+def _same_author(a: Paper, b: Paper) -> bool:
+    if not a.authors or not b.authors:
+        return True
+    return author_key(a.authors[0]) == author_key(b.authors[0])
 
 
 def title_query(title: str) -> str:

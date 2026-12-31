@@ -78,11 +78,11 @@
 | 用途 | 來源 | 備援 |
 |---|---|---|
 | 每週新論文 | arXiv API | arXiv OAI-PMH |
-| ACL、EMNLP、NAACL、EACL、Findings | ACL Anthology 的 GitHub XML | OpenAlex |
+| ACL、EMNLP、NAACL、EACL、Findings、COLING、LREC | ACL Anthology 的 GitHub XML | OpenAlex |
 | ICML、NeurIPS、ICLR、COLM | paperlists（只留本機，未標示授權） | OpenAlex |
-| SIGIR、KDD、CIKM、WWW、AAAI、TOIS、TKDE 等 | OpenAlex，限定刊物來源 | Semantic Scholar |
+| SIGIR、KDD、CIKM、WWW、AAAI、TOIS、TKDE、TMLR、IPM、RecSys、ICTIR、SIGIR-AP、CHIIR 等 | OpenAlex，限定刊物來源 | Semantic Scholar |
 | JMLR | 官方網站當期目錄 | 無 |
-| ECCV | Crossref | 無 |
+| ECCV、ECIR | Crossref，摘要向 arXiv 補 | 無 |
 | 引用數、發表狀態 | OpenAlex | Semantic Scholar |
 
 **主題規則**：`TopicFilter`（`autolit/sources/base.py`）決定收哪些論文，雲端、電腦和所有來源共用。符合任一項就收：
@@ -91,6 +91,8 @@
 2. 符合 `sources.match_combined` 任一組：標題有 `title` 的詞、標題或摘要有 `with` 的詞，而且標題沒有 `without` 的詞。`memory`、`retrieval` 太常見，只能用這種方式比對。
 
 `sources` 的規則只影響收錄，不會給模型看。規則要通用，不為個別論文加詞。arXiv 取回四個分類的全部新論文（一週約 3,000 篇、4 次連線）再於本機挑選，不寫另一套查詢語法。
+
+**補抓往年**（使用者 2026-12-31 同意補 2025 年）：OpenAlex 和 ECIR 平常只看近一年。指定更早的日期就會從那天抓起，例如 `uv run autolit fetch --since 2025-01-01 --source openalex --source ecir`。補抓的論文放進舊論文庫，不占每日新論文的名額。IPM 等期刊大多沒有摘要，會用相同標題與第一作者向 arXiv 補；補不到的不會評分。
 
 **漏抓檢查**（使用者 2026-12-28 詢問會不會漏抓後新增）：每週由 `autolit/iterate/coverage.py` 重看一週份的全部 arXiv 新論文，補進切題但主題規則沒收到的。只用本機模型，不用訂閱額度；每週連線約 4 次。
 

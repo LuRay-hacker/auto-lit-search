@@ -39,13 +39,14 @@ def _fetch(ctx: Context) -> Batch:
             "rows": str(_ROWS),
             "select": "DOI,title,author,container-title,published,URL",
         }
-        for item in _items(ctx.http.get(API, params)):
+        for item in items(ctx.http.get(API, params)):
             if item["DOI"] in seen or not _VENUE.search(_containers(item)):
                 continue
             seen.add(item["DOI"])
-            title = _title(item)
+            title = title_of(item)
             if title and on_topic(title):
-                batch.records.append(_record(item, title))
+                year = int(_VENUE.search(_containers(item)).group(1))
+                batch.records.append(record(item, title, "ECCV", year))
             else:
                 batch.skip("不符合主題詞")
     # Springer 沒有把摘要交給 Crossref，用相同標題向 arXiv 補上。
@@ -53,7 +54,7 @@ def _fetch(ctx: Context) -> Batch:
     return batch
 
 
-def _items(body: bytes) -> list[dict]:
+def items(body: bytes) -> list[dict]:
     try:
         return json.loads(body)["message"]["items"]
     except (ValueError, KeyError) as exc:
@@ -64,14 +65,13 @@ def _containers(item: dict) -> str:
     return " | ".join(item.get("container-title") or [])
 
 
-def _title(item: dict) -> str:
+def title_of(item: dict) -> str:
     text = html.unescape(re.sub(r"<[^>]+>", "", (item.get("title") or [""])[0]))
     # Springer 的數學符號寫成 $$^2$$。
     return re.sub(r"\$\$\s*[\^_]?\{?([^$}]*)\}?\s*\$\$", r"\1", text)
 
 
-def _record(item: dict, title: str) -> Record:
-    year = int(_VENUE.search(_containers(item)).group(1))
+def record(item: dict, title: str, conference: str, year: int) -> Record:
     parts = ((item.get("published") or {}).get("date-parts") or [[]])[0]
     paper = Paper(
         title=title,
@@ -80,7 +80,7 @@ def _record(item: dict, title: str) -> Record:
             for a in item.get("author") or []
         ],
         doi=item["DOI"],
-        venue=f"ECCV {year}",
+        venue=f"{conference} {year}",
         year=year,
         published_at=date(*parts) if len(parts) == 3 else None,
         pub_status=PubStatus.PUBLISHED,

@@ -20,6 +20,7 @@ from autolit.sources import (
     acl,
     arxiv,
     eccv,
+    ecir,
     fulltext,
     jmlr,
     manual,
@@ -40,6 +41,7 @@ SOURCES: dict[str, Source] = {
     "openalex": openalex.jobs,
     "jmlr": jmlr.jobs,
     "eccv": eccv.jobs,
+    "ecir": ecir.jobs,
 }
 # 與上次抓取重疊的天數，涵蓋較晚才公開的投稿。
 _OVERLAP = timedelta(days=3)
