@@ -25,6 +25,9 @@ _INTERVALS = {
     "api.dblp.org": 1.1,
     "api.openalex.org": 1.1,
     "api.semanticscholar.org": 1.1,
+    # 官方規定：沒有登記身分時，條件查詢每秒一次。
+    "api.crossref.org": 1.1,
+    "www.jmlr.org": 1.0,
 }
 _DEFAULT_INTERVAL = 0.2
 # 同一網站連續幾次重試到底仍失敗，就暫停一段時間不再連線，避免整個流程卡住數小時。
@@ -32,6 +35,8 @@ _MAX_FAILURES = 2
 _PAUSE_SECONDS = 1800.0
 # 網站 → （連續失敗次數, 最近失敗時間）。所有連線共用，因為每篇全文會各開一個 Http。
 _failures: dict[str, tuple[int, float]] = {}
+# 網站 → 上次連線時間。同樣要共用，連續處理多篇時才會遵守網站規定的間隔。
+_last: dict[str, float] = {}
 
 
 class SourceError(RuntimeError):
@@ -61,7 +66,6 @@ class Http:
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._sleep = sleep
-        self._last: dict[str, float] = {}
         self._client = httpx.Client(
             headers={"User-Agent": USER_AGENT},
             timeout=httpx.Timeout(120, connect=20),
@@ -131,7 +135,7 @@ class Http:
         tries = 1 if failures >= _MAX_FAILURES else _MAX_TRIES
         for attempt in range(tries):
             gap = _INTERVALS.get(host, _DEFAULT_INTERVAL)
-            wait = self._last.get(host, -gap) + gap - time.monotonic()
+            wait = _last.get(host, -gap) + gap - time.monotonic()
             if wait > 0:
                 self._sleep(wait)
             delay = 3.0 * 2**attempt
@@ -161,7 +165,7 @@ class Http:
                     problem += f"，需等待 {delay:.0f} 秒"
                     break
             finally:
-                self._last[host] = time.monotonic()
+                _last[host] = time.monotonic()
             if attempt < tries - 1:
                 self._sleep(delay)
         _failures[host] = (failures + 1, time.monotonic())

@@ -85,6 +85,16 @@
 | ECCV、ECIR | Crossref，摘要向 arXiv 補 | 無 |
 | 引用數、發表狀態 | OpenAlex | Semantic Scholar |
 
+**使用規定**（使用者 2026-12-31 要求避免違規爬取，當天逐一核對）：論文資料只從官方 API 或專案公開提供下載的檔案取得，不爬需要登入或禁止程式讀取的網頁。
+
+- arXiv API：書目資料可自由使用，每 3 秒最多一次、同時只有一條連線。網站的 robots.txt 不開放一般爬蟲，API 依[使用條款](https://info.arxiv.org/help/api/tou.html)開放。
+- OpenAlex API：免費、不需要金鑰，遵守每日點數上限。
+- Crossref API：[公開使用](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/)，條件查詢每秒最多一次。
+- ACL Anthology：讀官方 GitHub 的資料檔。2016 年起的論文採 CC BY 4.0。
+- paperlists：讀專案公開的下載檔。沒有標示授權，所以只留本機，不公開。
+- JMLR：沒有 API，也沒有 robots.txt。只讀官方目錄與符合主題的摘要頁，每秒最多一次。
+- 新增來源前，先查使用條款、robots.txt 和流量限制，並把間隔寫進 `http.py`。
+
 **主題規則**：`TopicFilter`（`autolit/sources/base.py`）決定收哪些論文，雲端、電腦和所有來源共用。符合任一項就收：
 
 1. 標題或摘要出現 `topics` 的主題詞，或 `sources.match_phrases` 的詞組。

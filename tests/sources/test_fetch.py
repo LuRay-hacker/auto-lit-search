@@ -530,3 +530,13 @@ def test_acceptance_after_a_submission_list_counts_as_announced(db, settings, li
 
     assert fetch("Active") and zones(db) == []
     assert not fetch("Poster") and zones(db) == [0, 0, 0]
+
+
+def test_request_interval_is_shared_between_connections(tmp_path):
+    waits: list[float] = []
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=b"x"))
+    for number in range(2):
+        with Http(tmp_path, transport=transport, sleep=waits.append) as http:
+            http.get("https://api.crossref.org/works", {"n": str(number)})
+    # 每次連線都新開一個 Http，仍要間隔一秒以上。
+    assert waits and 1.0 < waits[-1] <= 1.1
