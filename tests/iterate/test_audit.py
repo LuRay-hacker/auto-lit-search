@@ -176,3 +176,13 @@ def test_effort_below_high_is_refused(settings):
     with pytest.raises(ValueError, match="high"):
         LLM(**values | {"effort": {"audit": "medium"}})
     assert llm.PROVIDERS[settings.llm.auditor.split("/")[0]]
+
+
+def test_papers_of_one_conference_share_a_group(db):
+    for number, year in ((1, 2025), (2, 2026)):
+        journal(db, number, "ACL", acl_id=f"{year}.acl-long.{number}", doi=f"10.18653/v1/{number}")
+        db.execute(
+            "UPDATE papers SET venue = ?, pub_evidence = ? WHERE id = ?",
+            (f"ACL {year}", f"ACL Anthology：{year}.acl-long.{number}", number),
+        )
+    assert [len(papers) for papers in audit.pending(db).values()] == [2]

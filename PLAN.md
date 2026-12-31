@@ -50,6 +50,7 @@
 |---|---|---|
 | 主分析 | Codex CLI（ChatGPT Plus） | 摘要評估、深讀、最後排序、研究提案 |
 | AI 專家 | Antigravity CLI（Google AI Pro） | 推薦後獨立判斷值不值得讀，不影響評分與推薦 |
+| 審核員 | Antigravity CLI，Gemini 4 Neon，投入程度 xhigh | 避開掠奪性期刊、研討會與造假的論文 |
 | AI 專家的備援 | Antigravity 免費方案的 Gemini Hydrogen、本機的 Gemma | 原本的模型連續多天不能用時才啟用，恢復後自動換回 |
 
 這是起始設定，由 `config/default.yaml` 切換。
@@ -100,6 +101,14 @@
 - 檢查三天前為止的完整一週。放在舊論文評估之後、備份之前執行，失敗或太慢都不影響推薦與其他步驟，隔天再試。很久沒開機時最多往前四週，一次補一週。arXiv 常在翻頁途中回應 429（2026-12-29 實測），所以抓到的頁保留 14 天，重試時日期範圍不變，從沒抓到的頁接著抓。
 - 離線試算（2026-12-01 至 07、18 至 24，共 5,803 篇）：補進 30 篇，由 Claude 讀標題與摘要分類，約 18 篇切題、7 篇相鄰、5 篇離題，另一位審查員獨立分類為 15、10、5 篇；只用向量時約 9 篇切題。規則本身估計收到八成多的切題論文，補進後約九成（粗估）。樣本小，方法也是用同一批調整的，實際效果以狀態頁累計的評估結果為準。
 - 限制：只檢查 arXiv，不含會議名單與 OpenAlex。
+
+**審核員**（使用者 2026-12-31 要求）：`autolit/iterate/audit.py` 用 Antigravity 避開掠奪性期刊、掠奪性研討會與造假的論文。使用者指定用最新最好的模型，投入程度至少 high，所以固定用 Gemini 4 Neon（xhigh）。模型不能用時先等，不改用較低的，設定低於 high 會被拒絕。
+
+- 來源審核：發表資料（刊物、出處、DOI 註冊者、網域）相同的論文只問一次，結果是可靠、有疑慮、掠奪性、無法確認。預印本沒有期刊，直接標示。發表資料改變時才重審。
+- 內容審核：每篇都審，預印本也審，只審一次。先用 OpenAlex 查撤稿，再由模型看標題與摘要。指出有疑點或造假時，引句必須在原文中找得到，否則重問一次，再不行就算無法判斷。
+- 掠奪性、疑似造假、已撤稿的不推薦，也不列入精選（`excluded_papers`）。有疑慮、有疑點、無法確認的只標示。
+- 每日流程在推薦前先審新論文，每次最多約 10 分鐘。其餘由每 15 分鐘的排程檢查接著審，不需要 Claude。舊論文在 Gemini 每週額度剩 30% 時暫停，新論文用到停止線（10%）。失敗後約一小時再試，審核失敗不影響推薦。
+- 限制：期刊的判斷來自模型的既有知識，沒有上網查證。內容只看標題與摘要，不能證明沒有造假。撤稿只查得到 OpenAlex 有收錄、而且有識別碼的論文。
 
 **會議年份**：設定只寫名稱，年份依日期推算：今年與前一年，11 月起加上隔年。名單尚未公開時丟出 `NotFound`，由執行狀態標示，不會每天重抓。
 
@@ -305,6 +314,7 @@ autolit.iterate.propose_directions(db, settings, llm, n: int = 3) -> list[int]  
 | `evaluation_failures` | `ranking.backlog` | 舊論文評估失敗的天數 |
 | `feedback_models` | `iterate.expert` | 專家的每筆判斷使用的模型與用途（`daily`、`rescue` 補選、`backlog` 舊論文精選、`check` 抽查） |
 | `coverage_papers` | `iterate.coverage` | 漏抓檢查補進的論文，`near_id` 是當時最接近的切題論文 |
+| `venue_audits`、`paper_audits` | `iterate.audit` | 每篇論文的來源審核與內容審核，見「審核員」 |
 | `embeddings` | M2 | `vector` 是 float32、已正規化的位元組 |
 | `runs`、`run_candidates`、`recommendations` | M2 | 淘汰時 `kept = 0` 並寫 `reason` |
 | `evaluations` | M2 | `result` 含 `relevance`、`novelty`、`extension`（0–10 整數）、`reason_zh`、`evidence`。`reason_zh` 是三行：白話說明、論文做了什麼、系統推測的延伸方向（舊資料只有一行） |

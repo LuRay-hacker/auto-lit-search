@@ -46,7 +46,8 @@ PAPER_LABELS = {
     "unknown": ("內容無法判斷", ""),
 }
 _BATCH = 15
-_PAPERS_BATCH = 40
+# 實測一次 80 篇和 40 篇同樣準確，每篇少用約四分之一的額度。取 60 篇，離呼叫逾時還有餘裕。
+_PAPERS_BATCH = 60
 # 舊論文量大，Gemini 每週額度剩這麼多就先停，留給每天的新論文與 AI 專家。
 _RESERVE = 0.3
 # 連續審這麼久就先停，其餘由下一次排程檢查接著做。
@@ -157,9 +158,8 @@ def _basis(row: Any) -> str:
         return ""
     evidence = row["pub_evidence"] or ""
     if row["pub_status"] == PubStatus.PUBLISHED:
-        # 拿掉年份與錄取類別，同一個會議才不會每年各審一次。
-        evidence = re.sub(r"（[^（）]*）$", "", evidence)
-        evidence = _YEAR.sub("", evidence)
+        # 年份之後是論文編號或錄取類別。拿掉後，同一個會議的論文才會歸在一起。
+        evidence = _YEAR.split(evidence)[0]
     doi = (row["doi"] or "").split("/")[0]
     data = {
         "venue": _YEAR.sub("", row["venue"] or "").strip(),
