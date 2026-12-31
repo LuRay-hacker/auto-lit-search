@@ -9,9 +9,10 @@
   <p>每週重看一次 arXiv 相關分類的全部新論文，補上關鍵字沒收到、但內容相近的。最近一次檢查 {{ c.since }} 到 {{ c.until }} 的 {{ c.checked }} 篇：關鍵字收到 {{ c.caught }} 篇，另外補進 {{ c.added }} 篇。{% if c.note %}{{ c.note }}。{% endif %}</p>
   <p>到目前為止共補進 {{ c.total_added }} 篇{% if c.judged %}，已評估 {{ c.judged }} 篇，其中 {{ c.relevant }} 篇確實切題{% endif %}{% if c.waiting %}，還有 {{ c.waiting }} 篇在排隊等待評估{% endif %}。只檢查 arXiv，而且每次補進的篇數有上限，仍可能有少數漏掉。</p>
   {% if c.suggestions %}<p>補進的論文常出現、但目前沒有當作關鍵字的詞：{% for s in c.suggestions %}{{ s.term }}{% if not loop.last %}、{% endif %}{% endfor %}。系統不會自動加入，以免範圍越來越寬。</p>{% endif %}{% endif %}
-  {% set a = health.audit %}{% if a.counts or a.waiting %}<h3>期刊與會議審核</h3>
-  <p>來源可靠 {{ a.counts.trusted or 0 }} 篇，有疑慮 {{ a.counts.suspicious or 0 }} 篇，疑似掠奪性 {{ a.counts.predatory or 0 }} 篇，無法確認 {{ a.counts.unknown or 0 }} 篇。另有 {{ a.counts.preprint or 0 }} 篇是預印本，還沒有期刊可審。{% if a.waiting %}還有 {{ a.waiting }} 篇沒審，會自動接著做。{% endif %}{% if a.error %}最近一次沒有完成：{{ a.error }}{% endif %}</p>
-  <p>疑似掠奪性的不會推薦，也不列入精選。判斷來自 Gemini 的既有知識，沒有逐一上網查證。</p>{% endif %}
+  {% set a = health.audit %}{% if a.counts or a.papers %}<h3>掠奪性期刊與論文審核</h3>
+  <p>期刊與會議：來源可靠 {{ a.counts.trusted or 0 }} 篇，有疑慮 {{ a.counts.suspicious or 0 }} 篇，疑似掠奪性 {{ a.counts.predatory or 0 }} 篇，無法確認 {{ a.counts.unknown or 0 }} 篇。另有 {{ a.counts.preprint or 0 }} 篇是預印本，還沒有期刊可審。{% if a.waiting %}還有 {{ a.waiting }} 篇沒審，會自動接著做。{% endif %}</p>
+  <p>論文本身：未見造假跡象 {{ a.papers.clear or 0 }} 篇，有疑點 {{ a.papers.doubtful or 0 }} 篇，疑似造假 {{ a.papers.bogus or 0 }} 篇，已撤稿 {{ a.papers.retracted or 0 }} 篇，無法判斷 {{ a.papers.unknown or 0 }} 篇。{% if a.papers_waiting %}還有 {{ a.papers_waiting }} 篇沒審，會自動接著做，額度不足時會分幾週完成。{% endif %}{% if a.error %}最近一次沒有完成：{{ a.error }}{% endif %}</p>
+  <p>疑似掠奪性、疑似造假和已撤稿的不會推薦，也不列入精選。期刊的判斷來自 Gemini 的既有知識，沒有上網查證；論文只看標題與摘要，不能證明內容沒有造假。撤稿紀錄來自 OpenAlex，可能不完整。</p>{% endif %}
   {% if health.steps %}<h3>各步驟</h3><div class="scroll"><table><tbody>{% for s in health.steps %}<tr><td>{{ s.label }}</td><td>{{ s.state }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
   {% if health.sources %}<h3>論文來源</h3><div class="scroll"><table><thead><tr><th>來源</th><th>這次</th><th>最後成功</th></tr></thead><tbody>{% for s in health.sources %}<tr><td>{{ s.label }}</td><td>{{ s.state }}</td><td>{{ s.last_success or "還沒有" }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
 </div></details>

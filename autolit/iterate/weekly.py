@@ -178,13 +178,14 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
 
 
 def continue_audit(settings: Settings, *, now: datetime | None = None) -> int | None:
-    """每次排程檢查時，接著審核還沒審的來源。沒有要做的事時回傳 None。"""
+    """每次排程檢查時，接著審核還沒審的來源與論文。沒有要做的事時回傳 None。"""
     with open_db(settings) as db:
         if not audit.due(db, settings, now=now):
             return None
     with exclusive(settings), open_db(settings) as db:
         try:
-            return audit.review(db, settings)["judged"]
+            result = audit.review(db, settings)
+            return result["judged"] + result.get("papers", 0)
         except LLMError as exc:
             # 額度用完或模型暫時不能用，之後的檢查會接著做。
             log.warning("來源審核沒有完成：%s", exc)

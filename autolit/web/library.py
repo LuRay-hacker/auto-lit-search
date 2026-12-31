@@ -233,7 +233,7 @@ _EVALUATED = """
 """
 _SCORE = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
 _RELEVANCE = "json_extract(e.result, '$.relevance')"
-# 精選與等待確認共用的條件，要和 ranking.backlog.to_judge 一致。已撤回、來源是掠奪性的和已讀的不列入。
+# 精選與等待確認共用的條件，要和 ranking.backlog.to_judge 一致。已撤回、審核員判定要避開的和已讀的不列入。
 _CURATED = f"""
     json_extract(e.result, '$.grounded') AND {_SCORE} >= :pick_score
     AND {_RELEVANCE} >= :min_relevance
@@ -353,15 +353,22 @@ def found_by_check(db: Database, paper_id: int) -> bool:
     return db.one("SELECT 1 FROM coverage_papers WHERE paper_id = ?", (paper_id,)) is not None
 
 
-def audited(db: Database, paper_id: int) -> dict[str, Any]:
-    """來源審核的結果，以及顯示用的文字與樣式。"""
-    row = db.one("SELECT * FROM venue_audits WHERE paper_id = ?", (paper_id,))
-    if not row:
-        return {"verdict": None, "label": "來源尚未審核", "style": "", "reason": None}
-    label, style = audit.LABELS[row["verdict"]]
-    name = f"{row['name']}：" if row["name"] else ""
-    reason = f"{name}{row['reason_zh']}" if row["reason_zh"] else None
-    return {"verdict": row["verdict"], "label": label, "style": style, "reason": reason}
+def audited(db: Database, paper_id: int) -> list[dict[str, Any]]:
+    """來源與論文本身的審核結果，以及顯示用的文字與樣式。"""
+    out = []
+    for table, labels, waiting in (
+        ("venue_audits", audit.LABELS, "來源尚未審核"),
+        ("paper_audits", audit.PAPER_LABELS, "內容尚未審核"),
+    ):
+        row = db.one(f"SELECT * FROM {table} WHERE paper_id = ?", (paper_id,))
+        label, style = labels[row["verdict"]] if row else (waiting, "")
+        reason = row["reason_zh"] if row else None
+        if reason and table == "venue_audits" and row["name"]:
+            reason = f"{row['name']}：{reason}"
+        if reason and table == "paper_audits" and row["quote"]:
+            reason = f"{reason}原文：「{row['quote']}」"
+        out.append({"label": label, "style": style, "reason": reason})
+    return out
 
 
 def old_papers(db: Database, paper_ids: list[int]) -> set[int]:
@@ -447,7 +454,7 @@ def _standing(
     if withdrawn:
         return no, "作者或 arXiv 已撤回這篇論文"
     if paper.id in predatory_papers(db):
-        return no, "審核員判定它發表在掠奪性期刊或會議"
+        return no, "審核員判定它來自掠奪性來源、疑似造假或已撤稿"
     if not paper.abstract:
         return "無法評估", "沒有摘要"
     if own["reading_state"] == "read":

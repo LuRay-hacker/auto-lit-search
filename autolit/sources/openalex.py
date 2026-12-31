@@ -110,10 +110,12 @@ def search(http: Http, settings: Settings, query: str) -> Iterable[dict]:
         page += 1
 
 
-def find_works(http: Http, settings: Settings, papers: list[Paper]) -> dict[int, dict]:
+def find_works(
+    http: Http, settings: Settings, papers: list[Paper], *, by_title: bool = True
+) -> dict[int, dict]:
     """替論文找到對應的 OpenAlex 資料，回傳「paper_id → 資料」。
 
-    先用識別碼，找不到再用標題。標題必須完全相同，且第一作者姓氏一致。
+    先用識別碼，找不到再用標題（額度消耗是十倍，可以關閉）。標題必須完全相同，且第一作者姓氏一致。
     """
     found: dict[int, dict] = {}
 
@@ -133,7 +135,7 @@ def find_works(http: Http, settings: Settings, papers: list[Paper]) -> dict[int,
     arxiv = {f"10.48550/arxiv.{p.arxiv_id}": p for p in rest if p.arxiv_id}
     lookup("doi", arxiv, lambda w: _bare_doi(w.get("doi")))
 
-    rest = [p for p in rest if p.id not in found and p.authors]
+    rest = [p for p in rest if p.id not in found and p.authors and by_title]
     for start in range(0, len(rest), _TITLES_PER_QUERY):
         group = {title_key(p.title): p for p in rest[start : start + _TITLES_PER_QUERY]}
         phrases = " OR ".join(f'"{_plain(p.title)}"' for p in group.values())

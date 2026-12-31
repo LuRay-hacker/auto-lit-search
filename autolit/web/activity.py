@@ -35,7 +35,7 @@ PURPOSES = {
     "deep": "閱讀全文",
     "review": "第二個 AI 再評分",
     "expert": "AI 專家判斷值不值得讀",
-    "audit": "審核期刊與會議是否可靠",
+    "audit": "審核期刊與論文是否可靠",
     "follow_up": "比對研究方向",
     "propose": "提出研究方向",
     "propose_check": "替研究方向找反證",
@@ -295,8 +295,9 @@ def _outcome(db: Database, run: Any, name: str, entry: dict[str, Any], picked: A
     if name == "expert" and "judged" in result:
         return f"判斷 {result['judged']} 篇，{result.get('worth_reading', 0)} 篇值得讀"
     if name == "audit" and "judged" in result:
-        flagged = f"，{result['flagged']} 種有問題" if result["flagged"] else ""
-        return f"審核 {result['judged']} 種新來源{flagged}"
+        flagged = result["flagged"] + result.get("papers_flagged", 0)
+        text = f"審核 {result['judged']} 種新來源、{result.get('papers', 0)} 篇新論文"
+        return f"{text}，{flagged} 筆有疑慮" if flagged else text
     if name == "tools":
         return _tools_text(result)
     if name == "coverage" and "until" not in result:
@@ -764,6 +765,15 @@ def instructions(settings: Settings) -> list[dict[str, Any]]:
                 "label": "來源審核",
                 "does": "只看期刊或會議的名稱、DOI 代碼與網域，判斷是不是掠奪性的。不看論文內容，也不影響評分。",
                 "text": audit._PROMPT.format(items=here),
+            }
+        )
+        out.append(
+            {
+                "ai": AIS.get(name, name),
+                "model": model,
+                "label": "論文審核",
+                "does": "只看標題和摘要，找出疑似論文工廠或造假的論文。不評論文好壞，也不影響評分。",
+                "text": audit._PAPERS_PROMPT.format(papers=here),
             }
         )
     return out

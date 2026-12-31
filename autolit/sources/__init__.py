@@ -227,6 +227,13 @@ def recheck_withdrawn(db: Database, settings: Settings) -> None:
         )
 
 
+def retracted(settings: Settings, papers: list[Paper]) -> set[int]:
+    """OpenAlex 標示已撤稿的論文。只用識別碼查，沒有識別碼或沒收錄的查不到。連不上時丟出 SourceError。"""
+    with Http(settings.data_dir / "cache" / "http") as http:
+        works = openalex.find_works(http, settings, papers, by_title=False)
+    return {pid for pid, work in works.items() if work.get("is_retracted")}
+
+
 def submitted(settings: Settings, since: date, until: date) -> list[Record]:
     """arXiv 設定的分類中，指定日期的全部論文，不套用主題規則。供漏抓檢查使用。"""
     with Http(settings.data_dir / "cache" / "http") as http:
@@ -355,6 +362,7 @@ __all__ = [
     "imported",
     "needs_manual_pdf",
     "recheck_withdrawn",
+    "retracted",
     "submitted",
 ]
 

@@ -164,7 +164,7 @@ def _continue_audit(settings: Settings) -> None:
     except iterate.AlreadyRunning:
         return
     if count:
-        typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 審核了 {count} 種論文來源")
+        typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 審核了 {count} 筆來源與論文")
 
 
 def _notify(settings: Settings, mode: str) -> None:
@@ -236,20 +236,24 @@ def judge() -> None:
 
 @app.command()
 def audit() -> None:
-    """審核論文的期刊或會議是不是掠奪性的。只審還沒審過的，排程會自動執行。"""
+    """審核期刊、會議與論文本身，避開掠奪性與造假的。只審還沒審過的，排程會自動執行。"""
     from autolit import iterate
     from autolit.iterate import audit as audits
 
     settings = load_settings()
     if not settings.llm.auditor:
-        raise typer.BadParameter("沒有設定來源審核員（llm.auditor）")
+        raise typer.BadParameter("沒有設定審核員（llm.auditor）")
     with iterate.exclusive(settings), open_db(settings) as db:
         result = audits.review(db, settings)
         state = audits.progress(db)
-    typer.echo(f"這次審核了 {result['judged']} 種來源，還有 {state['waiting']} 篇論文沒審。")
-    names = {k: label for k, (label, _) in audits.LABELS.items()}
+    typer.echo(f"來源：這次審核 {result['judged']} 種，還有 {state['waiting']} 篇論文沒審。")
     for verdict, count in state["counts"].items():
-        typer.echo(f"  {names[verdict]}：{count} 篇")
+        typer.echo(f"  {audits.LABELS[verdict][0]}：{count} 篇")
+    typer.echo(
+        f"論文本身：這次審核 {result.get('papers', 0)} 篇，還有 {state['papers_waiting']} 篇。"
+    )
+    for verdict, count in state["papers"].items():
+        typer.echo(f"  {audits.PAPER_LABELS[verdict][0]}：{count} 篇")
     if result.get("error"):
         typer.echo(f"中途停止：{result['error']}", err=True)
 

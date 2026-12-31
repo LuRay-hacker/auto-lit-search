@@ -19,7 +19,7 @@ _FRESH = timedelta(days=30)
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
     "recommendations", "feedback", "calibration_items", "proposal_matches",
-    "coverage_papers", "venue_audits",
+    "coverage_papers", "venue_audits", "paper_audits",
 )  # fmt: skip
 
 
@@ -50,13 +50,16 @@ def withdrawn_papers(db: Database) -> set[int]:
 
 
 def predatory_papers(db: Database) -> set[int]:
-    """來源審核員判定發表在掠奪性期刊或會議的論文。"""
-    rows = db.all("SELECT paper_id FROM venue_audits WHERE verdict = 'predatory'")
+    """審核員判定要避開的論文：發表在掠奪性期刊或會議、內容有明確造假跡象，或已撤稿。"""
+    rows = db.all(
+        "SELECT paper_id FROM venue_audits WHERE verdict = 'predatory' "
+        "UNION SELECT paper_id FROM paper_audits WHERE verdict IN ('bogus', 'retracted')"
+    )
     return {row["paper_id"] for row in rows}
 
 
 def excluded_papers(db: Database) -> set[int]:
-    """不推薦、也不再花額度評估的論文：已撤回，或來源是掠奪性的。"""
+    """不推薦、也不再花額度評估的論文：已撤回，或審核員判定要避開的。"""
     return withdrawn_papers(db) | predatory_papers(db)
 
 

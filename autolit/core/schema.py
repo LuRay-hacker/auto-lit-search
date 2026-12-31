@@ -284,7 +284,8 @@ MIGRATIONS: list[str] = [
         added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     """,
-    # 9：每篇論文的來源審核。basis 是審核時的發表資料，改變時才重審。預印本沒有期刊，basis 是空字串
+    # 9：venue_audits 是每篇論文的來源審核。basis 是審核時的發表資料，改變時才重審；
+    # 預印本沒有期刊，basis 是空字串。paper_audits 是論文本身的審核，每篇只審一次
     """
     CREATE TABLE venue_audits (
         paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
@@ -298,5 +299,15 @@ MIGRATIONS: list[str] = [
         checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     CREATE INDEX venue_audits_basis ON venue_audits (basis);
+    CREATE TABLE paper_audits (
+        paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
+        verdict TEXT NOT NULL
+            CHECK (verdict IN ('clear', 'doubtful', 'bogus', 'retracted', 'unknown')),
+        quote TEXT,
+        reason_zh TEXT,
+        model TEXT,
+        effort TEXT,
+        checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
     """,
 ]
