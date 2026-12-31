@@ -116,6 +116,7 @@ _PAPERS_PROMPT = """你是研究誠信審核員，負責找出掠奪性或造假
 - 這不是評論文好壞。不夠新穎、英文不流暢、語氣誇大、由 AI 潤飾、題目少見、結果很好，都不是造假的證據。
 - 研究造假、攻擊或錯誤文字的論文會引用這類例子，不算。
 - 摘要可能有擷取造成的亂碼或公式殘留，不算。
+- 今天是 {today}，比你的訓練資料新。沒聽過的模型、版本號、資料集、會議或日期，都不能當作不存在，也不能當作可疑之處。
 
 每篇都要回傳，id 照抄：
 - quote：doubtful 與 bogus 要從標題或摘要逐字抄一段可疑的原文，其他填空字串。
@@ -299,7 +300,9 @@ def _read(
 ) -> tuple[dict[int, dict[str, Any]], str | None]:
     wanted = {p.id: p for p in papers}
     data = [{"id": p.id, "title": p.title, "abstract": p.abstract} for p in papers]
-    prompt = _PAPERS_PROMPT.format(papers=json.dumps(data, ensure_ascii=False, indent=1))
+    prompt = _PAPERS_PROMPT.format(
+        today=datetime.now().date(), papers=json.dumps(data, ensure_ascii=False, indent=1)
+    )
     reply = complete_and_log(db, model, prompt, PAPERS_SCHEMA, purpose=PURPOSE, papers=wanted)
     out = {}
     for item in reply.data["papers"]:

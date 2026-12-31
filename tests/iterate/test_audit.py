@@ -130,6 +130,13 @@ def test_accusation_needs_a_quote_from_the_paper(db, settings, use):
     assert verdicts(db, "paper_audits") == {pid: "unknown"} and len(model.asked) == 2
 
 
+def test_auditor_is_told_the_date_so_new_model_names_are_not_suspicious(db, settings, use):
+    add(db, 1)
+    model = use(Auditor())
+    audit.review(db, settings)
+    assert f"今天是 {datetime.now().date()}" in model.prompts[-1]
+
+
 def test_old_papers_leave_quota_for_new_ones(db, settings, use):
     new, old = add(db, 1), add(db, 2)
     db.execute("UPDATE papers SET backlog = 1 WHERE id = ?", (old,))

@@ -773,7 +773,7 @@ def instructions(settings: Settings) -> list[dict[str, Any]]:
                 "model": model,
                 "label": "論文審核",
                 "does": "只看標題和摘要，找出疑似論文工廠或造假的論文。不評論文好壞，也不影響評分。",
-                "text": audit._PAPERS_PROMPT.format(papers=here),
+                "text": audit._PAPERS_PROMPT.format(today="（當天日期）", papers=here),
             }
         )
     return out
