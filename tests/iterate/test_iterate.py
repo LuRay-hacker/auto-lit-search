@@ -278,7 +278,7 @@ def research(db, monkeypatch):
     monkeypatch.setattr(proposals, "_citing", citing)
     monkeypatch.setattr(proposals.embedding, "embed", lambda s, texts: np.ones((len(texts), 4)))
     monkeypatch.setattr(proposals.embedding, "paper_vectors", lambda *a: {})
-    monkeypatch.setattr(sources.fulltext, "read", lambda http, s, urls: "FULL " * 200)
+    monkeypatch.setattr(sources.fulltext, "read", lambda http, s, urls, paper: "FULL " * 200)
     db.execute("DELETE FROM embeddings")
     state["model"] = FakeProvider(reply)
     return state

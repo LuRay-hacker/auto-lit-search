@@ -125,6 +125,7 @@ def test_says_why_a_paper_was_not_recommended(client, db, settings, extra):
 
 def test_waiting_papers_are_not_called_rejected(client, db, settings, extra):
     settings.backlog.min_quality = 18
+
     def why() -> str:
         html = client.get("/library?q=zebra").text
         return re.search(r'<span class="tag">(.*?)</p>', html)[1]

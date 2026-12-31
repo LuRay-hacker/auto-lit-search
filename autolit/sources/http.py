@@ -169,10 +169,13 @@ class Http:
 
 
 def prune_cache(cache_dir: Path, *, days: int = 30) -> None:
-    """刪除久未使用的快取檔。只處理本模組自己的快取資料夾。"""
+    """刪除久未使用的快取檔。只處理本模組自己的快取資料夾，不刪 PDF。"""
     limit = time.time() - days * 86400
     for path in cache_dir.glob("*.bin"):
         if path.stat().st_mtime < limit:
+            with path.open("rb") as file:
+                if b"%PDF-" in file.read(1024):
+                    continue
             path.unlink(missing_ok=True)
             path.with_suffix(".json").unlink(missing_ok=True)
 
