@@ -1,15 +1,22 @@
-{% macro meta(paper, withdrawn=false, added=false) %}
+{% macro meta(paper, withdrawn=false, added=false, audit=none) %}
 <p class="meta">
   <span class="status {{ paper.pub_status.value }}" {% if paper.pub_evidence %}title="依據：{{ paper.pub_evidence }}"{% endif %}>{{ paper.pub_status.label }}</span>
   {% if withdrawn %}<span class="status withdrawn" title="作者或 arXiv 已撤回這篇論文，內容可能有誤">已撤回</span>{% endif %}
+  {% if audit %}<span class="status {{ audit.style }}">{{ audit.label }}</span>{% endif %}
   {% if added %}<span title="主題關鍵字沒有收到這篇，是每週重看全部 arXiv 新論文時補上的">漏抓檢查補上</span>{% endif %}
   {% if paper.venue %}<span>{{ paper.venue }}</span>{% endif %}
   {% if paper.published_at %}<span>{{ paper.published_at }}</span>{% elif paper.year %}<span>{{ paper.year }}</span>{% endif %}
   {% if paper.citations is not none %}<span>引用 {{ paper.citations }} 次</span>{% endif %}
 </p>
+{% if audit and audit.reason %}<p class="authors">來源審核：{{ audit.reason }}</p>{% endif %}
 {% if paper.authors %}
 <p class="authors">{{ paper.authors[:6] | join("、") }}{% if paper.authors | length > 6 %} 等 {{ paper.authors | length }} 人{% endif %}</p>
 {% endif %}
+{% endmacro %}
+
+{# 收合時只提醒有問題的來源。 #}
+{% macro warn(audit) %}
+{% if audit.verdict in ("predatory", "suspicious") %}<span class="tag {{ "no" if audit.verdict == "predatory" else "partial" }}">{{ audit.label }}</span>{% endif %}
 {% endmacro %}
 
 {% macro links(paper) %}

@@ -114,6 +114,9 @@ llm:
   primary: codex
   expert: antigravity
   fallback: null
+  # 來源審核員：檢查期刊或會議是不是掠奪性的。使用者 2026-12-31 指定用 Antigravity 最新最好的模型，
+  # 投入程度（下面的 effort.audit）至少 high。不能用時會等到恢復，不改用較低的。設成 null 就不審核。
+  auditor: antigravity/gemini-4-neon
   timeout_seconds: 600
   models:
     codex: gpt-6.3-astra
@@ -132,7 +135,7 @@ llm:
     codex: [gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
             gpt-6-sol, gpt-6-luna, gpt-5.6-luna]
     antigravity: [gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, gemini-helium]
-  # 投入程度：low、medium、high。越高越仔細，也越耗額度。
+  # 投入程度：low、medium、high、xhigh（只有部分 Gemini 支援）。越高越仔細，也越耗額度。
   # 摘要評估與全文精讀實測 low 和 medium 的評分幾乎相同，所以用 low。
   effort:
     abstract: low
@@ -142,6 +145,7 @@ llm:
     propose: low
     propose_check: low
     propose_verify: low
+    audit: xhigh
 
 embedding:
   base_url: http://127.0.0.1:11434

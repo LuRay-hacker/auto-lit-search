@@ -7,6 +7,7 @@ from autolit.iterate.proposals import propose_directions
 from autolit.iterate.versions import activate, comparison
 from autolit.iterate.weekly import (
     AlreadyRunning,
+    continue_audit,
     continue_backlog,
     due,
     exclusive,
@@ -20,6 +21,7 @@ __all__ = [
     "choose",
     "compare_models",
     "comparison",
+    "continue_audit",
     "continue_backlog",
     "due",
     "exclusive",

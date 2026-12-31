@@ -19,7 +19,7 @@ _FRESH = timedelta(days=30)
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
     "recommendations", "feedback", "calibration_items", "proposal_matches",
-    "coverage_papers",
+    "coverage_papers", "venue_audits",
 )  # fmt: skip
 
 
@@ -47,6 +47,17 @@ def withdrawn_papers(db: Database) -> set[int]:
     )
     raws = [(row["paper_id"], json.loads(row["raw"])) for row in rows]
     return {pid for pid, raw in raws if raw.get("withdrawn") or says_withdrawn(raw.get("comment"))}
+
+
+def predatory_papers(db: Database) -> set[int]:
+    """來源審核員判定發表在掠奪性期刊或會議的論文。"""
+    rows = db.all("SELECT paper_id FROM venue_audits WHERE verdict = 'predatory'")
+    return {row["paper_id"] for row in rows}
+
+
+def excluded_papers(db: Database) -> set[int]:
+    """不推薦、也不再花額度評估的論文：已撤回，或來源是掠奪性的。"""
+    return withdrawn_papers(db) | predatory_papers(db)
 
 
 def _find_matches(db: Database, paper: Paper) -> list[Paper]:
@@ -214,4 +225,12 @@ def upsert_paper(
     return paper_id, outcome
 
 
-__all__ = ["PubStatus", "get_paper", "get_papers", "upsert_paper", "withdrawn_papers"]
+__all__ = [
+    "PubStatus",
+    "excluded_papers",
+    "get_paper",
+    "get_papers",
+    "predatory_papers",
+    "upsert_paper",
+    "withdrawn_papers",
+]

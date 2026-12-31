@@ -58,13 +58,13 @@
   <div class="body">
     {{ p.reading(i.state) }}
     <details class="fold"><summary>
-      <p class="tags">{% if curated %}<span class="tag yes" data-copy="tag">新穎 {{ "%g" | format(i.novelty) }} · 延伸 {{ "%g" | format(i.extension) }}</span>{% elif i.score is not none %}<span class="tag yes" data-copy="tag">評分 {{ "%g" | format(i.score) }}</span><span data-copy="tag">相關 {{ "%g" | format(i.relevance) }}</span>{% else %}<span data-copy="tag">尚未評估</span>{% endif %}<span>{{ i.paper.pub_status.label }}{% if i.paper.venue %}&nbsp;· {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %}&nbsp;· {{ i.paper.published_at or "%s（只知道年份）" % i.paper.year }}{% endif %}</span>{{ p.mark(i.state) }}</p>
+      <p class="tags">{% if curated %}<span class="tag yes" data-copy="tag">新穎 {{ "%g" | format(i.novelty) }} · 延伸 {{ "%g" | format(i.extension) }}</span>{% elif i.score is not none %}<span class="tag yes" data-copy="tag">評分 {{ "%g" | format(i.score) }}</span><span data-copy="tag">相關 {{ "%g" | format(i.relevance) }}</span>{% else %}<span data-copy="tag">尚未評估</span>{% endif %}{{ p.warn(i.audit) }}<span>{{ i.paper.pub_status.label }}{% if i.paper.venue %}&nbsp;· {{ i.paper.venue }}{% endif %}{% if i.paper.published_at or i.paper.year %}&nbsp;· {{ i.paper.published_at or "%s（只知道年份）" % i.paper.year }}{% endif %}</span>{{ p.mark(i.state) }}</p>
       <h3 class="title" lang="en" data-copy="title">{{ i.paper.title | plain_title }}</h3>
       {% if i.picks or not curated %}<p class="standing"{% if not i.picks %} data-copy="text"{% endif %}>{% if i.picks %}<span class="tag yes">推薦過</span> {{ i.picks[0].created_at | local_time }}{% elif not curated %}<span class="tag">{{ i.standing[0] }}</span>　{{ i.standing[1] }}{% endif %}</p>{% endif %}
       {% if i.analysis and i.analysis | length == 3 %}<p class="brief" data-copy="text">{{ i.analysis[0] }}</p>{% endif %}
       {% set why = i.expert.reason or i.expert.note %}{% if curated and why %}<p class="why">AI 專家：{{ why }}</p>{% endif %}
     </summary><div class="detail">
-    {{ p.meta(i.paper, i.withdrawn, i.added) }}
+    {{ p.meta(i.paper, i.withdrawn, i.added, i.audit) }}
     {{ p.expert(i.expert) }}
     {% if i.analysis %}
     <section class="reason"><h3>中文分析 <span class="slot">只看摘要</span></h3>

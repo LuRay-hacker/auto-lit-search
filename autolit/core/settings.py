@@ -80,7 +80,8 @@ class Coverage(_Section):
     model: str | None = None
 
 
-Effort = Literal["low", "medium", "high"]
+# xhigh 只有部分模型支援。
+Effort = Literal["low", "medium", "high", "xhigh"]
 
 
 class LLM(_Section):
@@ -89,6 +90,8 @@ class LLM(_Section):
     # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。
     expert: str | None = None
     fallback: str | None = None
+    # 來源審核員，寫成「來源/模型」。不能用時會等到恢復，不改用其他模型。null 代表不審核。
+    auditor: str | None = Field(None, pattern="^[a-z]+/.+$")
     timeout_seconds: int = Field(gt=0)
     models: dict[str, str | None] = Field(default_factory=dict)
     # 主要模型停用或不在方案內時，依序改用的模型。
@@ -108,6 +111,13 @@ class LLM(_Section):
             data = dict(data)
             data["expert"] = data.pop("reviewer")
         return data
+
+    @model_validator(mode="after")
+    def _careful_auditor(self) -> LLM:
+        """使用者 2026-12-31 指定審核員的投入程度至少要 high。"""
+        if self.auditor and self.effort.get("audit") not in ("high", "xhigh"):
+            raise ValueError("llm.effort.audit 必須是 high 或 xhigh")
+        return self
 
 
 class Embedding(_Section):

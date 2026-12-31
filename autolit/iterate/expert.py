@@ -18,8 +18,8 @@ from autolit.core import (
     Settings,
     activity,
     complete_and_log,
+    excluded_papers,
     get_papers,
-    withdrawn_papers,
 )
 from autolit.core.day import day_start
 from autolit.ranking.pipeline import TOO_SIMILAR
@@ -391,8 +391,8 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
             "similar": TOO_SIMILAR,
         },
     )
-    withdrawn = withdrawn_papers(db)
-    return [row["id"] for row in rows if row["id"] not in withdrawn]
+    excluded = excluded_papers(db)
+    return [row["id"] for row in rows if row["id"] not in excluded]
 
 
 def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: int) -> None:

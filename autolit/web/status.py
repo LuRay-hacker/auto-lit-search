@@ -8,10 +8,12 @@ from typing import Any
 
 from autolit.core import Database
 from autolit.core.day import day_of
+from autolit.iterate import audit
 from autolit.iterate.weekly import _MAX_FAILURES
 
 STEPS = {
     "fetch": ("抓取論文", "可能漏掉新論文，下次會從上次成功的日期接著抓。"),
+    "audit": ("審核論文來源", "部分新論文的期刊或會議還沒審核，之後會自動接著審。"),
     "versions": ("排序版本比較", "這次沿用原本的排序版本。"),
     "recommend": ("產生推薦", "這次沒有產生新的推薦。"),
     # 2026-12-29 起不再複查，只有舊的紀錄還有這一步。
@@ -239,6 +241,7 @@ def overview(db: Database, *, now: datetime | None = None) -> dict[str, Any]:
         "quota": status.get("quota") or [],
         "backlog": status.get("backlog"),
         "coverage": status.get("coverage"),
+        "audit": audit.progress(db),
         **_models(status.get("models") or []),
         "backlog_why": CODES.get((status.get("backlog") or {}).get("code") or "", (None,))[0],
     }

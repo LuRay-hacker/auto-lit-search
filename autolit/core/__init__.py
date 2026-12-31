@@ -11,7 +11,14 @@ from autolit.core.llm import (
     complete_and_log,
 )
 from autolit.core.models import FetchReport, Paper, PubStatus
-from autolit.core.papers import get_paper, get_papers, upsert_paper, withdrawn_papers
+from autolit.core.papers import (
+    excluded_papers,
+    get_paper,
+    get_papers,
+    predatory_papers,
+    upsert_paper,
+    withdrawn_papers,
+)
 from autolit.core.scoring import (
     Preference,
     RankerParams,
@@ -39,12 +46,14 @@ __all__ = [
     "RankerVersion",
     "Settings",
     "complete_and_log",
+    "excluded_papers",
     "final_scores",
     "get_paper",
     "get_papers",
     "interleave",
     "load_settings",
     "open_db",
+    "predatory_papers",
     "quote_in_text",
     "ranker_version",
     "upsert_paper",

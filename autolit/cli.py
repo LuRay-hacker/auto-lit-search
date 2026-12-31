@@ -123,6 +123,7 @@ def _run(mode: Literal["daily", "weekly"], if_due: bool) -> None:
             due = iterate.due(db, settings, mode)
         if not due:
             if mode == "daily":
+                _continue_audit(settings)
                 _continue_backlog(settings)
             return
         if not iterate.ready(settings):
@@ -153,6 +154,17 @@ def _continue_backlog(settings: Settings) -> None:
         return
     if count:
         typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 評估了 {count} 篇舊論文")
+
+
+def _continue_audit(settings: Settings) -> None:
+    from autolit import iterate
+
+    try:
+        count = iterate.continue_audit(settings)
+    except iterate.AlreadyRunning:
+        return
+    if count:
+        typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 審核了 {count} 種論文來源")
 
 
 def _notify(settings: Settings, mode: str) -> None:
@@ -220,6 +232,26 @@ def judge() -> None:
             return
         result = iterate.judge_new(db, settings, iterate.choose(db, settings), run_id)
     typer.echo(f"判斷了 {result['judged']} 篇，其中 {result['worth_reading']} 篇值得讀。")
+
+
+@app.command()
+def audit() -> None:
+    """審核論文的期刊或會議是不是掠奪性的。只審還沒審過的，排程會自動執行。"""
+    from autolit import iterate
+    from autolit.iterate import audit as audits
+
+    settings = load_settings()
+    if not settings.llm.auditor:
+        raise typer.BadParameter("沒有設定來源審核員（llm.auditor）")
+    with iterate.exclusive(settings), open_db(settings) as db:
+        result = audits.review(db, settings)
+        state = audits.progress(db)
+    typer.echo(f"這次審核了 {result['judged']} 種來源，還有 {state['waiting']} 篇論文沒審。")
+    names = {k: label for k, (label, _) in audits.LABELS.items()}
+    for verdict, count in state["counts"].items():
+        typer.echo(f"  {names[verdict]}：{count} 篇")
+    if result.get("error"):
+        typer.echo(f"中途停止：{result['error']}", err=True)
 
 
 @app.command("compare-models")

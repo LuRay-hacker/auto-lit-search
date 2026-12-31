@@ -12,8 +12,17 @@ from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from autolit.core import Database, PubStatus, Settings, get_paper, withdrawn_papers
+from autolit.core import (
+    Database,
+    PubStatus,
+    Settings,
+    excluded_papers,
+    get_paper,
+    predatory_papers,
+    withdrawn_papers,
+)
 from autolit.core.day import day_of
+from autolit.iterate import audit
 from autolit.ranking import pipeline
 from autolit.ranking.backlog import _MAX_TRIES
 from autolit.web import feedback
@@ -224,11 +233,11 @@ _EVALUATED = """
 """
 _SCORE = "json_extract(e.result, '$.novelty') + json_extract(e.result, '$.extension')"
 _RELEVANCE = "json_extract(e.result, '$.relevance')"
-# 精選與等待確認共用的條件，要和 ranking.backlog.to_judge 一致。已撤回和已讀的不列入。
+# 精選與等待確認共用的條件，要和 ranking.backlog.to_judge 一致。已撤回、來源是掠奪性的和已讀的不列入。
 _CURATED = f"""
     json_extract(e.result, '$.grounded') AND {_SCORE} >= :pick_score
     AND {_RELEVANCE} >= :min_relevance
-    AND p.id NOT IN (SELECT value FROM json_each(:withdrawn))
+    AND p.id NOT IN (SELECT value FROM json_each(:excluded))
     AND p.id NOT IN (SELECT paper_id FROM ({_READING}) WHERE reading_state = 'read')
 """
 # 使用者自己有判斷時，以使用者為準。
@@ -287,7 +296,7 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
             "primary": settings.llm.primary,
             "min_relevance": settings.funnel.min_relevance,
             "pick_score": settings.backlog.min_quality,
-            "withdrawn": json.dumps(sorted(withdrawn)),
+            "excluded": json.dumps(sorted(excluded_papers(db))),
             "full": json.dumps(left_out),
         }
 
@@ -344,6 +353,17 @@ def found_by_check(db: Database, paper_id: int) -> bool:
     return db.one("SELECT 1 FROM coverage_papers WHERE paper_id = ?", (paper_id,)) is not None
 
 
+def audited(db: Database, paper_id: int) -> dict[str, Any]:
+    """來源審核的結果，以及顯示用的文字與樣式。"""
+    row = db.one("SELECT * FROM venue_audits WHERE paper_id = ?", (paper_id,))
+    if not row:
+        return {"verdict": None, "label": "來源尚未審核", "style": "", "reason": None}
+    label, style = audit.LABELS[row["verdict"]]
+    name = f"{row['name']}：" if row["name"] else ""
+    reason = f"{name}{row['reason_zh']}" if row["reason_zh"] else None
+    return {"verdict": row["verdict"], "label": label, "style": style, "reason": reason}
+
+
 def old_papers(db: Database, paper_ids: list[int]) -> set[int]:
     rows = db.all(
         "SELECT p.id FROM papers p WHERE p.backlog = 1 AND p.id IN (SELECT value FROM json_each(?))",
@@ -361,8 +381,8 @@ def progress(db: Database, backlog: dict[str, Any] | None) -> dict[str, Any]:
         "WHERE x.paper_id = p.id AND x.tries >= ?) AS empty FROM papers p WHERE p.backlog = 1",
         (_MAX_TRIES,),
     )
-    withdrawn = withdrawn_papers(db)
-    ready = [row for row in rows if row["done"] or not (row["empty"] or row["id"] in withdrawn)]
+    excluded = excluded_papers(db)
+    ready = [row for row in rows if row["done"] or not (row["empty"] or row["id"] in excluded)]
     done = sum(row["done"] for row in ready)
     finish = (backlog or {}).get("finish_on")
     return {
@@ -395,6 +415,7 @@ def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[s
         "tier": row["tier"] if result else None,
         "topic": TOPICS.get(result.get("topic"), TOPICS["other"]) if result else None,
         "withdrawn": withdrawn,
+        "audit": audited(db, paper.id),
         "added": found_by_check(db, paper.id),
         "state": own,
         "expert": expert,
@@ -425,6 +446,8 @@ def _standing(
     judged = own["worth_reading"] if own["worth_reading"] is not None else expert["worth_reading"]
     if withdrawn:
         return no, "作者或 arXiv 已撤回這篇論文"
+    if paper.id in predatory_papers(db):
+        return no, "審核員判定它發表在掠奪性期刊或會議"
     if not paper.abstract:
         return "無法評估", "沒有摘要"
     if own["reading_state"] == "read":

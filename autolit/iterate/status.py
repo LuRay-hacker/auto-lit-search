@@ -18,6 +18,7 @@ VERSION = 1
 # 依執行順序。
 STEPS = (
     "fetch",
+    "audit",
     "versions",
     "recommend",
     "enrich",
@@ -112,6 +113,8 @@ def _steps(settings: Settings, steps: dict[str, Any], *, finished: bool) -> dict
 def _absent(settings: Settings, name: str, finished: bool) -> dict[str, Any]:
     if name == "expert" and not settings.llm.expert:
         return _entry("skipped", "not_configured", "沒有設定 AI 專家")
+    if name == "audit" and not settings.llm.auditor:
+        return _entry("skipped", "not_configured", "沒有設定來源審核員")
     if finished:
         return _entry("skipped", "not_due", "這次不需要執行")
     return _entry("pending")
@@ -136,8 +139,9 @@ def _partial(settings: Settings, name: str, result: Any) -> dict[str, Any] | Non
     if name == "enrich" and result.get("withdrawn_error"):
         message = f"沒有核對推薦過的論文是否撤回：{result['withdrawn_error']}"
         return _entry("partial", "network", message)
-    if name == "expert" and result.get("judged", 0) < result.get("asked", 0):
-        message = f"只判斷了 {result['judged']}/{result['asked']} 篇"
+    if name in ("expert", "audit") and result.get("judged", 0) < result.get("asked", 0):
+        unit = "篇" if name == "expert" else "種來源"
+        message = f"只判斷了 {result['judged']}/{result['asked']} {unit}"
         if result.get("error"):
             message += f"：{result['error']}"
         return _entry("partial", result.get("code") or "model", message)

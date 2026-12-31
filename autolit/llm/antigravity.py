@@ -93,10 +93,21 @@ class AntigravityProvider:
 
     def models(self) -> list[str]:
         """Gemini 系列的名稱，不含投入程度。"""
-        with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:
-            _, out, _ = run([str(self._exe), "models"], cwd=Path(tmp), timeout=30)
+        out = self._list_models()
         found = re.findall(r"(?m)^(gemini-[\w.-]+)-(?:low|medium|high)\s", out)
         return list(dict.fromkeys(found))
+
+    def offers(self, purpose: str) -> bool:
+        """方案內有沒有這個步驟要用的模型與投入程度。查不到清單時丟出 LLMError。"""
+        out = self._list_models()
+        if not re.search(r"(?m)^gemini-", out):
+            raise LLMError("無法讀取 Antigravity 的模型清單")
+        wanted = f"{self.model}-{self._effort.get(purpose, 'medium')}"
+        return any(line.split()[:1] == [wanted] for line in out.splitlines())
+
+    def _list_models(self) -> str:
+        with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:
+            return run([str(self._exe), "models"], cwd=Path(tmp), timeout=30)[1]
 
     def quota(self) -> list[QuotaWindow]:
         with tempfile.TemporaryDirectory(prefix="autolit-", ignore_cleanup_errors=True) as tmp:

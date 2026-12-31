@@ -284,4 +284,19 @@ MIGRATIONS: list[str] = [
         added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     """,
+    # 9：每篇論文的來源審核。basis 是審核時的發表資料，改變時才重審。預印本沒有期刊，basis 是空字串
+    """
+    CREATE TABLE venue_audits (
+        paper_id INTEGER PRIMARY KEY REFERENCES papers (id) ON DELETE CASCADE,
+        basis TEXT NOT NULL,
+        verdict TEXT NOT NULL
+            CHECK (verdict IN ('preprint', 'trusted', 'suspicious', 'predatory', 'unknown')),
+        name TEXT,
+        reason_zh TEXT,
+        model TEXT,
+        effort TEXT,
+        checked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE INDEX venue_audits_basis ON venue_audits (basis);
+    """,
 ]

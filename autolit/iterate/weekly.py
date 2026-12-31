@@ -15,7 +15,16 @@ from urllib.parse import urlsplit
 
 from autolit.core import Database, LLMError, QuotaExhausted, Settings, activity, backup, open_db
 from autolit.core.day import day_of, day_start
-from autolit.iterate import coverage, expert, follow_up, learning, proposals, status, versions
+from autolit.iterate import (
+    audit,
+    coverage,
+    expert,
+    follow_up,
+    learning,
+    proposals,
+    status,
+    versions,
+)
 
 log = logging.getLogger("autolit.weekly")
 _PROPOSAL_INTERVAL = timedelta(days=28)
@@ -81,6 +90,9 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         activity.prune(settings.data_dir / "activity")
         try:
             step("fetch", lambda: _fetch(db, settings, mode))
+            if settings.llm.auditor:
+                # 要在推薦之前，掠奪性期刊的新論文才不會被推薦。失敗時照常推薦，網頁會標示還沒審核。
+                step("audit", lambda: audit.review(db, settings, new_only=True))
             step("versions", lambda: versions.advance(db, settings))
             recommended = step(
                 "recommend",
@@ -163,6 +175,20 @@ def continue_backlog(settings: Settings, *, now: datetime | None = None) -> int 
     if settings.backlog.fast:
         return _fast_backlog(settings)
     return _backlog_batch(settings, now or datetime.now(UTC))
+
+
+def continue_audit(settings: Settings, *, now: datetime | None = None) -> int | None:
+    """每次排程檢查時，接著審核還沒審的來源。沒有要做的事時回傳 None。"""
+    with open_db(settings) as db:
+        if not audit.due(db, settings, now=now):
+            return None
+    with exclusive(settings), open_db(settings) as db:
+        try:
+            return audit.review(db, settings)["judged"]
+        except LLMError as exc:
+            # 額度用完或模型暫時不能用，之後的檢查會接著做。
+            log.warning("來源審核沒有完成：%s", exc)
+            return None
 
 
 def _fast_backlog(settings: Settings) -> int | None:

@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from autolit.core import Database, RankerParams, Settings, withdrawn_papers
+from autolit.core import Database, RankerParams, Settings, excluded_papers
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 
 _RRF_K = 60
@@ -42,7 +42,7 @@ def candidate_pool(
 ) -> list[int]:
     """近期新論文與舊論文庫中，尚未推薦、使用者也沒有標記過的論文。
 
-    專家代評值得讀的仍可推薦給使用者。已撤回的論文不列入。
+    專家代評值得讀的仍可推薦給使用者。已撤回或來源是掠奪性的論文不列入。
     """
     rows = db.all(
         f"""
@@ -60,8 +60,8 @@ def candidate_pool(
         """,
         {**_dates(db, settings), "all": int(include_recommended)},
     )
-    withdrawn = withdrawn_papers(db)
-    return [row["id"] for row in rows if row["id"] not in withdrawn]
+    excluded = excluded_papers(db)
+    return [row["id"] for row in rows if row["id"] not in excluded]
 
 
 def _dates(db: Database, settings: Settings) -> dict[str, str]:

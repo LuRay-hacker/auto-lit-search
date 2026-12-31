@@ -15,8 +15,8 @@ from autolit.core import (
     QuotaExhausted,
     RankerParams,
     Settings,
+    excluded_papers,
     get_papers,
-    withdrawn_papers,
 )
 from autolit.core.day import day_of, day_start
 from autolit.ranking import budget
@@ -55,8 +55,8 @@ def waiting(db: Database, provider: str) -> list[int]:
             "expired": f"{datetime.now(UTC) - WAIT:%Y-%m-%dT%H:%M:%SZ}",
         },
     )
-    withdrawn = withdrawn_papers(db)
-    return [row["id"] for row in rows if row["id"] not in withdrawn]
+    excluded = excluded_papers(db)
+    return [row["id"] for row in rows if row["id"] not in excluded]
 
 
 def evaluate(
@@ -171,8 +171,8 @@ def to_judge(db: Database, settings: Settings) -> list[int]:
             "relevance": settings.funnel.min_relevance,
         },
     )
-    withdrawn = withdrawn_papers(db)
-    return [row["id"] for row in rows if row["id"] not in withdrawn]
+    excluded = excluded_papers(db)
+    return [row["id"] for row in rows if row["id"] not in excluded]
 
 
 def _order(
