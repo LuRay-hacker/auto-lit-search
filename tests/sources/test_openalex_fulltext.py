@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import date, timedelta
 
 import httpx
 import pytest
 
 from autolit import sources
 from autolit.core import Paper, PubStatus, get_paper, upsert_paper
-from autolit.sources import fulltext, jmlr, manual, openalex
+from autolit.sources import ecir, fulltext, jmlr, manual, openalex
 from autolit.sources.base import TopicFilter
 from autolit.sources.http import Http, SourceError
 
@@ -368,3 +370,65 @@ def test_manual_pdf_prefers_the_longer_title(db, settings, web):
     longer = add(db, title="Structured Retrieval for Questions Extended", authors=["Bo Chen"])
     put_pdf(settings, "a.pdf", f"Structured Retrieval for Questions Extended Bo Chen {LONG}")
     assert sources.imported(db, settings) == {longer}
+
+
+def arxiv_feed(title: str, author: str) -> bytes:
+    return (
+        '<feed xmlns="http://www.w3.org/2005/Atom" '
+        'xmlns:o="http://a9.com/-/spec/opensearch/1.1/"><o:totalResults>1</o:totalResults>'
+        f"<entry><id>http://arxiv.org/abs/2501.00001v1</id><title>{title}</title>"
+        "<published>2025-01-02T00:00:00Z</published><summary>We study RAG.</summary>"
+        f"<author><name>{author}</name></author></entry></feed>"
+    ).encode()
+
+
+def test_openalex_window_can_start_earlier(db, settings, web):
+    routes, calls = web
+    routes["api.openalex.org"] = reply()
+    today = date.today()
+    for since in (None, today - timedelta(days=3), date(2025, 1, 1)):
+        sources.fetch(db, settings, sources=["openalex"], since=since)
+    starts = [
+        re.search(r"from_publication_date:([\d-]+)", c.url.params["filter"])[1] for c in calls
+    ]
+    # 前兩次範圍相同，直接用快取。
+    assert starts == [str(today - timedelta(days=365)), "2025-01-01"]
+
+
+@pytest.mark.parametrize(("author", "abstract"), [("Ann Lee", "We study RAG."), ("Bo Wu", None)])
+def test_openalex_missing_abstract_comes_from_arxiv(db, settings, web, author, abstract):
+    routes, _ = web
+    routes["api.openalex.org"] = reply(work(abstract_inverted_index=None))
+    routes["export.arxiv.org"] = arxiv_feed("A RAG Paper", author)
+    assert sources.fetch(db, settings, sources=["openalex"]).errors == {}
+    assert db.one("SELECT abstract FROM papers")[0] == abstract
+
+
+def test_openalex_survives_arxiv_failure(db, settings, web):
+    routes, _ = web
+    routes["api.openalex.org"] = reply(work(abstract_inverted_index=None))
+    routes["export.arxiv.org"] = httpx.Response(429)
+    report = sources.fetch(db, settings, sources=["openalex"])
+    assert (report.inserted, report.errors) == (1, {})
+
+
+def test_ecir_uses_arxiv_abstracts_to_choose(db, settings, web):
+    routes, calls = web
+
+    def item(number: int, title: str) -> dict:
+        return {
+            "DOI": f"10.1007/{number}",
+            "title": [title],
+            "author": [{"given": "Ann", "family": "Lee"}],
+            "container-title": ["Lecture Notes in Computer Science", ecir.BOOK],
+            "published": {"date-parts": [[2025]]},
+        }
+
+    found = [item(1, "Asking Better Questions"), item(2, "Music Charts"), item(3, "RAG at Work")]
+    routes["api.crossref.org"] = json.dumps({"message": {"items": found}}).encode()
+    routes["export.arxiv.org"] = arxiv_feed("Asking Better Questions", "Ann Lee")
+    report = sources.fetch(db, settings, sources=["ecir"], since=date(2025, 3, 1))
+    assert (report.inserted, report.skipped, report.errors) == (2, 1, {})
+    assert "from-pub-date:2025-01-01" in calls[0].url.params["filter"]
+    rows = db.all("SELECT venue, abstract, backlog FROM papers ORDER BY doi")
+    assert [tuple(r) for r in rows] == [("ECIR 2025", "We study RAG.", 1), ("ECIR 2025", None, 1)]

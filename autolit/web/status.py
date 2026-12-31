@@ -85,7 +85,7 @@ CODES = {
         "先等下一次自動重試。連續幾天都這樣時，把原始訊息貼給 ChatGPT 或 Claude 詢問。",
     ),
 }
-_LABELS = {"arxiv": "arXiv", "openalex": "OpenAlex", "jmlr": "JMLR", "eccv": "ECCV"}
+_LABELS = {"arxiv": "arXiv", "openalex": "OpenAlex", "jmlr": "JMLR", "eccv": "ECCV", "ecir": "ECIR"}
 _FLOWS = "kind IN ('daily', 'weekly')"
 
 
