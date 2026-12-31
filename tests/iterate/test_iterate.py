@@ -1183,6 +1183,7 @@ def test_proposals_prefer_new_papers(db):
 
 
 def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
+    settings.backlog.min_quality = 18
     ids = add_papers(db, 40)
     db.execute("UPDATE papers SET backlog = 1")
     settings.llm.primary = "codex"

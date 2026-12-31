@@ -124,6 +124,7 @@ def test_says_why_a_paper_was_not_recommended(client, db, settings, extra):
 
 
 def test_waiting_papers_are_not_called_rejected(client, db, settings, extra):
+    settings.backlog.min_quality = 18
     def why() -> str:
         html = client.get("/library?q=zebra").text
         return re.search(r'<span class="tag">(.*?)</p>', html)[1]
@@ -300,6 +301,7 @@ def test_old_and_new_papers_are_separate(client, db, settings):
 
 
 def test_picks_need_a_high_score_and_the_expert(client, db, settings):
+    settings.backlog.min_quality = 18
     seed_demo(db)
     for paper_id in range(1, 10):
         make_old(db, paper_id, f"2026-0{paper_id}-01")
@@ -310,7 +312,7 @@ def test_picks_need_a_high_score_and_the_expert(client, db, settings):
     for paper_id, worth in {1: 1, 2: 1, 3: 1, 4: 0, 6: 1, 7: 1}.items():
         expert(db, paper_id, worth)
     client.post("/api/papers/7/feedback", json={"context": "weekly", "reading_state": "read"})
-    # 先分層級，再依主題；不值得讀、未達 18 分和已讀的不列入。
+    # 先分層級，再依主題；不值得讀、未達門檻和已讀的不列入。
     assert shown(client, "list=picks") == [3, 2, 1]
     assert shown(client, "list=picks&sort=old") == [2, 3, 1]
     assert shown(client, "list=picks&sort=rank") == [3, 2, 1]
