@@ -150,7 +150,11 @@ class CodexProvider:
         limits = reply.get("rateLimits") or {}
         # 官方明確表示帳號沒有付費點數可扣，用完就只會被拒絕，才可以用到 0。
         credits = limits.get("credits") or {}
-        no_credits = credits.get("hasCredits") is False and not credits.get("unlimited")
+        no_credits = (
+            credits.get("hasCredits") is False
+            and not credits.get("unlimited")
+            and _is_zero(credits.get("balance"))
+        )
         windows = []
         for key, name in (("primary", "ChatGPT 5 小時"), ("secondary", "ChatGPT 每週")):
             if window := limits.get(key):
@@ -172,6 +176,14 @@ class CodexProvider:
         elif len(windows) < 2 and not (reply.get("ordinaryUsageAllowed") is True and no_credits):
             raise LLMError("ChatGPT 回傳的額度不完整")
         return windows
+
+
+def _is_zero(balance: Any) -> bool:
+    """點數餘額是 0，或沒有回傳餘額。看不懂的內容當作有餘額。"""
+    try:
+        return balance is None or float(balance) == 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _parse_events(output: str) -> tuple[dict[str, Any], str | None]:

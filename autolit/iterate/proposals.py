@@ -701,7 +701,7 @@ def _excerpt(http: Any, settings: Settings, paper: Paper) -> str | None:
     from autolit.sources import SourceError, fulltext
 
     try:
-        text = fulltext.read(http, settings, fulltext.candidates(paper))
+        text = fulltext.read(http, settings, fulltext.candidates(paper), paper)
     except SourceError:
         return None
     return outline(text) if text else None

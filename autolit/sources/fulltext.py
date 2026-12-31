@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 from pathlib import Path
@@ -13,6 +14,7 @@ import pypdfium2
 from autolit.core import Paper, Settings
 from autolit.sources.http import Denied, Http, NotFound, SourceError
 
+log = logging.getLogger("autolit.sources")
 _MAX_PAGES = 150
 # PDFium 不能同時在多個執行緒使用，網頁與流程都可能讀 PDF。
 _PDFIUM = threading.Lock()
@@ -33,15 +35,17 @@ def candidates(paper: Paper) -> list[str]:
     return list(dict.fromkeys(allowed))
 
 
-def read(http: Http, settings: Settings, urls: list[str]) -> str | None:
-    """依序嘗試。都沒有免費版時回傳 None；有來源只是暫時失敗時丟出例外。"""
+def read(http: Http, settings: Settings, urls: list[str], paper: Paper) -> str | None:
+    """依序嘗試，下載到的 PDF 永久保存。都沒有免費版時回傳 None；有來源只是暫時失敗時丟出例外。"""
     problem: SourceError | None = None
     for url in urls:
         cache = text_path(settings, url)
         if cache.exists():
             return cache.read_text(encoding="utf-8")
         try:
-            text = extract(http.get(url, max_age=None, check=_check_pdf))
+            body = http.get(url, check=_check_pdf, keep=False)
+            _keep(settings, paper, body)
+            text = extract(body)
         except (NotFound, Denied):
             continue
         except SourceError as exc:
@@ -53,6 +57,16 @@ def read(http: Http, settings: Settings, urls: list[str]) -> str | None:
     if problem:
         raise problem
     return None
+
+
+def _keep(settings: Settings, paper: Paper, body: bytes) -> None:
+    from autolit.sources import shelf
+
+    try:
+        shelf.save(settings, paper.title, body, paper.id)
+    except OSError as exc:
+        # 例如磁碟已滿。文字仍可使用，不影響推薦。
+        log.warning("無法保存 PDF「%s」：%s", paper.title, exc)
 
 
 def extract(body: bytes) -> str | None:

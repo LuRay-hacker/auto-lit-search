@@ -55,6 +55,15 @@ def within_quota(
     return wanted
 
 
+def used_up(llm: LLMProvider) -> bool:
+    """重新讀一次，確認額度真的到了停止線。讀不到時當作沒有。"""
+    try:
+        windows = llm.quota() if hasattr(llm, "quota") else []
+    except LLMError as exc:
+        return exc.code == "quota"
+    return any(window.remaining <= window.stop for window in windows)
+
+
 def new_papers_daily(settings: Settings) -> float:
     """每天的新論文最多用掉多少每週額度。"""
     daily = settings.daily

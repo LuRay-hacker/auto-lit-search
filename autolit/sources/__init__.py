@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime, timedelta
 
 from autolit.core import (
@@ -25,10 +26,12 @@ from autolit.sources import (
     openalex,
     paperlists,
     proceedings,
+    shelf,
 )
 from autolit.sources.base import Batch, Context, Record, Source
 from autolit.sources.http import Http, NotFound, SourceError, prune_cache
 
+log = logging.getLogger("autolit.sources")
 # 新增來源：寫好 jobs(ctx) 後在這裡登記。
 SOURCES: dict[str, Source] = {
     "arxiv": arxiv.jobs,
@@ -60,6 +63,11 @@ def fetch(
     report = FetchReport()
     cache_dir = settings.data_dir / "cache" / "http"
     with Http(cache_dir) as http:
+        try:
+            shelf.move_cached(db, settings, http)
+        except Exception:
+            # 只影響檔案整理。清理時會略過 PDF，不會遺失。
+            log.exception("無法整理下載過的 PDF")
         prune_cache(cache_dir)
 
         def start_date(job: str) -> date:
@@ -281,7 +289,7 @@ def get_fulltext(db: Database, settings: Settings, paper_id: int) -> str | None:
                 paper = get_paper(db, paper_id) or paper
                 urls = [u for u in find(db, settings, http, paper) if u not in tried]
                 tried.update(urls)
-                if text := fulltext.read(http, settings, urls):
+                if text := fulltext.read(http, settings, urls, paper):
                     return text
             except SourceError as exc:
                 problem = problem or exc

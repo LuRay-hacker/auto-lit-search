@@ -1332,7 +1332,8 @@ def test_old_papers_use_the_last_percent_and_pause_without_losing_anything(db, s
         found = fast_windows(datetime.now(UTC), five_hours, week, 1, 0.1)
         return [w.model_copy(update={"stop": 0.0}) for w in found]
 
-    llm.quota = lambda: full(0.1, 0.1)
+    # 呼叫用到一半才用完，之後重讀就是 0。
+    llm.quota = lambda: full(0.1 if left["calls"] else 0, 0.1)
     assert budget.fast_share(settings, llm, 50)["count"] == 50  # 以前剩 10% 就停
     first = ranking.backlog.evaluate(db, settings, llm)
     assert 0 < first["evaluated"] < 50 and first["code"] is None
@@ -1345,3 +1346,17 @@ def test_old_papers_use_the_last_percent_and_pause_without_losing_anything(db, s
     llm.quota = lambda: full(1, 0)
     old_paper(db, 99)
     assert ranking.backlog.evaluate(db, settings, llm)["code"] == "quota"
+
+
+def test_contradicting_quota_is_reported(db, settings):
+    """模型說額度用完，讀到的額度卻還很多：舊論文會停住，狀態頁要看得到。"""
+    settings.backlog.fast = True
+    old_paper(db, 1)
+
+    def refuse(prompt):
+        raise QuotaExhausted("ChatGPT 額度已用完：usage limit")
+
+    llm = FakeProvider(refuse)
+    llm.quota = lambda: fast_windows(datetime.now(UTC), 0.8, 0.8, 4, 1)
+    result = ranking.backlog.evaluate(db, settings, llm)
+    assert (result["evaluated"], result["code"]) == (0, "quota")

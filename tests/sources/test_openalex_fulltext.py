@@ -184,6 +184,9 @@ def test_fulltext_is_read_once(db, settings, web):
     assert "Retrieval helps language models." in sources.get_fulltext(db, settings, paper_id)
     sources.get_fulltext(db, settings, paper_id)
     assert len(calls) == 1
+    # 原檔永久保存，用論文標題當檔名。
+    kept = list((settings.data_dir / "papers").iterdir())
+    assert [p.suffix for p in kept] == [".pdf"] and kept[0].read_bytes() == pdf(LONG)
 
 
 def test_fulltext_skips_blocked_sites_and_finds_open_copy(db, settings, web):
