@@ -232,7 +232,9 @@ def _review_papers(
         activity.plan(db, PURPOSE, todo[:_PAPERS_BATCH])
         for start in range(0, len(todo), _PAPERS_BATCH):
             papers = get_papers(db, todo[start : start + _PAPERS_BATCH])
-            if time.monotonic() - started > _SECONDS or not _affordable(db, model, papers):
+            if time.monotonic() - started > _SECONDS or not _affordable(
+                db, settings, model, papers
+            ):
                 break
             retracted = sources.retracted(settings, papers)
             flagged = _review_batch(db, model, papers, retracted)
@@ -243,7 +245,7 @@ def _review_papers(
     return result
 
 
-def _affordable(db: Database, model: LLMProvider, papers: list[Paper]) -> bool:
+def _affordable(db: Database, settings: Settings, model: LLMProvider, papers: list[Paper]) -> bool:
     """這批有新論文就照常審。全是舊論文時，先留下重置前每日流程要用的額度。"""
     from autolit.ranking import budget
 
@@ -251,7 +253,9 @@ def _affordable(db: Database, model: LLMProvider, papers: list[Paper]) -> bool:
     old = "SELECT min(backlog) FROM papers WHERE id IN (SELECT value FROM json_each(?))"
     if not db.one(old, (ids,))[0]:
         return True
-    return budget.bulk_limit(db, model, len(papers), budget.AUDIT_COST) >= len(papers)
+    return budget.bulk_limit(db, model, len(papers), budget.AUDIT_COST, settings=settings) >= len(
+        papers
+    )
 
 
 def _review_batch(

@@ -20,8 +20,14 @@ _SCALES = ("relevance", "novelty", "extension")
 
 
 def load(
-    db: Database, stage: str, llm: LLMProvider, version: str, paper_ids: list[int]
+    db: Database,
+    stage: str,
+    llm: LLMProvider,
+    version: str,
+    paper_ids: list[int],
+    first: str | None = None,
 ) -> dict[int, dict[str, Any]]:
+    """已完成的評估。first 是優先採用的另一個來源，用在初篩與主分析模型不同時。"""
     rows = db.all(
         "SELECT paper_id, result FROM evaluations WHERE stage = ? AND provider = ? "
         "AND model = ? AND prompt_version = ?",
@@ -31,6 +37,13 @@ def load(
     found = {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
     if stage == "abstract" and len(found) < len(wanted):
         found |= _from_other_models(db, llm, version, wanted - set(found))
+    if first and first != llm.name:
+        rows = db.all(
+            "SELECT paper_id, result FROM evaluations WHERE stage = ? AND provider = ? "
+            "AND prompt_version = ? ORDER BY id",
+            (stage, first, version),
+        )
+        found |= {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
     return found
 
 

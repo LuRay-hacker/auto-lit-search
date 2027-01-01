@@ -175,7 +175,10 @@ def evaluate_abstracts(
     """
     version = prompt_version(settings)
     ids = [p.id for p in papers]
-    todo = [p for p in papers if p.id not in evaluations.load(db, "abstract", llm, version, ids)]
+    # 初篩模型不重做主分析模型評過的；反過來則要重評，抽查才有意義。
+    first = settings.llm.primary if llm.name == settings.llm.screen else None
+    known = evaluations.load(db, "abstract", llm, version, ids, first)
+    todo = [p for p in papers if p.id not in known]
     if todo and (links := evaluations.to_link(db, llm, version)):
         todo += [p for p in get_papers(db, links) if p.id not in {t.id for t in todo}]
     # 打散順序，避免初篩排名影響同一批內的評分。
@@ -187,7 +190,7 @@ def evaluate_abstracts(
         batches,
         lambda conn, batch: _evaluate_batch(conn, settings, llm, batch, unanswered),
     )
-    results = evaluations.load(db, "abstract", llm, version, ids)
+    results = evaluations.load(db, "abstract", llm, version, ids, first)
     if papers and len(results) * 2 < len(papers):
         raise next(filter(None, errors), None) or LLMError(
             f"{len(papers)} 篇論文只完成 {len(results)} 篇摘要評估"
@@ -221,6 +224,8 @@ def _evaluate_batch(
             if paper is None:
                 continue
             result = _to_result(item, paper)
+            if llm.name == settings.llm.screen != settings.llm.primary:
+                result = _on_primary_scale(settings, result)
             # 引句對不上時重做一次，再失敗才存成依據不足。
             if result["grounded"] or final:
                 evaluations.store(db, "abstract", llm, prompt_version(settings), paper.id, result)
@@ -244,6 +249,15 @@ def responds(db: Database, settings: Settings, llm: LLMProvider, paper: Paper) -
     except LLMError:
         return False
     return any(item["id"] == paper.id for item in reply.data["papers"])
+
+
+def _on_primary_scale(settings: Settings, result: dict[str, Any]) -> dict[str, Any]:
+    """初篩模型的寬嚴不同，存檔前換算，各處的門檻才能共用。原始分數留在 raw。"""
+    shift = settings.llm.screen_shift
+    moved = {
+        key: round(min(10.0, max(0.0, result[key] + value)), 1) for key, value in shift.items()
+    }
+    return result | moved | {"raw": {key: result[key] for key in shift}}
 
 
 def _to_result(item: dict[str, Any], paper: Paper) -> dict[str, Any]:

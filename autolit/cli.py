@@ -66,6 +66,33 @@ def recommend(
     typer.echo(f"推薦完成（第 {run_id} 次執行）。執行 autolit serve 查看。")
 
 
+@app.command("compare-screen")
+def compare_screen(
+    provider: Annotated[str, typer.Option(help="要測試的初篩來源")] = "antigravity",
+    effort: Annotated[list[str], typer.Option(help="要比較的投入程度，可重複指定")] = ["medium"],  # noqa: B006
+    count: Annotated[int, typer.Option(help="幾篇論文")] = 50,
+) -> None:
+    """比較初篩模型和主分析模型的分數。會用掉模型額度，不改變評估結果與設定。"""
+    import json
+
+    from autolit import iterate, llm
+    from autolit.iterate import blindtest
+
+    settings = load_settings()
+    with iterate.exclusive(settings), open_db(settings) as db:
+        known = blindtest.screen_sample(db, settings, count)
+        for level in effort:
+            efforts = {**settings.llm.effort, "screen": level}
+            changed = settings.llm.model_copy(update={"screen": provider, "effort": efforts})
+            model = llm.screener(settings.model_copy(update={"llm": changed}))
+            before = {w.name: w.remaining for w in model.quota()} if provider != "ollama" else {}
+            result = blindtest.compare_screen(db, settings, model, known)
+            after = {w.name: w.remaining for w in model.quota()} if provider != "ollama" else {}
+            result["quota_used"] = {n: round(before[n] - after.get(n, 0), 4) for n in before}
+            typer.echo(f"{provider}/{model.model} {level}")
+            typer.echo(json.dumps(result, ensure_ascii=False, indent=1))
+
+
 @app.command()
 def serve(
     open_browser: Annotated[bool, typer.Option("--open", help="啟動後開啟瀏覽器")] = False,

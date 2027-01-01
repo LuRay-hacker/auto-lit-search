@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -23,6 +24,8 @@ from autolit.core import (
 )
 from autolit.core.day import day_start
 from autolit.ranking.pipeline import TOO_SIMILAR
+
+log = logging.getLogger("autolit.iterate")
 
 _BATCH = 10
 # 每天最多判斷幾篇推薦過的論文，其餘隔天再補。
@@ -127,20 +130,36 @@ def choose(db: Database, settings: Settings, *, now: datetime | None = None) -> 
     return first
 
 
-def _broken(db: Database, provider: LLMProvider, now: datetime) -> bool:
+def _broken(db: Database, provider: LLMProvider, now: datetime, purpose: str = "expert") -> bool:
     """這個模型最近一次成功之後，是不是已經連續失敗好幾天。"""
     rows = db.all(
-        "SELECT error, created_at FROM llm_calls WHERE purpose = 'expert' AND provider = :name "
+        "SELECT error, created_at FROM llm_calls WHERE purpose = :purpose AND provider = :name "
         "AND model = :model AND ok = 0 AND id > coalesce((SELECT max(id) FROM llm_calls "
-        "WHERE purpose = 'expert' AND provider = :name AND model = :model AND ok = 1), 0) "
+        "WHERE purpose = :purpose AND provider = :name AND model = :model AND ok = 1), 0) "
         "ORDER BY id",
-        {"name": provider.name, "model": provider.model},
+        {"name": provider.name, "model": provider.model, "purpose": purpose},
     )
     if not rows:
         return False
     first, last = (datetime.fromisoformat(row["created_at"]) for row in (rows[0], rows[-1]))
     drained = all("額度剩" in (row["error"] or "") for row in rows)
     return last - first >= (_DRAINED if drained else _BROKEN) and now - last < _PROBE
+
+
+def choose_screener(
+    db: Database, settings: Settings, *, now: datetime | None = None
+) -> LLMProvider:
+    """這次由哪個模型做摘要初篩。額度用完時排隊等，只有連續多天不能用（例如訂閱結束）才改用主分析模型。"""
+    from autolit import llm
+
+    if len(settings.llm.screeners) > 1:
+        try:
+            provider = llm.screener(settings)
+            if not _broken(db, provider, now or datetime.now(UTC), "abstract"):
+                return provider
+        except LLMError as exc:
+            log.warning("初篩模型不能用，改用主分析模型：%s", exc)
+    return llm.get_llm(settings, "primary")
 
 
 def _is_backup(settings: Settings, provider: LLMProvider) -> bool:
@@ -189,7 +208,9 @@ def judge_backlog(
     todo = picks_today(db, settings)
     if len(todo) < least:
         return {"judged": 0, "worth_reading": 0, "asked": 0}
-    limit = budget.bulk_limit(db, llm, min(len(todo), _PICKS_BATCH), budget.EXPERT_COST)
+    limit = budget.bulk_limit(
+        db, llm, min(len(todo), _PICKS_BATCH), budget.EXPERT_COST, settings=settings
+    )
     return judge_and_save(db, settings, llm, get_papers(db, todo[:limit]), "backlog")
 
 
@@ -321,8 +342,12 @@ def _contrast(db: Database, settings: Settings, run_id: int, skip: list[int]) ->
         "AND e.stage = 'abstract' WHERE p.backlog = 0 "
         "AND NOT EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id) "
         f"AND {_UNSEEN.format(id='p.id')} "
-        "GROUP BY p.id HAVING min(e.created_at) >= ? AND max(e.provider = ?) ORDER BY p.id",
-        (f"{day_start(datetime.now(UTC)):%Y-%m-%dT%H:%M:%SZ}", settings.llm.primary),
+        "GROUP BY p.id HAVING min(e.created_at) >= ? AND "
+        "max(e.provider IN (SELECT value FROM json_each(?))) ORDER BY p.id",
+        (
+            f"{day_start(datetime.now(UTC)):%Y-%m-%dT%H:%M:%SZ}",
+            json.dumps(settings.llm.screeners),
+        ),
     )
     pool = [row["id"] for row in rows if row["id"] not in skip]
     return random.Random(run_id).sample(pool, min(_CONTRAST, len(pool)))
@@ -361,10 +386,12 @@ def _room(db: Database, settings: Settings, run_id: int) -> int:
     return max(0, settings.daily.recommend - count)
 
 
-# 一篇論文目前採用的評估：有全文的用全文，否則用摘要。
+# 一篇論文目前採用的評估：有全文的用全文，否則用摘要。兩個模型都評過時用主分析模型的。
 _BEST = (
-    "SELECT id FROM evaluations WHERE paper_id = {paper} AND provider = {provider} "
-    "AND stage IN ('deep', 'abstract') ORDER BY stage = 'deep' DESC, id DESC LIMIT 1"
+    "SELECT id FROM evaluations WHERE paper_id = {paper} "
+    "AND provider IN (SELECT value FROM json_each({providers})) "
+    "AND stage IN ('deep', 'abstract') "
+    "ORDER BY stage = 'deep' DESC, provider = {primary} DESC, id DESC LIMIT 1"
 )
 
 
@@ -383,7 +410,7 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
     rows = db.all(
         f"""
         SELECT p.id FROM papers p JOIN evaluations e ON e.id = (
-            {_BEST.format(paper="p.id", provider=":provider")}
+            {_BEST.format(paper="p.id", providers=":providers", primary=":primary")}
         )
         LEFT JOIN latest_feedback f ON f.paper_id = p.id
         WHERE p.backlog = 0 AND {score} >= :least AND {score} < :minimum
@@ -397,7 +424,8 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
         ORDER BY {score} DESC, e.created_at DESC, p.id DESC
         """,
         {
-            "provider": settings.llm.primary,
+            "providers": json.dumps(settings.llm.screeners),
+            "primary": settings.llm.primary,
             "shift": shift,
             "least": settings.daily.min_quality - _RESCUE_MARGIN,
             "minimum": settings.daily.min_quality,
@@ -412,8 +440,8 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
 def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: int) -> None:
     """補進當天的推薦。不屬於任何排序版本，版本比較不會計入。"""
     row = db.one(
-        f"SELECT result FROM evaluations WHERE id = ({_BEST.format(paper='?', provider='?')})",
-        (paper_id, settings.llm.primary),
+        f"SELECT result FROM evaluations WHERE id = ({_BEST.format(paper='?', providers='?', primary='?')})",
+        (paper_id, json.dumps(settings.llm.screeners), settings.llm.primary),
     )
     result = json.loads(row["result"])
     db.execute(

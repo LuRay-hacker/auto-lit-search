@@ -23,6 +23,7 @@ STEPS = (
     "recommend",
     "enrich",
     "expert",
+    "spot_check",
     "follow_up",
     "recheck",
     "proposals",
@@ -255,15 +256,25 @@ def _models(db: Database, settings: Settings) -> list[dict[str, Any]]:
     from autolit.iterate import expert
 
     out = []
-    for role in ("primary", "expert"):
+    roles = (
+        ("primary", "screen", "expert")
+        if len(settings.llm.screeners) > 1
+        else ("primary", "expert")
+    )
+    for role in roles:
         if not (name := getattr(settings.llm, role)):
             continue
         try:
-            used = expert.choose(db, settings) if role == "expert" else llm.get_llm(settings, role)
+            if role == "expert":
+                used = expert.choose(db, settings)
+            elif role == "screen":
+                used = expert.choose_screener(db, settings)
+            else:
+                used = llm.get_llm(settings, role)
         except LLMError:
             continue
         entry = {"role": role} | llm.model_status(settings, used)
-        if role == "expert" and used.name != name:
+        if role != "primary" and used.name != name:
             # 換成其他來源的備用模型。
             entry |= {"configured": settings.llm.models.get(name) or name, "fallback": True}
         out.append(entry)
@@ -276,6 +287,6 @@ def _backlog(db: Database, settings: Settings, step: dict[str, Any]) -> dict[str
     code = step.get("code") or (step.get("result") or {}).get("code")
     result = step.get("result") or {}
     state = backlog.progress(
-        db, settings, settings.llm.primary, result.get("limit"), result.get("finish_on")
+        db, settings, settings.llm.screeners, result.get("limit"), result.get("finish_on")
     )
     return state | {"code": code}

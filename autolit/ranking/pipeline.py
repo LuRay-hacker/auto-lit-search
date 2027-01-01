@@ -28,7 +28,7 @@ from autolit.core import (
 from autolit.core.day import day_start
 from autolit.ranking import evaluations
 from autolit.ranking.abstract_eval import evaluate_abstracts, prompt_version
-from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, leave, within_quota
+from autolit.ranking.budget import ABSTRACT_COST, DEEP_COST, leave, screen_limit, within_quota
 from autolit.ranking.deep_eval import DeepItem, deep_version, evaluate_deep
 from autolit.ranking.embedding import paper_vectors, topic_similarity
 from autolit.ranking.errors import RankingError
@@ -75,6 +75,8 @@ class _Run:
     id: int
     versions: dict[str, RankerVersion]
     llm: LLMProvider
+    # 做摘要初篩的模型，可能和讀全文的不同。
+    screener: LLMProvider
     pools: dict[str, dict[int, float]] = field(default_factory=dict)
     vectors: dict[int, np.ndarray] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
@@ -111,9 +113,10 @@ def run_recommend(
     depth: str,
     limit: int,
     daily: bool = False,
+    screener: LLMProvider | None = None,
 ) -> int:
     run_id, versions = _open_run(db, settings, depth, daily)
-    run = _Run(db, settings, run_id, versions, llm, daily=daily)
+    run = _Run(db, settings, run_id, versions, llm, screener or llm, daily=daily)
     # 續跑時沿用中斷前記下的數字，例如初篩時決定的名額。
     run.stats = json.loads(db.one("SELECT stats FROM runs WHERE id = ?", (run_id,))[0])
     if daily:
@@ -126,7 +129,7 @@ def run_recommend(
         run.stats["candidate_version_id"] = versions["candidate"].id
     try:
         try:
-            ranking, results, rows = _abstract_stage(run, llm)
+            ranking, results, rows = _abstract_stage(run, run.screener)
             if depth == "deep":
                 ranking, results, deep_rows = _deep_stage(run, llm, ranking, results, rows)
                 rows += deep_rows
@@ -227,8 +230,10 @@ def _quality(result: dict[str, Any]) -> float:
 
 def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
     """目前的主分析模型與提示已完成的評估。"""
-    version = prompt_version if stage == "abstract" else deep_version
-    return evaluations.load(run.db, stage, run.llm, version(run.settings), paper_ids)
+    if stage == "deep":
+        return evaluations.load(run.db, stage, run.llm, deep_version(run.settings), paper_ids)
+    version = prompt_version(run.settings)
+    return evaluations.load(run.db, stage, run.screener, version, paper_ids, run.llm.name)
 
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:
@@ -239,7 +244,13 @@ def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, lis
     papers = get_papers(db, dict.fromkeys(pid for pool in run.pools.values() for pid in pool))
     if not papers:
         raise _NothingLeft("沒有可推薦的候選論文，請先抓取新論文", [])
-    results = evaluate_abstracts(db, settings, llm, papers)
+    try:
+        results = evaluate_abstracts(db, settings, llm, papers)
+    except LLMError:
+        # 初篩的額度在中途用完、短期內不會恢復時，先推薦已經看過的，其餘的隔天再看。
+        if run.screener is run.llm or screen_limit(run.screener, len(papers)) != 0:
+            raise
+        results = _evaluated(run, "abstract", [p.id for p in papers])
     run.vectors = paper_vectors(db, settings, [p.id for p in papers])
     failed = _failures(settings, [p.id for p in papers], results)
     if run.daily:
@@ -661,6 +672,12 @@ def _prefilter(run: _Run, params: RankerParams, name: str) -> dict[int, float]:
 
 def _new_limit(run: _Run, waiting: int) -> int:
     """今天評估幾篇新論文。積壓時（例如會議名單剛公布）增加，但不超過剩餘額度。"""
+    if run.screener is not run.llm:
+        # 有幾篇就看幾篇。
+        limit = screen_limit(run.screener, waiting)
+        if limit is None:
+            raise QuotaExhausted("初篩的 5 小時額度不足，等它重置後再繼續")
+        return limit
     usual = run.settings.funnel.prefilter
     extra = min(waiting, run.settings.daily.evaluate_most) - usual
     if extra <= 0:

@@ -36,6 +36,7 @@ PURPOSES = {
     "review": "第二個 AI 再評分",
     "expert": "AI 專家判斷值不值得讀",
     "audit": "審核期刊與論文是否可靠",
+    "spot_check": "抽查初篩",
     "follow_up": "比對研究方向",
     "propose": "提出研究方向",
     "propose_check": "替研究方向找反證",
@@ -305,6 +306,9 @@ def _outcome(db: Database, run: Any, name: str, entry: dict[str, Any], picked: A
     if name == "coverage":
         note = f"。{result['note']}" if result.get("note") else ""
         return f"看過 {result['checked']:,} 篇 arXiv 新論文，補進 {result['added']} 篇{note}"
+    if name == "spot_check" and "checked" in result:
+        found = f"{result['missed']} 篇其實達到門檻，會重新考慮" if result["missed"] else "沒有漏掉"
+        return f"請 ChatGPT 重評 {result['checked']} 篇被篩掉的論文，{found}"
     if name == "follow_up" and "compared" in result:
         return f"比對 {result['compared']} 組論文與研究方向"
     return ""
@@ -727,11 +731,12 @@ def instructions(settings: Settings) -> list[dict[str, Any]]:
     topic = abstract_eval.topic_text(settings)
     models = settings.llm.models
     primary, judge = settings.llm.primary, settings.llm.expert
+    screen = settings.llm.screeners[-1]
     here = "（這裡放論文資料）"
     out = [
         {
-            "ai": AIS.get(primary, primary),
-            "model": models.get(primary),
+            "ai": AIS.get(screen, screen),
+            "model": models.get(screen),
             "label": "評估摘要",
             "does": "一次看 10 篇的標題和摘要，替每篇打分數並寫中文說明。",
             "text": abstract_eval._PROMPT.format(topic=topic, papers=here),
@@ -750,7 +755,7 @@ def instructions(settings: Settings) -> list[dict[str, Any]]:
                 "ai": AIS.get(judge, judge),
                 "model": models.get(judge),
                 "label": "AI 專家判斷",
-                "does": "只看標題和摘要，獨立判斷值不值得讀。它看不到 ChatGPT 的分數，也不知道哪些是推薦的。",
+                "does": "只看標題和摘要，獨立判斷值不值得讀。它看不到評分，也不知道哪些是推薦的。",
                 "text": expert._PROMPT.format(
                     topic=settings.topics.description.strip(), papers=here
                 ),

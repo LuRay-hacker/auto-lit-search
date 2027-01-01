@@ -21,6 +21,9 @@ ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0003}
 # 5 小時的用量約是每週的 16 倍。
 EXPERT_COST = {"5 小時": 0.002, "每週": 0.00015}
 AUDIT_COST = {"5 小時": 0.002, "每週": 0.00013}
+# 由 Gemini 做摘要初篩時每篇約用掉的額度，以及一天大約幾篇新論文。切換前再用實測值校正。
+SCREEN_COST = {"5 小時": 0.004, "每週": 0.0003}
+_NEW_A_DAY = 60
 # 每日流程（審新論文、判斷當天推薦）一天要用的 Gemini 額度，比實測的約 0.8% 多留一些。
 GEMINI_DAILY = {"5 小時": 0.25, "每週": 0.015}
 
@@ -57,12 +60,18 @@ def within_quota(
     return wanted
 
 
+def _gemini_daily(name: str, settings: Settings | None) -> float:
+    screens = settings is not None and len(settings.llm.screeners) > 1
+    return GEMINI_DAILY[name] + (_NEW_A_DAY * SCREEN_COST[name] if screens else 0)
+
+
 def bulk_limit(
     db: Database,
     llm: LLMProvider,
     wanted: int,
     cost: dict[str, float],
     now: datetime | None = None,
+    settings: Settings | None = None,
 ) -> int:
     """審核舊論文等大量工作現在還能做幾篇。每週額度可以用完，但先留下重置前每日流程要用的。
 
@@ -85,9 +94,27 @@ def bulk_limit(
             runs += max(0, math.ceil((window.resets_at - tomorrow).total_seconds() / 86400))
         if name == "5 小時":
             runs = min(runs, 1)
-        spare = window.remaining - window.stop - runs * GEMINI_DAILY[name]
+        spare = window.remaining - window.stop - runs * _gemini_daily(name, settings)
         wanted = min(wanted, max(0, int(spare / cost[name] + 1e-9)))
     return wanted
+
+
+def screen_limit(llm: LLMProvider, wanted: int) -> int | None:
+    """現在能初篩幾篇新論文，可以用到停止線。只是 5 小時額度不夠時回傳 None，代表等它重置。"""
+    try:
+        windows = llm.quota() if hasattr(llm, "quota") else []
+    except LLMError:
+        return wanted  # 由模型層決定要不要停止
+    afford = {
+        name: int(max(0.0, w.remaining - w.stop) / cost + 1e-9)
+        for w in windows
+        for name, cost in SCREEN_COST.items()
+        if name in w.name
+    }
+    week = afford.get("每週", wanted)
+    if week >= 10 and afford.get("5 小時", wanted) < min(wanted, week, 10):
+        return None
+    return min(wanted, week)
 
 
 def used_up(llm: LLMProvider) -> bool:

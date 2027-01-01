@@ -22,6 +22,7 @@ from autolit.iterate import (
     follow_up,
     learning,
     proposals,
+    spot_check,
     status,
     versions,
 )
@@ -111,6 +112,11 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     lambda: expert.judge_new(
                         db, settings, expert.choose(db, settings), recommended
                     ),
+                )
+            if spot_check.due(db, settings):
+                step(
+                    "spot_check",
+                    lambda: spot_check.check(db, settings, llm.get_llm(settings, "primary")),
                 )
             if follow_up.tracked(db):
                 step(
@@ -249,7 +255,7 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
         return None
     # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。全速時額度一恢復就要接著做，所以每次都查。
     limit = (step.get("result") or {}).get("limit", settings.backlog.daily)
-    provider = settings.llm.primary
+    provider = settings.llm.screeners
     if not settings.backlog.fast and backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
     return row["id"] if backlog.waiting(db, provider) or _can_judge(db, settings, now) else None
@@ -270,23 +276,25 @@ def _can_judge(db: Database, settings: Settings, now: datetime) -> bool:
         model = expert.choose(db, settings)
     except LLMError:
         return False
-    return budget.bulk_limit(db, model, _LEAST_PICKS, budget.EXPERT_COST) >= _LEAST_PICKS
+    return (
+        budget.bulk_limit(db, model, _LEAST_PICKS, budget.EXPERT_COST, settings=settings)
+        >= _LEAST_PICKS
+    )
 
 
 def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
     """評估一批舊論文的摘要，再請 AI 專家判斷高分的。least 是累積到幾篇才問專家。"""
-    from autolit import llm
     from autolit.ranking import backlog
 
     result: dict[str, Any] = {"evaluated": 0, "code": None}
-    if backlog.waiting(db, settings.llm.primary):
+    if backlog.waiting(db, settings.llm.screeners):
         try:
             taste = learning.taste(db, settings)
         except Exception:
             # 偏好只決定先看哪些，學不出來時依主題排序。
             log.exception("無法從判斷學出偏好")
             taste = None
-        result = backlog.evaluate(db, settings, llm.get_llm(settings, "primary"), taste)
+        result = backlog.evaluate(db, settings, expert.choose_screener(db, settings), taste)
     if settings.llm.expert and backlog.to_judge(db, settings):
         try:
             result["expert"] = expert.judge_backlog(
@@ -487,7 +495,11 @@ def _recommend(db: Database, settings: Settings, model: Any, mode: Mode) -> int:
 
     daily = mode == "daily"
     limit = settings.daily.recommend if daily else settings.funnel.weekly
-    return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily)
+    extra = {}
+    if len(settings.llm.screeners) > 1:
+        screener = expert.choose_screener(db, settings)
+        extra = {"screener": screener} if screener.name != model.name else {}
+    return ranking.recommend(db, settings, model, depth="deep", limit=limit, daily=daily, **extra)
 
 
 def _finished(db: Database, run_id: int, mode: Mode) -> int | None:

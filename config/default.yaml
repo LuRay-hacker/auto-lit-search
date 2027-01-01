@@ -114,6 +114,10 @@ backlog:
 llm:
   # 可用值：codex、antigravity、ollama
   primary: codex
+  # 摘要初篩。null 代表由 primary 一起做。改成 antigravity 後，新論文有幾篇就看幾篇，額度不足時排隊等，
+  # 不改用 primary；primary 每週抽查 10 篇剛好沒過門檻的。切換前要先比對兩邊的分數，把差距填進 screen_shift。
+  screen: null
+  screen_shift: {}
   expert: antigravity
   fallback: null
   # 來源審核員：檢查期刊或會議是不是掠奪性的。使用者 2026-12-31 指定用 Antigravity 最新最好的模型，
@@ -141,6 +145,8 @@ llm:
   # 摘要評估與全文精讀實測 low 和 medium 的評分幾乎相同，所以用 low。
   effort:
     abstract: low
+    # 初篩交給 screen 時用的投入程度。
+    screen: medium
     deep: low
     expert: medium
     follow_up: medium

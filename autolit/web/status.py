@@ -20,6 +20,7 @@ STEPS = {
     "review": ("第二個模型複查（已取消）", ""),
     "enrich": ("更新發表狀態", "推薦論文的發表狀態、引用數或撤回標示可能不是最新。"),
     "expert": ("AI 專家判斷", "部分推薦還沒有 AI 專家的判斷，下次執行會補。"),
+    "spot_check": ("抽查初篩", "這週還沒抽查初篩有沒有漏掉好論文，明天會再試。"),
     "follow_up": ("研究方向追蹤", "這次沒有檢查新研究是否和你採用或保留的方向重疊，下次會再檢查。"),
     "recheck": ("研究方向重新查核", "有新論文可能已解決你的研究方向，還沒完成重新查核。"),
     "proposals": ("研究提案", "這次沒有新的研究方向。"),
@@ -103,7 +104,12 @@ def _source_label(name: str) -> str:
 
 
 _PROVIDERS = {"codex": "ChatGPT", "antigravity": "Gemini", "ollama": "本機模型"}
-_ROLES = {"primary": "主要分析", "expert": "AI 專家", "reviewer": "複查與 AI 專家"}
+_ROLES = {
+    "primary": "主要分析",
+    "screen": "摘要初篩",
+    "expert": "AI 專家",
+    "reviewer": "複查與 AI 專家",
+}
 
 
 def _models(models: list[dict[str, Any]]) -> dict[str, Any]:

@@ -87,6 +87,12 @@ Effort = Literal["low", "medium", "high", "xhigh"]
 class LLM(_Section):
     # 評分與讀全文。
     primary: str
+    # 摘要初篩。沒有設定時由 primary 一起做。
+    screen: str | None = None
+    # 初篩模型的分數加上多少，才和 primary 的尺度一致。由兩邊都評過的論文算出。
+    screen_shift: dict[Literal["relevance", "novelty", "extension"], float] = Field(
+        default_factory=dict
+    )
     # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。
     expert: str | None = None
     fallback: str | None = None
@@ -111,6 +117,13 @@ class LLM(_Section):
             data = dict(data)
             data["expert"] = data.pop("reviewer")
         return data
+
+    @property
+    def screeners(self) -> tuple[str, ...]:
+        """摘要評估採用哪些來源的結果。兩邊都評過時以第一個（primary）為準。"""
+        if self.screen and self.screen != self.primary:
+            return (self.primary, self.screen)
+        return (self.primary,)
 
     @model_validator(mode="after")
     def _careful_auditor(self) -> LLM:

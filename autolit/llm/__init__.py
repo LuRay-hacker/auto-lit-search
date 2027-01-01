@@ -25,7 +25,9 @@ log = logging.getLogger("autolit.llm")
 _models: dict[str, tuple[float, list[str]]] = {}
 
 
-def get_llm(settings: Settings, role: Literal["primary", "expert", "fallback"]) -> LLMProvider:
+def get_llm(
+    settings: Settings, role: Literal["primary", "screen", "expert", "fallback"]
+) -> LLMProvider:
     """依設定建立模型。該角色沒有設定時丟出 LLMError。"""
     name = getattr(settings.llm, role)
     if not name:
@@ -41,6 +43,16 @@ def get_llm(settings: Settings, role: Literal["primary", "expert", "fallback"]) 
         log.warning("%s 目前不能用，改用 %s", provider.model, chosen)
         provider.model = chosen
     return provider
+
+
+def screener(settings: Settings) -> LLMProvider:
+    """做摘要初篩的模型。沒有另外指定時就是主分析模型。"""
+    if len(settings.llm.screeners) == 1:
+        return get_llm(settings, "primary")
+    effort = settings.llm.effort
+    effort = effort | {"abstract": effort.get("screen", "medium")}
+    changed = settings.llm.model_copy(update={"effort": effort})
+    return get_llm(settings.model_copy(update={"llm": changed}), "screen")
 
 
 def build(settings: Settings, name: str, model: str) -> LLMProvider:

@@ -284,6 +284,13 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 | M4 介面 | `autolit/web/`、`tests/web/` | 推薦、標記、紀錄、提案頁面，Zotero 寫入與 RIS 匯出 | M0 |
 | M5 迭代 | `autolit/iterate/`、`tests/iterate/` | 偏好學習、回測、版本比較、研究提案、每週流程與排程 | M0、M2 |
 
+**初篩改由 Gemini 做**（使用者 2027-01-01 要求，`llm.screen`，預設不啟用）：
+
+- 新論文有幾篇就看幾篇，只受 Gemini 額度限制。額度不足時排隊，不改用 ChatGPT；只有連續多天不能用（例如訂閱結束）才由主分析模型接手。全文細讀仍由 ChatGPT 每天讀 5 篇。
+- 分數先加上 `llm.screen_shift` 換算成 ChatGPT 的尺度才存檔，原始分數留在 `raw`。同一篇兩邊都評過時，以 ChatGPT 為準。
+- 切換前執行 `uv run autolit compare-screen --effort medium --effort high`，用同一批 50 篇 ChatGPT 評過的論文比較。差距不大才切換，並把結果的 `shift` 填進設定，用實測用量校正 `budget.SCREEN_COST`。
+- 切換後每週由 ChatGPT 重評 10 篇最接近門檻、被篩掉的新論文（`iterate/spot_check.py`）。達到門檻的隔天會重新考慮；連續四次沒有漏掉時改成四週一次。
+
 ### 入口函式
 
 模組之間只透過資料庫和下列函式互動。型別定義在 `autolit/core/`。
