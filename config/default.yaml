@@ -118,6 +118,8 @@ llm:
   # 不改用 primary；primary 每週抽查 10 篇剛好沒過門檻的。切換前要先比對兩邊的分數，把差距填進 screen_shift。
   screen: null
   screen_shift: {}
+  # 暫停使用的來源，例如 [codex]。建議寫在 data/config.local.yaml，刪掉那一行就恢復。
+  paused: []
   # 只沿用結果、系統不會呼叫的來源。2027-01-01 起的一週，使用者請 Claude 補做一批排隊中的新論文，
   # 分數已換算成 primary 的尺度。
   accepted: [claude]

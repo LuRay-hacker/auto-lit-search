@@ -13,7 +13,7 @@ import pytest
 from autolit import llm, ranking, sources
 from autolit.core import LLMError, Paper, QuotaExhausted, upsert_paper
 from autolit.core.llm import FakeProvider
-from autolit.iterate import blindtest, expert, learning, spot_check
+from autolit.iterate import blindtest, expert, learning, spot_check, status
 from autolit.llm.quota import QuotaWindow
 from autolit.ranking import abstract_eval, backlog, budget, embedding
 
@@ -306,3 +306,28 @@ def test_results_from_an_accepted_source_are_used_but_it_is_never_called(
     assert len(chosen) == 5 and {row[0] for row in chosen} <= set(ids[:20])
     assert learning.load_evaluations(db, settings, ids)[ids[0]]["novelty"] == 9
     assert backlog.waiting(db, settings.llm.readable) == []
+
+
+def test_paused_primary_is_never_started_but_recommendations_continue(
+    db, settings, monkeypatch, no_fulltext
+):
+    settings.llm.primary, settings.llm.screen = "codex", None
+    settings.llm.accepted, settings.llm.paused = ["claude"], ["codex"]
+    settings.daily.min_quality = 12
+
+    def started(*args):
+        raise AssertionError("暫停時不能執行")
+
+    monkeypatch.setitem(llm.PROVIDERS, "codex", started)
+    ids = add(db, 30)
+    papers = ranking.pipeline.get_papers(db, ids)
+    abstract_eval.evaluate_abstracts(db, settings, provider("claude", scores(9)), papers[:20])
+    primary = llm.get_llm(settings, "primary")
+    run = ranking.recommend(db, settings, primary, depth="deep", limit=15, daily=True)
+    chosen = db.all("SELECT paper_id FROM recommendations WHERE run_id = ?", (run,))
+    assert len(chosen) == 15 and providers_of(db) == {"claude": 20}
+    assert llm.build(settings, "codex", "x").model == "x"
+    with pytest.raises(QuotaExhausted):
+        primary.complete_json("x", {})
+    settings.llm.expert = None
+    assert status._models(db, settings)[0]["paused"] and status._quota(settings) == []

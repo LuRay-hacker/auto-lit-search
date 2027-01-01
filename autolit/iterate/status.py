@@ -235,6 +235,8 @@ def _quota(settings: Settings) -> list[dict[str, Any]]:
             continue
         try:
             provider = llm.get_llm(settings, role)
+            if getattr(provider, "paused", False):
+                continue  # 沒有查，不能顯示成 0%
             windows = provider.quota() if hasattr(provider, "quota") else []
         except LLMError:
             continue
@@ -274,6 +276,8 @@ def _models(db: Database, settings: Settings) -> list[dict[str, Any]]:
         except LLMError:
             continue
         entry = {"role": role} | llm.model_status(settings, used)
+        if getattr(used, "paused", False):
+            entry["paused"] = True
         if role != "primary" and used.name != name:
             # 換成其他來源的備用模型。
             entry |= {"configured": settings.llm.models.get(name) or name, "fallback": True}

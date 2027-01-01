@@ -679,6 +679,8 @@ def _new_limit(run: _Run, waiting: int) -> int:
         if limit is None:
             raise QuotaExhausted("初篩的 5 小時額度不足，等它重置後再繼續")
         return limit
+    if getattr(run.screener, "paused", False):
+        return 0
     usual = run.settings.funnel.prefilter
     extra = min(waiting, run.settings.daily.evaluate_most) - usual
     if extra <= 0:

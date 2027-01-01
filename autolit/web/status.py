@@ -81,6 +81,7 @@ CODES = {
         "想收到通知時，請到 Windows「設定 > 系統 > 通知」開啟「論文推薦」。",
     ),
     "not_configured": ("這項功能還沒設定。", "不需要這項功能時不用處理。"),
+    "paused": ("已依你的要求暫停使用這個模型。", "恢復後會自動接著做，不用處理。"),
     "internal": (
         "程式發生沒有預期到的錯誤。",
         "先等下一次自動重試。連續幾天都這樣時，把原始訊息貼給 ChatGPT 或 Claude 詢問。",
@@ -117,6 +118,13 @@ def _models(models: list[dict[str, Any]]) -> dict[str, Any]:
     hints, notes = [], []
     for m in models:
         name = _PROVIDERS.get(m["provider"], m["provider"])
+        if m.get("paused"):
+            hints.append(f"{name} 已暫停")
+            notes.append(
+                f"已依你的要求暫停使用 {name}。每日推薦照常產生，但新的全文細讀與研究方向追蹤會排隊，"
+                "恢復後自動接著做。"
+            )
+            continue
         if m["fallback"]:
             hints.append("正在使用備用模型")
             if m["role"] == "expert":

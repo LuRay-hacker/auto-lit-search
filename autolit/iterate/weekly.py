@@ -88,7 +88,8 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                     _note_step(settings, run_id, name, "end", steps[name].get("code"))
             return steps[name].get("result")
 
-        if settings.llm.primary == "codex":
+        paused = settings.llm.primary in settings.llm.paused
+        if settings.llm.primary == "codex" and not paused:
             _undo_update(db, settings)
         activity.prune(settings.data_dir / "activity")
         try:
@@ -113,19 +114,23 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
                         db, settings, expert.choose(db, settings), recommended
                     ),
                 )
-            if spot_check.due(db, settings):
+            if not paused and spot_check.due(db, settings):
                 step(
                     "spot_check",
                     lambda: spot_check.check(db, settings, llm.get_llm(settings, "primary")),
                 )
-            if follow_up.tracked(db):
+            if not paused and follow_up.tracked(db):
                 step(
                     "follow_up",
                     lambda: follow_up.track(db, settings, llm.get_llm(settings, "primary")),
                 )
-            if (target := follow_up.needs_recheck(db)) and _recheck_allowed(db, settings):
+            if (
+                not paused
+                and (target := follow_up.needs_recheck(db))
+                and _recheck_allowed(db, settings)
+            ):
                 step("recheck", lambda: _recheck(db, settings, target))
-            if _proposal_due(db):
+            if not paused and _proposal_due(db):
                 step(
                     "proposals",
                     lambda: proposals.propose_directions(
@@ -169,7 +174,7 @@ def run_weekly(settings: Settings, mode: Mode = "weekly") -> int:
         )
         # 完成後才備份，備份裡的紀錄才會是已完成。
         step("backup", lambda: backup.daily(settings.db_path).path.name)
-        if settings.llm.primary == "codex" and (news := _update_tools(db, settings)):
+        if settings.llm.primary == "codex" and not paused and (news := _update_tools(db, settings)):
             step("tools", lambda: news)
         _note_status(db, settings, run_id, final=True)
         return recommended
@@ -323,6 +328,8 @@ def _repair_tools(db: Database, settings: Settings, steps: dict[str, Any]) -> di
     from autolit.llm.update import repair
 
     code = (steps.get("recommend") or {}).get("code")
+    if "codex" in settings.llm.paused:
+        return None
     if settings.llm.primary != "codex" or code not in ("model", "quota_unknown"):
         return None
     if not _reachable("registry.npmjs.org", 443):

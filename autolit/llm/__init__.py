@@ -14,6 +14,7 @@ from autolit.core import LLMError, LLMProvider, Settings
 from autolit.llm.antigravity import AntigravityProvider
 from autolit.llm.codex import CodexProvider
 from autolit.llm.ollama import OllamaProvider
+from autolit.llm.paused import PausedProvider
 
 PROVIDERS = {
     "codex": CodexProvider,
@@ -34,6 +35,8 @@ def get_llm(
         raise LLMError(f"沒有設定 {role} 模型")
     if name not in PROVIDERS:
         raise LLMError(f"不支援的模型來源：{name}（可用：{'、'.join(PROVIDERS)}）")
+    if name in settings.llm.paused:
+        return PausedProvider(settings, name)
     provider = PROVIDERS[name](settings)
     names = available(provider)
     if names and provider.model not in names:
@@ -57,6 +60,8 @@ def screener(settings: Settings) -> LLMProvider:
 
 def build(settings: Settings, name: str, model: str) -> LLMProvider:
     """指定來源與模型，不看各角色的設定。"""
+    if name in settings.llm.paused:
+        return PausedProvider(settings, name, model)
     models = {**settings.llm.models, name: model}
     changed = settings.llm.model_copy(update={"models": models})
     return PROVIDERS[name](settings.model_copy(update={"llm": changed}))

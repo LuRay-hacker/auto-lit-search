@@ -93,6 +93,8 @@ class LLM(_Section):
     screen_shift: dict[Literal["relevance", "novelty", "extension"], float] = Field(
         default_factory=dict
     )
+    # 使用者要求暫停的來源。完全不執行它的程式，包含查額度、更新與修復；需要它的工作排隊等恢復。
+    paused: list[str] = Field(default_factory=list)
     # 只沿用摘要評估、系統不會呼叫的來源，例如人工安排其他模型補做的那一批。
     accepted: list[str] = Field(default_factory=list)
     # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。

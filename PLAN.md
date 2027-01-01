@@ -297,6 +297,8 @@ paperlists 含被拒絕的投稿，匯入時必須檢查 `status`。
 - 切換前執行 `uv run autolit compare-screen --effort medium --effort high`，用同一批 50 篇 ChatGPT 評過的論文比較。差距不大才切換，並把結果的 `shift` 填進設定，用實測用量校正 `budget.SCREEN_COST`。
 - 切換後每週由 ChatGPT 重評 10 篇最接近門檻、被篩掉的新論文（`iterate/spot_check.py`）。達到門檻的隔天會重新考慮；連續四次沒有漏掉時改成四週一次。
 
+**暫停某個模型**（使用者 2027-01-01 要求）：在 `data/config.local.yaml` 的 `llm` 寫 `paused: [codex]`，系統就完全不執行它的程式，包含查額度、更新與修復。每日推薦照常產生，但只用已完成的評估，不讀新全文；新摘要、方向追蹤、重新查核與研究提案排隊。刪掉那一行就恢復。
+
 ### 入口函式
 
 模組之間只透過資料庫和下列函式互動。型別定義在 `autolit/core/`。

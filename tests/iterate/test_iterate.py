@@ -1655,3 +1655,24 @@ def test_keeps_the_version_when_the_new_one_is_broken_too(settings, broken_codex
     assert codex.find_codex(settings).read_text(encoding="utf-8") == "0.180.0"
     with open_db(settings) as db:
         assert not iterate.due(db, settings, "daily")
+
+
+def test_paused_model_is_not_touched_by_the_daily_flow(settings, flow, monkeypatch):
+    from autolit import llm
+    from autolit.llm import update
+
+    flow["fail"] = False
+    settings.llm.primary, settings.llm.paused = "codex", ["codex"]
+
+    def touched(*args, **kwargs):
+        raise AssertionError("暫停時不能使用")
+
+    monkeypatch.setitem(llm.PROVIDERS, "codex", touched)
+    for name in ("codex_update", "repair", "undo_if_broken"):
+        monkeypatch.setattr(update, name, touched)
+    for module, name in ((follow_up, "track"), (proposals, "propose_directions")):
+        monkeypatch.setattr(module, name, touched)
+    monkeypatch.setattr(follow_up, "tracked", lambda db: [1])
+    iterate.run_weekly(settings, "daily")
+    saved = saved_status(settings)
+    assert saved["steps"]["recommend"]["state"] == "ok"
