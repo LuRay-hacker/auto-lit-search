@@ -46,12 +46,46 @@ sources:
     - LLM based reranker
     - listwise reranking
     - document reranking
+    # 2027-01-01 比對頂會完整名單後補上：以下詞組找回約四成被漏掉的切題論文。
+    - deepresearch
+    - deepsearch
+    - KBQA
+    - knowledge base question answering
+    - WebQSP
+    - BrowseComp
+    - search augmented
+    - information seeking agent
+    - information seeking task
+    - generative retrieval
+    - LoCoMo
+    - LongMemEval
+    - passage ranking
+    - document ranking
+    - retrieved document
+    - retrieved passage
+    - multi hop question answering
+    - multi hop QA
+    - open domain question answering
+    - document question answering
+    - attributed text generation
+    - citation quality
+    - context management
+    - lost in the middle
+    - needle in a haystack
+    - long context question answering
+    - long context benchmark
+    - long context reasoning
+    - long context understanding
   # 標題出現 title 任一詞，且標題或摘要出現 with 任一詞，且標題沒有 without 的詞：
   match_combined:
     - title: [memory, memories]
       with: [agent, conversational, long term memory, personal memory]
       without: [KV, GPU, serving, memory efficient, memory constrained, associative memory,
                 memory safety, thread-safety, robot, video, vision language action, VLA, world model]
+    - title: [long context, ultra long]
+      with: [question answering, QA, reasoning, understanding, comprehension, benchmark, retrieval,
+             memory, agent]
+      without: [video, image, KV cache, quantization]
     - title: [reranking, reranker, re-ranking, re-ranker]
       with: [retrieval, LLM, language model, document, passage, query]
       without: [recommendation, image]
