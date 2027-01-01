@@ -69,6 +69,8 @@ SORTS = {
     "match": "相關性",
     "topic": "主題",
 }
+# 顯示給使用者看的 AI 名稱
+AIS = {"codex": "ChatGPT", "antigravity": "Gemini", "ollama": "本地模型", "claude": "Claude"}
 STAGES = {"prefilter": "初篩", "abstract": "摘要評估", "deep": "全文分析", "select": "最後挑選"}
 # 流程記下的淘汰原因，換成一般人看得懂的說法。沒列出的照原文顯示。
 _PLAIN = [
@@ -426,6 +428,37 @@ def progress(db: Database, backlog: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def notes(db: Database, result: dict[str, Any]) -> dict[str, Any]:
+    """讀過全文的筆記，供網頁顯示。"""
+    closest = [
+        {"paper": paper, "difference": item["difference_zh"]}
+        for item in result.get("closest", [])
+        if (paper := get_paper(db, item["paper_id"]))
+    ]
+    return {
+        "closest": closest,
+        "limitation": result.get("limitation_zh"),
+        "next_step": result.get("next_step_zh"),
+    }
+
+
+def _full_reading(db: Database, paper_id: int) -> dict[str, Any] | None:
+    """讀過全文的分析，並註明由哪個 AI 讀。"""
+    row = db.one(
+        "SELECT result, provider FROM evaluations WHERE paper_id = ? AND stage = 'deep' "
+        "ORDER BY id DESC LIMIT 1",
+        (paper_id,),
+    )
+    if row is None:
+        return None
+    result = json.loads(row["result"])
+    return notes(db, result) | {
+        "ai": AIS.get(row["provider"], row["provider"]),
+        "analysis": result["reason_zh"].split("\n"),
+        "evidence": result.get("evidence", []),
+    }
+
+
 def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[str, Any]:
     paper_id = row["id"]
     paper = get_paper(db, paper_id)
@@ -442,6 +475,7 @@ def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[s
         "paper": paper,
         # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
         "analysis": result["reason_zh"].split("\n") if result else None,
+        "reading": _full_reading(db, paper_id),
         "score": row["score"],
         "novelty": row["novelty"],
         "extension": row["extension"],

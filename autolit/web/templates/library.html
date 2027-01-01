@@ -77,7 +77,17 @@
       <p class="guess">後半段的延伸建議（「可……」）是系統的推測，不是論文的結論。</p>
       {% endif %}
     </section>
-    {% elif i.state.reading_state == "later" and not i.classic and i.paper.abstract and not i.withdrawn %}<p class="scope">還沒有中文分析，之後的每日流程會在額度足夠時補上。</p>{% endif %}
+    {% endif %}
+    {% if i.reading %}
+    <details><summary>讀過全文的分析（由 {{ i.reading.ai }} 閱讀）</summary>
+      {% if i.reading.analysis | length == 3 %}<h4>論文做了什麼</h4><p>{{ i.reading.analysis[1] }}</p>{% endif %}
+      {% if i.reading.limitation %}<h4>主要限制</h4><p>{{ i.reading.limitation }}</p>{% endif %}
+      {% if i.reading.next_step %}<h4>可驗證的下一步（系統推測）</h4><p>{{ i.reading.next_step }}</p>{% endif %}
+      {% for e in i.reading.evidence %}<blockquote><span lang="en">{{ e.quote }}</span></blockquote>{% endfor %}
+      {% if i.reading.closest %}<h4>最接近的研究</h4>{% for r in i.reading.closest %}<p><span lang="en">{{ r.paper.title | plain_title }}</span><br>{{ r.difference }}</p>{% endfor %}{% endif %}
+    </details>
+    {% endif %}
+    {% if not i.analysis and i.state.reading_state == "later" and not i.classic and i.paper.abstract and not i.withdrawn %}<p class="scope">還沒有中文分析，之後的每日流程會在額度足夠時補上。</p>{% endif %}
     {% if i.picks %}<p>推薦紀錄：{% for r in i.picks %}<a href="/runs/{{ r.run_id }}">{{ r.created_at | local_time }}</a>{% if not loop.last %}、{% endif %}{% endfor %}</p>{% endif %}
     <p class="abstract" lang="en">{{ i.paper.abstract or "（沒有摘要）" }}</p>
     <div class="links">{{ p.links(i.paper) }}</div>

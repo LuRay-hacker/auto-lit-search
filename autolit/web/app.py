@@ -118,7 +118,7 @@ def _reading(db: Database, run: Any, rec: Any) -> dict[str, Any] | None:
     )
     if row is None:
         return None
-    return _notes(db, json.loads(row["result"]))
+    return library.notes(db, json.loads(row["result"]))
 
 
 def _late_reading(db: Database, rec: Any) -> dict[str, Any] | None:
@@ -147,19 +147,6 @@ def _missing(db: Database, imported: set[int]) -> list[Paper]:
     )
     papers = [get_paper(db, row["paper_id"]) for row in rows]
     return [p for p in papers if p and _pdf_state(p, imported) == "needed"]
-
-
-def _notes(db: Database, notes: dict[str, Any]) -> dict[str, Any]:
-    closest = [
-        {"paper": paper, "difference": item["difference_zh"]}
-        for item in notes.get("closest", [])
-        if (paper := get_paper(db, item["paper_id"]))
-    ]
-    return {
-        "closest": closest,
-        "limitation": notes.get("limitation_zh"),
-        "next_step": notes.get("next_step_zh"),
-    }
 
 
 def _ranked_label(params: str | None) -> str:
@@ -232,7 +219,7 @@ def _cards(db: Database, run: dict[str, Any], imported: set[int]) -> list[dict[s
                 "pdf": _pdf_state(paper, imported) if not reading and not late else None,
                 "state": feedback.state(db, paper.id),
                 "expert": feedback.state(db, paper.id, "expert"),
-                "reading": _notes(db, late) if late else reading,
+                "reading": library.notes(db, late) if late else reading,
             }
         )
     return cards

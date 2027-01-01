@@ -449,3 +449,27 @@ def test_classics_have_their_own_tab(client, db, settings):
     assert "已評估 0 / 1 篇" in old and "不列入評估" not in old
     assert shown(client, "q=classic") == [classic]
     assert "只供查閱" in client.get(f"/activity/papers/{classic}").text
+
+
+def test_full_reading_is_shown_with_who_read_it(client, db):
+    run_id = seed_demo(db)
+    paper_id, other = (
+        r["paper_id"] for r in db.all("SELECT paper_id FROM recommendations LIMIT 2")
+    )
+    assert run_id and "讀過全文的分析" not in client.get("/library").text
+    result = {
+        "reason_zh": "白話\n全文說明做了什麼\n推測",
+        "evidence": [{"quote": "an exact sentence", "source": "fulltext"}],
+        "limitation_zh": "只測了一種模型",
+        "next_step_zh": "比較兩種寫入方式",
+        "closest": [{"paper_id": other, "difference_zh": "評估情境不同"}],
+    }
+    db.execute(
+        "INSERT INTO evaluations (paper_id, stage, provider, model, prompt_version, result) "
+        "VALUES (?, 'deep', 'claude', 'm', 'v', ?)",
+        (paper_id, json.dumps(result)),
+    )
+    text = client.get("/library").text
+    assert text.count("讀過全文的分析（由 Claude 閱讀）") == 1
+    for shown in ("全文說明做了什麼", "只測了一種模型", "比較兩種寫入方式", "評估情境不同"):
+        assert shown in text

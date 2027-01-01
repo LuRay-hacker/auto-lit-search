@@ -33,9 +33,9 @@ from autolit.core.day import day_of, day_start
 from autolit.iterate import audit, expert
 from autolit.ranking import abstract_eval, deep_eval, embedding
 from autolit.web import feedback, library
+from autolit.web.library import AIS
 from autolit.web.status import CODES, STEPS
 
-AIS = {"codex": "ChatGPT", "antigravity": "Gemini", "ollama": "本地模型"}
 LOCAL = "本地模型"
 PURPOSES = {
     "abstract": "評估摘要",
