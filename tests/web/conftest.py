@@ -46,8 +46,9 @@ def seed_demo(db: Database, *, depth: str = "abstract") -> int:
                 venue="示範會議" if status is PubStatus.PUBLISHED else None,
                 year=2026,
                 pub_status=status,
-                # 剛發表的才算新論文，會出現在首頁。元旦會被當成只知道年份，所以用前一天。
-                published_at=date.today() - timedelta(days=1)
+                # 剛發表的才算新論文，會出現在首頁。元旦會被當成只知道年份，所以要避開。
+                published_at=date.today()
+                - timedelta(days=2 if f"{date.today():%m%d}" == "0102" else 1)
                 if status is PubStatus.PUBLISHED
                 else None,
                 landing_url=f"https://example.org/{i}",

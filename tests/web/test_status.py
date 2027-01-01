@@ -219,3 +219,13 @@ def test_every_step_has_a_chinese_name():
     from autolit.web import status
 
     assert set(STEPS) <= status.STEPS.keys()
+
+
+def test_audit_counts_are_numbers(client, db):
+    seed_demo(db)
+    papers = [row["id"] for row in db.all("SELECT id FROM papers LIMIT 3")]
+    for paper_id in papers:
+        db.execute("INSERT INTO paper_audits (paper_id, verdict) VALUES (?, 'clear')", (paper_id,))
+    flow(db)
+    html = client.get("/").text
+    assert "未見造假跡象 3 篇" in html and "built-in" not in html
