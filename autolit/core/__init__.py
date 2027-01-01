@@ -12,6 +12,9 @@ from autolit.core.llm import (
 )
 from autolit.core.models import FetchReport, Paper, PubStatus
 from autolit.core.papers import (
+    CLASSIC,
+    NOT_CLASSIC,
+    classic_papers,
     excluded_papers,
     get_paper,
     get_papers,
@@ -31,6 +34,8 @@ from autolit.core.settings import Settings, load_settings
 from autolit.core.text import quote_in_text
 
 __all__ = [
+    "CLASSIC",
+    "NOT_CLASSIC",
     "Database",
     "FetchReport",
     "LLMError",
@@ -45,6 +50,7 @@ __all__ = [
     "RankerParams",
     "RankerVersion",
     "Settings",
+    "classic_papers",
     "complete_and_log",
     "excluded_papers",
     "final_scores",

@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from autolit.core import (
+    NOT_CLASSIC,
     Database,
     LLMError,
     LLMProvider,
@@ -175,7 +176,7 @@ def pending(db: Database, *, new_only: bool = False) -> dict[str, list[int]]:
     rows = db.all(
         "SELECT p.id, p.pub_status, p.venue, p.pub_evidence, p.doi, p.landing_url, "
         "a.basis AS done FROM papers p LEFT JOIN venue_audits a ON a.paper_id = p.id "
-        "WHERE p.backlog = 0 OR NOT ? ORDER BY p.backlog, p.id",
+        f"WHERE (p.backlog = 0 OR NOT ?) AND {NOT_CLASSIC} ORDER BY p.backlog, p.id",
         (int(new_only),),
     )
     groups: dict[str, list[int]] = {}
@@ -210,7 +211,7 @@ def review(db: Database, settings: Settings, *, new_only: bool = False) -> dict[
 def unread(db: Database, *, new_only: bool = False) -> list[int]:
     """還沒審核內容的論文。新論文在前，越新收錄的越先審。"""
     rows = db.all(
-        "SELECT id FROM papers p WHERE (backlog = 0 OR NOT ?) "
+        f"SELECT id FROM papers p WHERE (backlog = 0 OR NOT ?) AND {NOT_CLASSIC} "
         "AND NOT EXISTS (SELECT 1 FROM paper_audits a WHERE a.paper_id = p.id) "
         "ORDER BY backlog, id DESC",
         (int(new_only),),

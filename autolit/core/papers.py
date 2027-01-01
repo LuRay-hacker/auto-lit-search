@@ -16,6 +16,10 @@ _IDS = ("doi", "arxiv_id", "acl_id", "openalex_id")
 _FIELDS = tuple(name for name in Paper.model_fields if name != "id")
 # 收錄時發布未滿這麼多天算新論文。
 _FRESH = timedelta(days=30)
+# 經典論文在 paper_sources 的來源代碼，見 sources/classics.py。
+CLASSIC = "classic"
+# 排除經典論文的條件，papers 的別名是 p。
+NOT_CLASSIC = f"p.id NOT IN (SELECT paper_id FROM paper_sources WHERE source = '{CLASSIC}')"
 _CHILDREN = (
     "paper_sources", "embeddings", "run_candidates", "evaluations",
     "recommendations", "feedback", "calibration_items", "proposal_matches",
@@ -58,9 +62,15 @@ def predatory_papers(db: Database) -> set[int]:
     return {row["paper_id"] for row in rows}
 
 
+def classic_papers(db: Database) -> set[int]:
+    """經典論文，只供查閱。"""
+    rows = db.all("SELECT paper_id FROM paper_sources WHERE source = ?", (CLASSIC,))
+    return {row["paper_id"] for row in rows}
+
+
 def excluded_papers(db: Database) -> set[int]:
-    """不推薦、也不再花額度評估的論文：已撤回，或審核員判定要避開的。"""
-    return withdrawn_papers(db) | predatory_papers(db)
+    """不推薦、也不花額度評估的論文：已撤回、審核員判定要避開的，以及只供查閱的經典論文。"""
+    return withdrawn_papers(db) | predatory_papers(db) | classic_papers(db)
 
 
 def _find_matches(db: Database, paper: Paper) -> list[Paper]:
@@ -229,7 +239,10 @@ def upsert_paper(
 
 
 __all__ = [
+    "CLASSIC",
+    "NOT_CLASSIC",
     "PubStatus",
+    "classic_papers",
     "excluded_papers",
     "get_paper",
     "get_papers",

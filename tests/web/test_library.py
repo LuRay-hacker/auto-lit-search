@@ -417,3 +417,35 @@ def test_applied_conditions_stay_visible_when_the_form_is_collapsed(client, db):
         assert text in applied
     custom = client.get("/library?since=2020-01-01").text
     assert "2020-01-01 到 現在" in custom.split("已套用：")[1]
+
+
+def test_classics_have_their_own_tab(client, db, settings):
+    from autolit.sources import classics
+
+    seed_demo(db)
+    make_old(db, 1)
+    item = classics.Classic(
+        key="1706.00001",
+        topic="示範主題",
+        why_zh="示範用的說明",
+        cited_here=12,
+        paper=Paper(
+            title="[示範] A classic paper",
+            authors=["Demo Author"],
+            venue="NeurIPS 2017",
+            year=2017,
+            pub_status=PubStatus.PUBLISHED,
+        ),
+    )
+    classics.add(db, [item])
+    classic = db.one("SELECT max(id) FROM papers")[0]
+    html = client.get("/library?list=classic").text
+    assert shown(client, "list=classic") == [classic]
+    assert "示範用的說明" in html and "12 篇引用它" in html and "示範主題" in html
+    assert "只知道年份）" not in html and "尚未審核" not in html and "尚未評估" not in html
+    # 不算進舊論文的評估進度，全部論文仍找得到。
+    old = client.get("/library?list=old").text
+    assert shown(client, "list=old") == [1]
+    assert "已評估 0 / 1 篇" in old and "不列入評估" not in old
+    assert shown(client, "q=classic") == [classic]
+    assert "只供查閱" in client.get(f"/activity/papers/{classic}").text

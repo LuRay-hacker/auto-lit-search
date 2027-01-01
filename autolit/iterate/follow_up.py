@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from autolit.core import (
+    NOT_CLASSIC,
     Database,
     LLMProvider,
     Settings,
@@ -130,7 +131,11 @@ def _closest(
     """每個方向最接近、還沒判定過的論文，以（提案, 論文, 相似度）表示。各方向平分名額。"""
     if not proposals:
         return []
-    rows = db.all("SELECT id, title FROM papers WHERE coalesce(abstract, '') <> '' ORDER BY id")
+    # 經典論文早於所有提案，不可能是後續研究。
+    rows = db.all(
+        "SELECT id, title FROM papers p WHERE coalesce(abstract, '') <> '' "
+        f"AND {NOT_CLASSIC} ORDER BY id"
+    )
     ids = [row["id"] for row in rows]
     keys = {row["id"]: title_key(row["title"]) for row in rows}
     vectors = embedding.paper_vectors(db, settings, ids)

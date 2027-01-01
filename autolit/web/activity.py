@@ -20,7 +20,14 @@ from typing import Any
 
 import numpy as np
 
-from autolit.core import Database, Settings, get_paper, get_papers, withdrawn_papers
+from autolit.core import (
+    Database,
+    Settings,
+    classic_papers,
+    get_paper,
+    get_papers,
+    withdrawn_papers,
+)
 from autolit.core.activity import EVENTS, KEEP_DAYS
 from autolit.core.day import day_of, day_start
 from autolit.iterate import audit, expert
@@ -51,6 +58,7 @@ RUNS = {"daily": "每日流程", "weekly": "每週流程"}
 SOURCES = {
     "arxiv": "arXiv", "openalex": "OpenAlex", "acl": "ACL Anthology", "paperlists": "會議論文名單",
     "jmlr": "JMLR", "eccv": "ECCV", "ecir": "ECIR", "manual": "手動匯入",
+    "classic": "經典論文清單",
 }  # fmt: skip
 # 模型回覆的欄位名稱。
 FIELDS = {
@@ -909,6 +917,8 @@ def _collected(db: Database, paper_id: int) -> dict[str, Any]:
     area = "放進舊論文庫" if row["backlog"] else "當作新論文處理"
     if db.one("SELECT 1 FROM coverage_papers WHERE paper_id = ?", (paper_id,)):
         area = f"關鍵字沒有收到，由每週的漏抓檢查補進，{area}"
+    if paper_id in classic_papers(db):
+        area = "這是經典論文，只供查閱，不評分也不進每日推薦"
     return {
         "at": _moment(row["created_at"]),
         "who": "一般程式",

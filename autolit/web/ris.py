@@ -8,7 +8,12 @@ from typing import Literal
 
 from autolit.core import Paper, PubStatus
 
-_JOURNAL = re.compile(r"\b(journal|transactions|letters|review|TACL|TOIS|TKDE|JMLR|TMLR)\b", re.I)
+_JOURNAL = re.compile(
+    r"\b(journal|transactions|letters|review|TACL|TOIS|TKDE|JMLR|TMLR|TPAMI)\b"
+    r"|^(Nature|Machine Learning|Neural Computation|Neurocomputing|Proceedings of the IEEE"
+    r"|Communications of the ACM|Computer Networks|Foundations and Trends|IPM)\b",
+    re.I,
+)
 
 
 def kind(paper: Paper) -> Literal["preprint", "journal", "conference"]:

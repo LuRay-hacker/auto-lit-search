@@ -13,6 +13,8 @@ from urllib.parse import unquote
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autolit.core import (
+    CLASSIC,
+    NOT_CLASSIC,
     Database,
     PubStatus,
     Settings,
@@ -29,6 +31,8 @@ from autolit.web import feedback
 
 PAGE_SIZE = 50
 PICKS_SIZE = 100
+# 經典論文篇數不多，放在同一頁。
+CLASSICS_SIZE = 200
 # 新穎與延伸空間都達到這個分數才是「優先看」，其中一項較低的是「值得看」。
 FIRST_EACH = 9
 TIERS = {
@@ -104,7 +108,7 @@ _READING = (
 )
 
 
-_DEFAULT_SORT = {"picks": "topic", "pending": "topic", "full": "rank"}
+_DEFAULT_SORT = {"picks": "topic", "pending": "topic", "full": "rank", "classic": "topic"}
 
 
 class Filters(BaseModel):
@@ -122,7 +126,7 @@ class Filters(BaseModel):
     # 只知道年份、無法確定是否在日期範圍內的論文也列出。
     loose: Literal["", "1"] = ""
     sort: Literal["", "new", "old", "rank", "match", "topic"] = ""
-    list: Literal["", "picks", "pending", "old", "new", "full", "later", "read"] = ""
+    list: Literal["", "picks", "pending", "old", "classic", "new", "full", "later", "read"] = ""
     # 只看這幾次執行（list 是 full 時使用），以逗號分隔。
     runs: str = Field("", pattern=r"^(\d{1,9}(,\d{1,9}){0,19})?$")
     page: int = 1
@@ -214,7 +218,9 @@ def _where(filters: Filters) -> tuple[str, dict[str, Any]]:
         exists = "EXISTS (SELECT 1 FROM recommendations r WHERE r.paper_id = p.id)"
         clauses.append(exists if filters.recommended == "yes" else f"NOT {exists}")
     if filters.list in ("picks", "pending", "old"):
-        clauses.append("p.backlog = 1")
+        clauses.append(f"p.backlog = 1 AND {NOT_CLASSIC}")
+    elif filters.list == "classic":
+        clauses.append(f"NOT ({NOT_CLASSIC})")
     elif filters.list == "new":
         clauses.append("p.backlog = 0")
     elif filters.list == "full":
@@ -257,8 +263,16 @@ _TOPIC = (
 _NEWEST = "coalesce(p.published_at, p.year || '-00') DESC, p.id DESC"
 
 
+_PLACE = (
+    "(SELECT json_extract(s.raw, '$.place') FROM paper_sources s "
+    f"WHERE s.source = '{CLASSIC}' AND s.paper_id = p.id)"
+)
+
+
 def _order(filters: Filters, has_words: bool) -> str:
     """還沒評估的論文沒有分數，一律排在後面。"""
+    if filters.list == "classic" and filters.sort == "topic":
+        return _PLACE
     if filters.sort == "old":
         return "coalesce(p.published_at, p.year || '-99'), p.id"
     if filters.sort == "topic":
@@ -307,6 +321,8 @@ def search(db: Database, filters: Filters, settings: Settings) -> dict[str, Any]
     clause, values = where()
     total = count()
     size = PICKS_SIZE if filters.list in _JUDGED else PAGE_SIZE
+    if filters.list == "classic":
+        size = CLASSICS_SIZE
     pages = max(1, -(-total // size))
     page = min(max(filters.page, 1), pages)
     by_words = filters.sort == "match" and bool(values.get("fts"))
@@ -353,6 +369,14 @@ def found_by_check(db: Database, paper_id: int) -> bool:
     return db.one("SELECT 1 FROM coverage_papers WHERE paper_id = ?", (paper_id,)) is not None
 
 
+def classic(db: Database, paper_id: int) -> dict[str, Any] | None:
+    """經典論文的主題與說明，不是經典時回傳 None。"""
+    row = db.one(
+        "SELECT raw FROM paper_sources WHERE source = ? AND paper_id = ?", (CLASSIC, paper_id)
+    )
+    return json.loads(row["raw"]) if row else None
+
+
 def audited(db: Database, paper_id: int) -> list[dict[str, Any]]:
     """來源與論文本身的審核結果，以及顯示用的文字與樣式。"""
     out = []
@@ -385,7 +409,8 @@ def progress(db: Database, backlog: dict[str, Any] | None) -> dict[str, Any]:
         "SELECT p.id, EXISTS (SELECT 1 FROM evaluations e "
         "WHERE e.paper_id = p.id AND e.stage = 'abstract') AS done, "
         "coalesce(p.abstract, '') = '' OR EXISTS (SELECT 1 FROM evaluation_failures x "
-        "WHERE x.paper_id = p.id AND x.tries >= ?) AS empty FROM papers p WHERE p.backlog = 1",
+        "WHERE x.paper_id = p.id AND x.tries >= ?) AS empty "
+        f"FROM papers p WHERE p.backlog = 1 AND {NOT_CLASSIC}",
         (_MAX_TRIES,),
     )
     excluded = excluded_papers(db)
@@ -411,7 +436,9 @@ def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[s
         (paper_id,),
     )
     result = json.loads(row["result"]) if row["result"] else None
+    known = classic(db, paper_id)
     return {
+        "classic": known,
         "paper": paper,
         # 三行：白話說明、論文做了什麼、系統推測。較早的評估只有一行。
         "analysis": result["reason_zh"].split("\n") if result else None,
@@ -420,15 +447,19 @@ def _item(db: Database, settings: Settings, row: Any, withdrawn: bool) -> dict[s
         "extension": row["extension"],
         "relevance": row["relevance"],
         "tier": row["tier"] if result else None,
-        "topic": TOPICS.get(result.get("topic"), TOPICS["other"]) if result else None,
+        "topic": known["topic"]
+        if known
+        else TOPICS.get(result.get("topic"), TOPICS["other"])
+        if result
+        else None,
         "withdrawn": withdrawn,
-        "audit": audited(db, paper.id),
+        "audit": [] if known else audited(db, paper.id),
         "added": found_by_check(db, paper.id),
         "state": own,
         "expert": expert,
         "picks": picks,
         "standing": None
-        if picks
+        if picks or known
         else _standing(db, settings, paper, result, own, expert, withdrawn),
     }
 

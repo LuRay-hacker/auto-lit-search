@@ -194,6 +194,32 @@ def _continue_audit(settings: Settings) -> None:
         typer.echo(f"--- {datetime.now():%Y-%m-%d %H:%M:%S} 審核了 {count} 筆來源與論文")
 
 
+@app.command("classics")
+def classic_papers(
+    action: Annotated[Literal["status", "add", "remove"], typer.Argument()] = "status",
+) -> None:
+    """查看經典論文，依 data/classics.json 加入，或整批移除。"""
+    from autolit.sources import classics
+
+    settings = load_settings()
+    with open_db(settings) as db:
+        if action == "add":
+            counts = classics.add(db, classics.load(classics.list_path(settings)))
+            typer.echo(
+                f"新增 {counts['inserted']} 篇，已有的 {counts['updated'] + counts['unchanged']} 篇"
+            )
+        elif action == "remove":
+            counts = classics.remove(db)
+            typer.echo(
+                f"刪除 {counts['deleted']} 篇，只拿掉標記 {counts['untagged']} 篇，"
+                f"你標記過而保留 {counts['kept']} 篇"
+            )
+        topics = classics.by_topic(db)
+    typer.echo(f"經典論文共 {sum(topics.values())} 篇")
+    for topic, count in topics.items():
+        typer.echo(f"  {topic}：{count}")
+
+
 def _notify(settings: Settings, mode: str) -> None:
     """通知失敗不影響流程結果。"""
     from autolit.iterate import notify

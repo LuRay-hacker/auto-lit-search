@@ -458,7 +458,7 @@ def create_app(settings: Settings) -> FastAPI:
             filters = library.Filters.model_validate(dict(request.query_params))
         except ValidationError as exc:
             raise HTTPException(404, "篩選條件不正確") from exc
-        in_old = filters.list in ("picks", "pending", "old")
+        in_old = filters.list in ("picks", "pending", "old", "classic")
         health = status.overview(db) if in_old else {}
         chosen = {k: v for k, v in filters.model_dump().items() if v and k != "page"}
         if filters.range:
@@ -489,7 +489,9 @@ def create_app(settings: Settings) -> FastAPI:
             pick_score=settings.backlog.min_quality,
             options=library.options(db),
             result=found,
-            progress=library.progress(db, health["backlog"]) if in_old else None,
+            progress=library.progress(db, health["backlog"])
+            if in_old and filters.list != "classic"
+            else None,
             filtered=bool(chosen.keys() - {"list", "sort", "runs"}),
             link=lambda **change: (
                 "/library?" + urlencode({k: v for k, v in {**chosen, **change}.items() if v})
