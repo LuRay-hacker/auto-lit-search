@@ -68,7 +68,7 @@ class Backlog(_Section):
     daily: int = Field(ge=0)
     batch: int = Field(gt=0)
     min_quality: int = Field(ge=0, le=20)
-    judge: int = Field(ge=0)
+    judge: int | None = Field(None, ge=0)
     # 盡快看完：除了每天的新論文，其餘額度都用來看舊論文。看完後自動恢復平常的分配。
     fast: bool = False
 

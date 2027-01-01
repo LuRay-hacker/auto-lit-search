@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -274,3 +275,25 @@ def test_running_out_during_a_call(codex_llm, monkeypatch, message, left, code):
     with pytest.raises(LLMError) as caught:
         codex_llm.complete_json("p", SCHEMA)
     assert caught.value.code == code
+
+
+def test_gemini_week_can_be_used_up_but_not_five_hours(settings, monkeypatch):
+    groups = [
+        {
+            "name": "Gemini",
+            "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.01},
+                {"window": "five_hour", "remaining_fraction": 0.5},
+            ],
+        }
+    ]
+    reply = json.dumps({"command": {"data": {"groups": groups}}})
+    monkeypatch.setattr(antigravity, "find_agy", lambda: Path("agy"))
+    monkeypatch.setattr(antigravity, "run", lambda *a, **k: (0, reply, ""))
+    provider = antigravity.AntigravityProvider(settings)
+    assert [w.stop for w in provider.quota()] == [0.0, 0.1]
+    provider._quota.check()
+    groups[0]["buckets"][0]["remaining_fraction"] = 0.0
+    reply = json.dumps({"command": {"data": {"groups": groups}}})
+    with pytest.raises(QuotaExhausted):
+        antigravity.AntigravityProvider(settings)._quota.check()

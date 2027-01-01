@@ -176,11 +176,30 @@ def judge_new(db: Database, settings: Settings, llm: LLMProvider, run_id: int) -
     )
 
 
+# 一次最多判斷幾篇舊論文，約 10 分鐘，其餘由下一次排程檢查接著做，不會長時間占住執行鎖。
+_PICKS_BATCH = 120
+
+
 def judge_backlog(
     db: Database, settings: Settings, llm: LLMProvider, *, least: int = 1
 ) -> dict[str, Any]:
     """判斷評分達到精選門檻的舊論文。額度不足時順延。待判斷的少於 least 篇時先累積。"""
-    from autolit.ranking import backlog, budget
+    from autolit.ranking import budget
+
+    todo = picks_today(db, settings)
+    if len(todo) < least:
+        return {"judged": 0, "worth_reading": 0, "asked": 0}
+    limit = budget.bulk_limit(db, llm, min(len(todo), _PICKS_BATCH), budget.EXPERT_COST)
+    return judge_and_save(db, settings, llm, get_papers(db, todo[:limit]), "backlog")
+
+
+def picks_today(db: Database, settings: Settings) -> list[int]:
+    """今天還要請專家判斷的舊論文。有設定每天的上限時不超過它。"""
+    from autolit.ranking import backlog
+
+    todo = backlog.to_judge(db, settings)
+    if settings.backlog.judge is None:
+        return todo
 
     today = f"{day_start(datetime.now(UTC)).astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
     done = db.one(
@@ -188,12 +207,7 @@ def judge_backlog(
         "WHERE m.purpose = 'backlog' AND f.created_at >= ?",
         (today,),
     )[0]
-    most = max(settings.backlog.judge, budget.FAST_JUDGE if settings.backlog.fast else 0)
-    todo = backlog.to_judge(db, settings)[: max(0, most - done)]
-    if len(todo) < least:
-        return {"judged": 0, "worth_reading": 0, "asked": 0}
-    limit = budget.within_quota(llm, len(todo), budget.EXPERT_COST)
-    return judge_and_save(db, settings, llm, get_papers(db, todo[:limit]), "backlog")
+    return todo[: max(0, settings.backlog.judge - done)]
 
 
 def judge_and_save(

@@ -7,12 +7,13 @@ import pytest
 
 from autolit import llm, sources
 from autolit.core import LLMError, Paper, PubStatus, QuotaExhausted, excluded_papers, upsert_paper
+from autolit.core.day import day_start
 from autolit.core.llm import FakeProvider
 from autolit.core.settings import LLM
 from autolit.iterate import audit, weekly
 from autolit.llm import antigravity
 from autolit.llm.quota import QuotaWindow
-from autolit.ranking import prefilter
+from autolit.ranking import budget, prefilter
 
 ABSTRACT = "We study how counterfeit consciousness improves retrieval in long documents."
 
@@ -43,7 +44,7 @@ class Auditor(FakeProvider):
         self.asked, self.papers, self.left = [], papers or {}, left
 
     def quota(self):
-        return [QuotaWindow(name="Gemini 每週", remaining=self.left)]
+        return [QuotaWindow(name="Gemini 每週", remaining=self.left, stop=0.0)]
 
     def answer(self, prompt):
         items = json.loads(prompt[prompt.rindex("\n[") :])
@@ -140,16 +141,52 @@ def test_auditor_is_told_the_date_so_new_model_names_are_not_suspicious(db, sett
 def test_old_papers_leave_quota_for_new_ones(db, settings, use):
     new, old = add(db, 1), add(db, 2)
     db.execute("UPDATE papers SET backlog = 1 WHERE id = ?", (old,))
-    use(Auditor(left=0.2))
+    done_today(db)
+    use(Auditor(left=0.0))
     before, audit._PAPERS_BATCH = audit._PAPERS_BATCH, 1
     try:
         audit.review(db, settings)
         assert set(verdicts(db, "paper_audits")) == {new}
-        use(Auditor(left=0.9))
+        use(Auditor(left=0.01))
         audit.review(db, settings)
     finally:
         audit._PAPERS_BATCH = before
     assert set(verdicts(db, "paper_audits")) == {new, old}
+
+
+def done_today(db):
+    db.execute("INSERT INTO runs (kind, status) VALUES ('daily', 'done')")
+
+
+@pytest.mark.parametrize(
+    "left, days, short, hours, done, count",
+    [
+        (0.29, 2.6, 1.0, 5, True, 2000),  # 週日晚上重置，先留兩天的每日流程
+        (0.03, 2.6, 1.0, 5, True, 0),
+        (0.29, 2.6, 1.0, 5, False, 1884),  # 今天的還沒做完，再多留一天
+        (0.05, 0.1, 1.0, 1, True, 384),  # 下次流程前就重置，可以全部用完
+        (0.9, 6.0, 0.4, 30, True, 25),  # 5 小時額度在下次流程前不會重置，留一次的份
+        (0.9, 6.0, 0.4, 1, True, 150),
+    ],
+)
+def test_bulk_work_leaves_quota_for_the_daily_run(
+    db, settings, left, days, short, hours, done, count
+):
+    now = day_start() + timedelta(hours=3)
+    if done:
+        db.execute(
+            "INSERT INTO runs (kind, status, started_at) VALUES ('daily', 'done', ?)",
+            (f"{now - timedelta(hours=2):%Y-%m-%dT%H:%M:%SZ}",),
+        )
+    model = FakeProvider({})
+    model.quota = lambda: [
+        QuotaWindow(
+            name="Gemini 每週", remaining=left, resets_at=now + timedelta(days=days), stop=0.0
+        ),
+        QuotaWindow(name="Gemini 5 小時", remaining=short, resets_at=now + timedelta(hours=hours)),
+    ]
+    cost = {"每週": 0.00013, "5 小時": 0.002 if short < 1 else 0.0001}
+    assert budget.bulk_limit(db, model, 9999, cost, now) == count
 
 
 def test_schedule_resumes_after_a_failure_without_hammering(db, settings, use):

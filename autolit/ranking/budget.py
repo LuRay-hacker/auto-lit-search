@@ -17,10 +17,12 @@ WEEKLY_CAP = 0.5
 # 可能含其他用量；5 篇全文約用掉每週 2%、5 小時 11%。
 DEEP_COST = {"5 小時": 0.03, "每週": 0.0045}
 ABSTRACT_COST = {"5 小時": 0.002, "每週": 0.0003}
-EXPERT_COST = {"5 小時": 0.001, "每週": 0.0003}
-# 全速時每天請專家判斷的舊論文上限。實際篇數仍依 Gemini 的剩餘額度縮減。
-FAST_JUDGE = 150
-
+# 2026-12-30 實測 170 篇專家判斷約用掉 Gemini 每週 2.2%，12-31 起約 5,200 篇論文審核約 63%。
+# 5 小時的用量約是每週的 16 倍。
+EXPERT_COST = {"5 小時": 0.002, "每週": 0.00015}
+AUDIT_COST = {"5 小時": 0.002, "每週": 0.00013}
+# 每日流程（審新論文、判斷當天推薦）一天要用的 Gemini 額度，比實測的約 0.8% 多留一些。
+GEMINI_DAILY = {"5 小時": 0.25, "每週": 0.015}
 
 # 重置後幾天內，也參考上一週的用量。
 _EARLY = 3
@@ -51,6 +53,39 @@ def within_quota(
             # 平均分給重置前的每一天，避免前幾天就用完。
             spare /= max(1, (window.resets_at - datetime.now(UTC)).total_seconds() / 86400)
         spare -= (reserved or {}).get(name, 0)
+        wanted = min(wanted, max(0, int(spare / cost[name] + 1e-9)))
+    return wanted
+
+
+def bulk_limit(
+    db: Database,
+    llm: LLMProvider,
+    wanted: int,
+    cost: dict[str, float],
+    now: datetime | None = None,
+) -> int:
+    """審核舊論文等大量工作現在還能做幾篇。每週額度可以用完，但先留下重置前每日流程要用的。
+
+    5 小時額度在下一次每日流程前不會重置時，也先留一次的份。查不到額度時不縮減，由模型層決定。
+    """
+    now = now or datetime.now(UTC)
+    try:
+        windows = llm.quota() if hasattr(llm, "quota") else []
+    except LLMError:
+        return wanted
+    done = db.one("SELECT max(started_at) FROM runs WHERE kind = 'daily' AND status = 'done'")[0]
+    pending = not done or datetime.fromisoformat(done) < day_start(now)
+    tomorrow = day_start(now) + timedelta(days=1)
+    for window in windows:
+        name = next((name for name in cost if name in window.name), None)
+        if name is None:
+            continue
+        runs = int(pending)
+        if window.resets_at:
+            runs += max(0, math.ceil((window.resets_at - tomorrow).total_seconds() / 86400))
+        if name == "5 小時":
+            runs = min(runs, 1)
+        spare = window.remaining - window.stop - runs * GEMINI_DAILY[name]
         wanted = min(wanted, max(0, int(spare / cost[name] + 1e-9)))
     return wanted
 

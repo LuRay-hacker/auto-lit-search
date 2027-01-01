@@ -415,5 +415,5 @@ def test_applied_conditions_stay_visible_when_the_form_is_collapsed(client, db):
     applied = html.split("已套用：")[1].split("</p>")[0]
     for text in ("搜尋「graph」", "近三個月", "沒推薦過", "排序：", "清除條件"):
         assert text in applied
-    custom = client.get("/library?since=2026-01-01").text
-    assert "2026-01-01 到 現在" in custom.split("已套用：")[1]
+    custom = client.get("/library?since=2020-01-01").text
+    assert "2020-01-01 到 現在" in custom.split("已套用：")[1]

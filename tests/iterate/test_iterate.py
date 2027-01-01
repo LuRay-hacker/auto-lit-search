@@ -1103,6 +1103,40 @@ def test_backlog_continues_in_batches_during_the_day(settings, flow, monkeypatch
     assert _noted_backlog(settings) == ["start", "end"] * 3
 
 
+def test_picks_are_judged_after_the_abstracts_are_done(settings, flow, monkeypatch):
+    flow["fail"] = False
+    monkeypatch.setattr(weekly, "ready", lambda settings: True)
+    monkeypatch.setattr(backlog, "waiting", lambda *a: [])
+    left, windows = list(range(40)), []
+    model = FakeProvider({})
+    model.quota = lambda: windows
+    monkeypatch.setattr(expert, "choose", lambda *a, **k: model)
+    monkeypatch.setattr(expert, "picks_today", lambda *a: left)
+    monkeypatch.setattr(backlog, "to_judge", lambda *a: left)
+
+    def judge(*args, **kwargs):
+        left.clear()
+        return {"judged": 40}
+
+    iterate.run_weekly(settings, "daily")
+    monkeypatch.setattr(expert, "judge_backlog", judge)
+    now = datetime.now(UTC) + timedelta(hours=1)
+    left[:] = range(40)
+    windows[:] = [QuotaWindow(name="Gemini 每週", remaining=0.0, stop=0.0)]
+    assert iterate.continue_backlog(settings, now=now) is None and len(left) == 40  # 等額度重置
+    windows[:] = [QuotaWindow(name="Gemini 每週", remaining=0.5, stop=0.0)]
+    with open_db(settings) as db:
+        db.execute("DELETE FROM llm_calls")
+        db.execute(
+            "INSERT INTO llm_calls (provider, purpose, ok, seconds, created_at) "
+            "VALUES ('antigravity', 'expert', 0, 1, ?)",
+            (f"{now:%Y-%m-%dT%H:%M:%SZ}",),
+        )
+    assert iterate.continue_backlog(settings, now=now) is None and len(left) == 40  # 剛失敗過
+    iterate.continue_backlog(settings, now=now + timedelta(hours=1))
+    assert not left
+
+
 def test_fast_backlog_keeps_going_until_the_quota_runs_out(settings, flow, monkeypatch):
     flow["fail"] = False
     settings.backlog.fast = True
@@ -1183,7 +1217,7 @@ def test_proposals_prefer_new_papers(db):
 
 
 def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
-    settings.backlog.min_quality = 18
+    settings.backlog.min_quality, settings.backlog.judge = 18, 30
     ids = add_papers(db, 40)
     db.execute("UPDATE papers SET backlog = 1")
     settings.llm.primary = "codex"
@@ -1219,8 +1253,12 @@ def test_old_papers_need_a_high_score_and_the_expert(db, settings, monkeypatch):
         }
 
     model = FakeProvider(verdict)
-    model.quota = lambda: [QuotaWindow(name="Gemini 5 小時", remaining=0.212)]
-    assert expert.judge_backlog(db, settings, model)["judged"] == 12  # 保留額度給使用者
+    model.quota = lambda: [QuotaWindow(name="Gemini 5 小時", remaining=0.1245)]
+    assert (
+        expert.judge_backlog(db, settings, model)["judged"] == 0
+    )  # 今天的每日流程還沒做完，先留給它
+    db.execute("INSERT INTO runs (kind, status) VALUES ('daily', 'done')")
+    assert expert.judge_backlog(db, settings, model)["judged"] == 12  # 停止線以上都能用
     model.quota = lambda: []
     assert expert.judge_backlog(db, settings, model)["judged"] == 18  # 每天最多 30 篇
     assert expert.judge_backlog(db, settings, model)["judged"] == 0

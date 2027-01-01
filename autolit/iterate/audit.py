@@ -48,8 +48,6 @@ PAPER_LABELS = {
 _BATCH = 15
 # 實測一次 80 篇和 40 篇同樣準確，每篇少用約四分之一的額度。取 60 篇，離呼叫逾時還有餘裕。
 _PAPERS_BATCH = 60
-# 舊論文量大，Gemini 每週額度剩這麼多就先停，留給每天的新論文與 AI 專家。
-_RESERVE = 0.3
 # 連續審這麼久就先停，其餘由下一次排程檢查接著做。
 _SECONDS = 600
 # 失敗後隔多久才再試。
@@ -246,12 +244,14 @@ def _review_papers(
 
 
 def _affordable(db: Database, model: LLMProvider, papers: list[Paper]) -> bool:
-    """這批有新論文就照常審。全是舊論文時，每週額度要高於保留量。"""
+    """這批有新論文就照常審。全是舊論文時，先留下重置前每日流程要用的額度。"""
+    from autolit.ranking import budget
+
     ids = json.dumps([p.id for p in papers])
     old = "SELECT min(backlog) FROM papers WHERE id IN (SELECT value FROM json_each(?))"
-    if not db.one(old, (ids,))[0] or not hasattr(model, "quota"):
+    if not db.one(old, (ids,))[0]:
         return True
-    return all(w.remaining > _RESERVE for w in model.quota() if "每週" in w.name)
+    return budget.bulk_limit(db, model, len(papers), budget.AUDIT_COST) >= len(papers)
 
 
 def _review_batch(

@@ -14,7 +14,7 @@ from typing import Any
 
 from autolit.core import LLMError, LLMResult, QuotaExhausted, Settings
 from autolit.llm.process import looks_like_quota, run
-from autolit.llm.quota import QuotaGuard, QuotaWindow
+from autolit.llm.quota import MIN_REMAINING, QuotaGuard, QuotaWindow
 
 DEFAULT_MODEL = "gemini-4-neon"
 # 只用方案內的額度，不扣 Google AI 點數。這個設定只影響本次呼叫，不改使用者的設定。
@@ -121,6 +121,8 @@ class AntigravityProvider:
                     resets_at=datetime.fromisoformat(bucket["reset_time"])
                     if bucket.get("reset_time")
                     else None,
+                    # 已關閉扣點數（NO_CREDITS），每週額度用完只會被拒絕，可以用到 0。
+                    stop=0.0 if bucket["window"] == "weekly" else MIN_REMAINING,
                 )
                 for group in groups
                 if group["name"].startswith("Gemini")

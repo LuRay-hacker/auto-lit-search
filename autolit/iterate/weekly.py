@@ -40,6 +40,8 @@ _RECHECK_QUOTA = 0.3
 _BACKLOG_EVERY = timedelta(minutes=55)
 # 全速看舊論文時，每次排程檢查就連續做這麼久，下一次檢查再接著做。
 _FAST_SECONDS = 600
+# 每日流程以外，累積到幾篇才請專家判斷舊論文。
+_LEAST_PICKS = 10
 _READY_TRIES, _READY_SECONDS = 30, 10.0
 
 Mode = Literal["daily", "weekly"]
@@ -215,7 +217,7 @@ def _backlog_batch(settings: Settings, now: datetime) -> int | None:
             return None
         _note_step(settings, run_id, "backlog", "start")
         try:
-            entry: dict[str, Any] = {"result": _backlog(db, settings, least=10)}
+            entry: dict[str, Any] = {"result": _backlog(db, settings, least=_LEAST_PICKS)}
         except Exception as exc:
             entry = {
                 "error": str(exc)[:500] or type(exc).__name__,
@@ -250,7 +252,25 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
     provider = settings.llm.primary
     if not settings.backlog.fast and backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
-    return row["id"] if backlog.waiting(db, provider) else None
+    return row["id"] if backlog.waiting(db, provider) or _can_judge(db, settings, now) else None
+
+
+def _can_judge(db: Database, settings: Settings, now: datetime) -> bool:
+    """舊論文的摘要都看完後，還有高分的等專家判斷，而且現在額度夠做至少一批。"""
+    from autolit.ranking import budget
+
+    if not settings.llm.expert or len(expert.picks_today(db, settings)) < _LEAST_PICKS:
+        return False
+    last = db.one(
+        "SELECT ok, created_at FROM llm_calls WHERE purpose = 'expert' ORDER BY id DESC LIMIT 1"
+    )
+    if last and not last["ok"] and now - datetime.fromisoformat(last["created_at"]) < _RETRY:
+        return False  # 剛失敗過，先等一陣子
+    try:
+        model = expert.choose(db, settings)
+    except LLMError:
+        return False
+    return budget.bulk_limit(db, model, _LEAST_PICKS, budget.EXPERT_COST) >= _LEAST_PICKS
 
 
 def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
