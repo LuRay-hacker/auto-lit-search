@@ -177,7 +177,8 @@ def evaluate_abstracts(
     ids = [p.id for p in papers]
     # 初篩模型不重做主分析模型評過的；反過來則要重評，抽查才有意義。
     first = settings.llm.primary if llm.name == settings.llm.screen else None
-    known = evaluations.load(db, "abstract", llm, version, ids, first)
+    also = tuple(settings.llm.accepted)
+    known = evaluations.load(db, "abstract", llm, version, ids, first, also)
     todo = [p for p in papers if p.id not in known]
     if todo and (links := evaluations.to_link(db, llm, version)):
         todo += [p for p in get_papers(db, links) if p.id not in {t.id for t in todo}]
@@ -190,7 +191,7 @@ def evaluate_abstracts(
         batches,
         lambda conn, batch: _evaluate_batch(conn, settings, llm, batch, unanswered),
     )
-    results = evaluations.load(db, "abstract", llm, version, ids, first)
+    results = evaluations.load(db, "abstract", llm, version, ids, first, also)
     if papers and len(results) * 2 < len(papers):
         raise next(filter(None, errors), None) or LLMError(
             f"{len(papers)} 篇論文只完成 {len(results)} 篇摘要評估"

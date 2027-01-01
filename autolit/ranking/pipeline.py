@@ -233,7 +233,8 @@ def _evaluated(run: _Run, stage: str, paper_ids: list[int]) -> Results:
     if stage == "deep":
         return evaluations.load(run.db, stage, run.llm, deep_version(run.settings), paper_ids)
     version = prompt_version(run.settings)
-    return evaluations.load(run.db, stage, run.screener, version, paper_ids, run.llm.name)
+    also = tuple(run.settings.llm.accepted)
+    return evaluations.load(run.db, stage, run.screener, version, paper_ids, run.llm.name, also)
 
 
 def _abstract_stage(run: _Run, llm: LLMProvider) -> tuple[_Ranking, Results, list[Row]]:

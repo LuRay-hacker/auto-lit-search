@@ -346,7 +346,7 @@ def _contrast(db: Database, settings: Settings, run_id: int, skip: list[int]) ->
         "max(e.provider IN (SELECT value FROM json_each(?))) ORDER BY p.id",
         (
             f"{day_start(datetime.now(UTC)):%Y-%m-%dT%H:%M:%SZ}",
-            json.dumps(settings.llm.screeners),
+            json.dumps(settings.llm.readable),
         ),
     )
     pool = [row["id"] for row in rows if row["id"] not in skip]
@@ -424,7 +424,7 @@ def _near_misses(db: Database, settings: Settings, run_id: int) -> list[int]:
         ORDER BY {score} DESC, e.created_at DESC, p.id DESC
         """,
         {
-            "providers": json.dumps(settings.llm.screeners),
+            "providers": json.dumps(settings.llm.readable),
             "primary": settings.llm.primary,
             "shift": shift,
             "least": settings.daily.min_quality - _RESCUE_MARGIN,
@@ -441,7 +441,7 @@ def _recommend(db: Database, settings: Settings, run_id: int | None, paper_id: i
     """補進當天的推薦。不屬於任何排序版本，版本比較不會計入。"""
     row = db.one(
         f"SELECT result FROM evaluations WHERE id = ({_BEST.format(paper='?', providers='?', primary='?')})",
-        (paper_id, json.dumps(settings.llm.screeners), settings.llm.primary),
+        (paper_id, json.dumps(settings.llm.readable), settings.llm.primary),
     )
     result = json.loads(row["result"])
     db.execute(

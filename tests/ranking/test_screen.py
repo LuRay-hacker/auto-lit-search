@@ -285,3 +285,24 @@ def test_comparison_corrects_a_constant_difference(db, screened):
     assert result["correlation"] == 1.0 and providers_of(db) == {"codex": 30}
     calls.reply = LLMError("沒有回應")
     assert blindtest.compare_screen(db, screened, calls, known)["compared"] == 0
+
+
+@pytest.mark.parametrize("screen", [None, "antigravity"])
+def test_results_from_an_accepted_source_are_used_but_it_is_never_called(
+    db, settings, screen, no_fulltext
+):
+    settings.llm.primary, settings.llm.screen = "codex", screen
+    settings.llm.accepted, settings.daily.min_quality = ["claude"], 12
+    ids = add(db, 30)
+    papers = ranking.pipeline.get_papers(db, ids)
+    abstract_eval.evaluate_abstracts(db, settings, provider("claude", scores(9)), papers[:20])
+    primary, screener = provider("codex", scores(3)), provider("antigravity", scores(3))
+    run = ranking.recommend(
+        db, settings, primary, depth="deep", limit=5, daily=True,
+        screener=screener if screen else None,
+    )  # fmt: skip
+    assert providers_of(db) == {"claude": 20, screen or "codex": 10}
+    chosen = db.all("SELECT paper_id FROM recommendations WHERE run_id = ?", (run,))
+    assert len(chosen) == 5 and {row[0] for row in chosen} <= set(ids[:20])
+    assert learning.load_evaluations(db, settings, ids)[ids[0]]["novelty"] == 9
+    assert backlog.waiting(db, settings.llm.readable) == []

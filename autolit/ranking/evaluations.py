@@ -26,8 +26,12 @@ def load(
     version: str,
     paper_ids: list[int],
     first: str | None = None,
+    also: tuple[str, ...] = (),
 ) -> dict[int, dict[str, Any]]:
-    """已完成的評估。first 是優先採用的另一個來源，用在初篩與主分析模型不同時。"""
+    """已完成的評估。first 是優先採用的另一個來源，用在初篩與主分析模型不同時。
+
+    also 是其他來源，只補上沒有結果的論文。
+    """
     rows = db.all(
         "SELECT paper_id, result FROM evaluations WHERE stage = ? AND provider = ? "
         "AND model = ? AND prompt_version = ?",
@@ -44,6 +48,14 @@ def load(
             (stage, first, version),
         )
         found |= {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
+    if also and len(found) < len(wanted):
+        rows = db.all(
+            "SELECT paper_id, result FROM evaluations WHERE stage = ? AND prompt_version = ? "
+            "AND provider IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (stage, version, json.dumps(also)),
+        )
+        extra = {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
+        found = extra | found
     return found
 
 

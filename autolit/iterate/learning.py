@@ -79,7 +79,7 @@ def load_evaluations(
     rows = db.all(
         "SELECT paper_id, result FROM evaluations WHERE stage = 'abstract' "
         "AND provider IN (SELECT value FROM json_each(?)) ORDER BY provider = ?, id",
-        (json.dumps(settings.llm.screeners), settings.llm.primary),
+        (json.dumps(settings.llm.readable), settings.llm.primary),
     )
     return {r["paper_id"]: json.loads(r["result"]) for r in rows if r["paper_id"] in wanted}
 

@@ -255,7 +255,7 @@ def _backlog_run(db: Database, settings: Settings, now: datetime) -> int | None:
         return None
     # 名額依每週額度算出，一天內不會變多。用完後今天就不必再查額度。全速時額度一恢復就要接著做，所以每次都查。
     limit = (step.get("result") or {}).get("limit", settings.backlog.daily)
-    provider = settings.llm.screeners
+    provider = settings.llm.readable
     if not settings.backlog.fast and backlog.evaluated_on(db, provider, day_of(now)) >= limit:
         return None
     return row["id"] if backlog.waiting(db, provider) or _can_judge(db, settings, now) else None
@@ -287,7 +287,7 @@ def _backlog(db: Database, settings: Settings, *, least: int) -> dict[str, Any]:
     from autolit.ranking import backlog
 
     result: dict[str, Any] = {"evaluated": 0, "code": None}
-    if backlog.waiting(db, settings.llm.screeners):
+    if backlog.waiting(db, settings.llm.readable):
         try:
             taste = learning.taste(db, settings)
         except Exception:

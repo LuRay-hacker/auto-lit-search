@@ -287,6 +287,6 @@ def _backlog(db: Database, settings: Settings, step: dict[str, Any]) -> dict[str
     code = step.get("code") or (step.get("result") or {}).get("code")
     result = step.get("result") or {}
     state = backlog.progress(
-        db, settings, settings.llm.screeners, result.get("limit"), result.get("finish_on")
+        db, settings, settings.llm.readable, result.get("limit"), result.get("finish_on")
     )
     return state | {"code": code}

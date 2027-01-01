@@ -118,6 +118,9 @@ llm:
   # 不改用 primary；primary 每週抽查 10 篇剛好沒過門檻的。切換前要先比對兩邊的分數，把差距填進 screen_shift。
   screen: null
   screen_shift: {}
+  # 只沿用結果、系統不會呼叫的來源。2027-01-01 起的一週，使用者請 Claude 補做一批排隊中的新論文，
+  # 分數已換算成 primary 的尺度。
+  accepted: [claude]
   expert: antigravity
   fallback: null
   # 來源審核員：檢查期刊或會議是不是掠奪性的。使用者 2026-12-31 指定用 Antigravity 最新最好的模型，

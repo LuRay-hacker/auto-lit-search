@@ -93,6 +93,8 @@ class LLM(_Section):
     screen_shift: dict[Literal["relevance", "novelty", "extension"], float] = Field(
         default_factory=dict
     )
+    # 只沿用摘要評估、系統不會呼叫的來源，例如人工安排其他模型補做的那一批。
+    accepted: list[str] = Field(default_factory=list)
     # AI 專家：只判斷值不值得讀，沒有它時推薦照常產生。
     expert: str | None = None
     fallback: str | None = None
@@ -124,6 +126,11 @@ class LLM(_Section):
         if self.screen and self.screen != self.primary:
             return (self.primary, self.screen)
         return (self.primary,)
+
+    @property
+    def readable(self) -> tuple[str, ...]:
+        """讀取摘要評估時承認的所有來源，包含系統不會呼叫的。"""
+        return tuple(dict.fromkeys((*self.screeners, *self.accepted)))
 
     @model_validator(mode="after")
     def _careful_auditor(self) -> LLM:

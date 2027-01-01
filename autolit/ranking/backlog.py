@@ -36,7 +36,9 @@ def _names(provider: str | tuple[str, ...]) -> str:
 
 def _sources(settings: Settings, llm: LLMProvider) -> tuple[str, ...]:
     """哪些來源評過就不必再評。初篩模型和主分析模型的結果互相承認。"""
-    return settings.llm.screeners if llm.name in settings.llm.screeners else (llm.name,)
+    if llm.name in settings.llm.screeners:
+        return settings.llm.readable
+    return (llm.name, *settings.llm.accepted)
 
 
 def waiting(db: Database, provider: str | tuple[str, ...]) -> list[int]:
